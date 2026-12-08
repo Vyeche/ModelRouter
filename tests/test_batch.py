@@ -460,10 +460,17 @@ class BatchUnits(unittest.TestCase):
         if not hasattr(g, "history"):
             self.skipTest("this strata-gate keeps no history")
         os.environ["STRATA_URL"] = "http://127.0.0.1:9"     # nothing there: the gate's own records only
-        with g.Turn("job", "AI Gitbot", "chat", 5, "a review"):
-            self.assertIn("used by AI Gitbot", bq.strata_now())
-            now = dashboard.gate_state()["now"]
-            self.assertEqual((now[0]["who"], now[0]["state"]), ("AI Gitbot", "running"))
+        with g.Turn("job", "AI Gitbot", "chat", 5, "a review") as bot:
+            if not hasattr(bot, "ask_lock"):
+                self.skipTest("this strata-gate can't mark answering turns")
+            lock = bot.ask_lock(time.time() + 5)
+            with g.Turn("job", "someone (batch)", "ask", 5, "x"):      # holds a turn, waits for the ask lock
+                line = bq.strata_now()
+                self.assertIn("used by AI Gitbot", line)
+                self.assertIn("in line: someone (batch)", line)
+                now = {q["who"]: q["doing"] for q in dashboard.gate_state()["now"]}
+                self.assertEqual(now, {"AI Gitbot": "using", "someone (batch)": "in line"})
+            lock.close()
         recent = dashboard.gate_state()["recent"]
         self.assertEqual((recent[0]["who"], recent[0]["outcome"]), ("AI Gitbot", "done"))
         self.assertIn("nobody using it", bq.strata_now())

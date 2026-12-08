@@ -81,6 +81,7 @@ def gate_state():
     keep = ("who", "kind", "reason", "cmd", "queued", "started", "ended", "outcome")
     return {"verdict": s.get("verdict"),
             "now": [{"who": q.get("who"), "kind": q.get("kind"), "state": q.get("state"),
+                     "doing": q.get("doing") or ("using" if q.get("state") == "running" else "waiting"),
                      "seconds": q.get("seconds"), "reason": q.get("reason")} for q in s.get("gate") or []],
             "recent": [{k: str(r.get(k))[:160] if k in ("who", "reason", "cmd", "outcome") and r.get(k) is not None
                         else r.get(k) for k in keep} for r in recent]}
@@ -546,12 +547,12 @@ function renderServers() {
       "Lemonade", lemonOn ? el("b", {text: data.model_id}) : " nothing loaded"));
   const g = data.gate;
   if (g && g.now.length) {
-    const using = g.now.filter(q => q.state === "running"), waiting = g.now.length - using.length;
+    const using = g.now.filter(q => q.doing === "using"), waiting = g.now.length - using.length;
     box.append(el("div", {class: "srv busy", title: "Turns in strata-gate. Everyone else waits for these."},
       el("span", {class: "dot"}), using.length ? "In use by " : "Waiting: ",
       el("b", {text: (using.length ? using : g.now).map(q => q.who).join(", ")}),
       using.length ? " · " + secs(Math.max(...using.map(q => q.seconds || 0))) : "",
-      waiting && using.length ? " · " + waiting + " waiting" : ""));
+      waiting && using.length ? " · " + waiting + " in line" : ""));
   } else if (g && strataOn) {
     box.append(el("div", {class: "srv"}, el("span", {class: "dot"}), "Free: nobody is using Strata"));
   }
@@ -596,7 +597,16 @@ function button(label, id, action, opts) {
 }
 function progress(j) {
   const st = data.strata;
-  if (j.status !== "running" || !j.ran_on || j.ran_on.server !== "strata" || !st || !st.phase) return null;
+  if (j.status !== "running" || !j.ran_on || j.ran_on.server !== "strata") return null;
+  // Strata's numbers belong to whoever holds the turn: say so when this job is only in line.
+  const g = data.gate;
+  if (g && g.now.length) {
+    const mine = g.now.find(q => q.who === j.who + " (batch)");
+    const users = g.now.filter(q => q.doing === "using" && q !== mine).map(q => q.who);
+    if (!mine || mine.doing !== "using")
+      return el("div", {class: "live"}, users.length ? "In line for Strata, behind " + users.join(", ") : "Waiting for its turn on Strata");
+  }
+  if (!st || !st.phase) return null;
   const n = (x) => (x == null ? "?" : Number(x).toLocaleString());
   let text, frac = null;
   const speed = st.tok_s ? " at " + Number(st.tok_s).toFixed(0) + " tok/s" : "";
@@ -698,7 +708,7 @@ function renderGate() {
   if (!g.now.length) now.append(el("li", {class: "side", text: "Nobody is using Strata right now."}));
   for (const q of g.now)
     now.append(el("li", {}, el("span", {class: "mono", text: q.who, title: q.kind + (q.reason ? " · " + q.reason : "")}),
-      el("span", {class: q.state === "running" ? "t on" : "t", text: (q.state === "running" ? "using · " : "waiting · ") + secs(q.seconds)})));
+      el("span", {class: q.doing === "using" ? "t on" : "t", text: q.doing + " · " + secs(q.seconds)})));
   if (!g.recent.length) recent.append(el("li", {class: "side", text: "No turns since the last restart of this PC."}));
   for (const r of g.recent) {
     const ok = r.outcome === "done";

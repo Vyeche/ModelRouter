@@ -549,9 +549,10 @@ def run_lemonade(job, model_id, think):
         data = base64.b64encode(g._read(p, g.MAX_IMAGE_BYTES)).decode()
         content.append({"type": "image_url", "image_url": {"url": f"data:{mime};base64,{data}"}})
     try:
-        with g.Turn("job", job["who"] + " (batch)", "lemonade", GATE_WAIT, job["prompt"][:80]):
-            serial = g._flock(os.path.join(g.runtime_dir(), "strata-ask.lock"), fcntl.LOCK_EX,
-                              time.time() + GATE_WAIT)
+        with g.Turn("job", job["who"] + " (batch)", "lemonade", GATE_WAIT, job["prompt"][:80]) as turn:
+            deadline = time.time() + GATE_WAIT
+            serial = (turn.ask_lock(deadline) if hasattr(turn, "ask_lock")   # marks the turn "answering"
+                      else g._flock(os.path.join(g.runtime_dir(), "strata-ask.lock"), fcntl.LOCK_EX, deadline))
             if serial is None:
                 raise Retry("another question is being answered")
             try:
@@ -833,12 +834,13 @@ def strata_now():
         st = gate().status()
     except Exception:
         return ""
-    using = [q["who"] for q in st.get("gate") or [] if q.get("state") == "running"]
-    waiting = [q["who"] for q in st.get("gate") or [] if q.get("state") != "running"]
+    doing = lambda q: q.get("doing") or ("using" if q.get("state") == "running" else "waiting")
+    using = [q.get("who") or "?" for q in st.get("gate") or [] if doing(q) == "using"]
+    waiting = [q.get("who") or "?" for q in st.get("gate") or [] if doing(q) != "using"]
     if not using and not waiting:
         return f"Strata: {st.get('verdict')}, nobody using it."
     return (f"Strata: {st.get('verdict')}" + (f", used by {', '.join(using)}" if using else "")
-            + (f"; waiting: {', '.join(waiting)}" if waiting else "") + ". Jobs here wait their turn.")
+            + (f"; in line: {', '.join(waiting)}" if waiting else "") + ". Jobs here wait their turn.")
 
 
 def queue_text(who=None):
