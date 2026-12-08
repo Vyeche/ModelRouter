@@ -1110,6 +1110,24 @@ def _strata_scope(cmd):
             if run else cmd)
 
 
+def _start_strata(restore, env):
+    """Run the restore command with its output in a log file, not a pipe: strata-model leaves helpers running that
+    keep its stdout open, and waiting on a pipe would hold the gate until the timeout (seen live, 2026-12-08)."""
+    path = os.path.join(jobs_dir(), "lemonade-restore.log")
+    with open(path, "a") as log:
+        log.write(f"\n--- {time.strftime('%F %T')} {restore}\n")
+        log.flush()
+        r = subprocess.run(_strata_scope(restore.split()), env=env, stdin=subprocess.DEVNULL, stdout=log,
+                           stderr=subprocess.STDOUT, timeout=700)
+    try:
+        with open(path, "rb") as f:
+            f.seek(max(0, os.path.getsize(path) - 400))
+            tail = f.read().decode("utf-8", "replace")
+    except OSError:
+        tail = ""
+    return subprocess.CompletedProcess(r.args, r.returncode, tail, "")
+
+
 def _restore(rec, restore, env):
     """Put Strata back: unload Lemonade, stop lemond, start Strata's model. Each step on its own, so one failing
     can't skip the rest; the marker file goes only once Strata answers with a model."""
@@ -1126,7 +1144,7 @@ def _restore(rec, restore, env):
     already = {}
     step("is Strata back", lambda: already.update(mr.live_state(timeout=5)))
     if already.get("server") != "strata":       # never start a second copy (a finisher may run after a turn's own restore)
-        step("start Strata", lambda: out.update(r=run(_strata_scope(restore.split()), 700)))
+        step("start Strata", lambda: out.update(r=_start_strata(restore, env)))
     back = {}
     step("check", lambda: back.update(mr.live_state(timeout=5)))
     rec["restored"] = back.get("server") == "strata"
