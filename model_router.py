@@ -278,7 +278,21 @@ def loaded_row(lab, policy, key, task, context, thinking):
             continue
         if best is None or s[0] > best[1][0]:
             best = (r, s)
+    if best is None and thinking is not None:
+        # Models whose thinking can't be set (Lemonade rows: off/low): use what was tested.
+        return loaded_row(lab, policy, key, task, context, None)
     return best
+
+
+def switch_target(cands, task, policy, state):
+    """The model to switch to: among those within the good-enough margin of the best, prefer one with no
+    needs-OK caveat, then a switch under a minute, then the higher score. So a 1-point gain never sends you to a
+    riskier or much slower switch, and seconds of load time don't beat a better model."""
+    best_score = cands[0][1][1][0]
+    ok = [(k, v) for k, v in cands if good_enough(task, best_score, v[1][0], policy)]
+    return min(ok, key=lambda kv: (bool(policy["models"].get(kv[0], {}).get("needs_ok")),
+                                   switch_cost_s(kv[0], state.get("server"), policy) // 60,
+                                   -kv[1][1][0]))
 
 
 def advise(task, context=None, lab=None, policy=None, state=None, thinking=None):
@@ -330,9 +344,11 @@ def advise(task, context=None, lab=None, policy=None, state=None, thinking=None)
                             f"turn thinking {'on' if not thinking else 'off'} instead of switching.")
     else:
         res["advice"] = "switch"
-        res["switch"] = {"to": bkey, "how": policy["models"].get(bkey, {}).get("switch", "Lemonade load"),
-                         "cost_s": switch_cost_s(bkey, state.get("server"), policy),
-                         "checks": preflight(bkey, policy), "who": "Vye (v1 never switches)"}
+        tkey, (trow, ts) = switch_target(cands, task, policy, state)
+        res["switch"] = {"to": tkey, "score": ts[2], "thinking": trow.get("thinking"),
+                         "how": policy["models"].get(tkey, {}).get("switch", "Lemonade load"),
+                         "cost_s": switch_cost_s(tkey, state.get("server"), policy),
+                         "checks": preflight(tkey, policy), "who": "Vye (v1 never switches)"}
         res["notes"].append(policy.get("batch_rule", ""))
     if res["best"]["server"] == "lemonade" and state.get("server") == "strata":
         res["notes"].append("Lemonade scores are with thinking off/low; Strata's with thinking on. "
@@ -378,7 +394,8 @@ def render(res):
         sw = res["switch"]
         if res.get("loaded_score"):
             out.append(f"Loaded model scores {res['loaded_score']}: below the margin.")
-        out.append(f"A switch to {sw['to']} would cost about {sw['cost_s']} s ({sw['how']}); {sw['who']}.")
+        out.append(f"Suggested switch: {sw['to']} ({sw['score']}, thinking {sw['thinking']}), about {sw['cost_s']} s "
+                   f"({sw['how']}); {sw['who']}.")
         for c in sw["checks"]:
             out.append(f"  check: {c}")
     if res.get("alternatives"):
@@ -396,9 +413,9 @@ def hint(res):
     if res["advice"] == "think":
         return (f"model-router: for {res['task']}, add --think ({res['loaded']} scores {res['think_score']} with "
                 f"thinking on, {res.get('loaded_score')} without).")
-    if res["advice"] == "switch" and res.get("best"):
-        b = res["best"]
-        return (f"model-router: for {res['task']}, {b['model']} ({b['server']}) scores {b['score']}"
+    if res["advice"] == "switch" and res.get("switch"):
+        sw = res["switch"]
+        return (f"model-router: for {res['task']}, {sw['to']} scores {sw['score']}"
                 + (f" vs loaded {res['loaded_score']}" if res.get("loaded_score") else "")
                 + ". Switching is Vye's call.")
     return ""
@@ -420,6 +437,11 @@ def main(argv=None):
     t.add_argument("--context", type=int, default=None)
     sub.add_parser("status").add_argument("--json", action="store_true")
     a = ap.parse_args(argv)
+    if a.cmd != "hint":
+        for path, what in ((LAB, "AI Model Lab scores (MODEL_ROUTER_LAB)"), (POLICY, "policy (MODEL_ROUTER_POLICY)")):
+            if not os.path.isfile(path):
+                print(f"model-router: can't read the {what}: {path}", file=sys.stderr)
+                return 1
 
     if a.cmd == "status":
         st = live_state()

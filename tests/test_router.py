@@ -1,4 +1,5 @@
 """Fixture tests for model-router. Run: python3 -I -m unittest discover -s tests (from the repo root)."""
+import json
 import os
 import sys
 import unittest
@@ -136,6 +137,24 @@ class Router(unittest.TestCase):
 
     def test_lemonade_id_maps(self):
         self.assertEqual(mr.loaded_key("gpt-oss-20b-GGUF", POLICY), "lemonade-gpt-oss-20b-Q4_K_M-nothink")
+
+    def test_switch_prefers_safe_cheap_model_within_margin(self):
+        pol = json.loads(json.dumps(POLICY))
+        lab = json.loads(json.dumps(LAB))
+        lab["rows"].append(row("iq4xs-think", "iq4xs", humaneval=163, write_short=62))
+        gpt = {"server": "lemonade", "model_id": "gpt-oss-20b-GGUF"}
+        res = mr.advise("code", lab=lab, policy=pol, state=gpt)
+        self.assertEqual(res["best"]["model"], "iq4xs")        # best by score...
+        self.assertEqual(res["switch"]["to"], "iq3s")          # ...but iq3s is within 3, no caveat, under a minute
+
+    def test_switch_takes_higher_score_when_both_quick(self):
+        res = self.adv("chat", state={"server": None, "model_id": None})
+        self.assertEqual(res["switch"]["to"], "lemonade-qwen25-coder-1.5b-Q8_0-nothink")  # 254 tok/s, 21 s
+
+    def test_fixed_thinking_lemonade_keeps_its_score(self):
+        gpt = {"server": "lemonade", "model_id": "gpt-oss-20b-GGUF"}
+        res = mr.advise("reasoning", lab=LAB, policy=POLICY, state=gpt, thinking=True)
+        self.assertEqual(res["loaded_score"], "5/12 GPQA")
 
     def test_nothing_loaded(self):
         res = self.adv("code", state={"server": None, "model_id": None, "busy": None})
