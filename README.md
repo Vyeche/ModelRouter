@@ -96,6 +96,10 @@ So the next model can take the work on:
   answer (trimmed to about 8,000 characters, start and end) put before its own prompt. It is matched to a model by
   its own prompt, so a Strata job can be followed up on Lemonade or (with `cloud_ok`) NVIDIA. Each follow-up adds
   a step to the chain. If the earlier job fails, expires or is cancelled, the follow-up fails and says why.
+- **Cloud stays opt-in along a chain.** A follow-up may use `cloud_ok` only if the job it continues had it too,
+  since the earlier prompt, answer and note go with it.
+- **Each note covers the chain so far.** A follow-up's note is written from the prompt as it ran (earlier note
+  included), so step 3 still knows what step 1 found.
 
 MCP server `mcp_server.py` (name `model-router`): `advise`, `submit` (with optional `continue_from`), `result`,
 `queue`, `cancel`.

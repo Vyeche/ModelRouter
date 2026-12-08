@@ -118,7 +118,7 @@ TOOLS = [
          "continue_from": {"type": "string", "pattern": "^[0-9a-f]{12}$",
                            "description": ("Carry on from this earlier job: it waits until that job is done, then gets "
                                            "its handoff note and answer before your prompt. Your prompt says what to "
-                                           "do next.")}},
+                                           "do next. cloud_ok only if that job had it too.")}},
          "required": ["prompt", "description"], "additionalProperties": False},
      "fn": tool_submit},
     {"name": "result",

@@ -426,6 +426,32 @@ class BatchUnits(unittest.TestCase):
         self.assertEqual(c["status"], "failed")
         self.assertIn("cancelled", c["error"])
 
+    def test_follow_up_note_carries_the_chain_and_cloud_stays_opt_in(self):
+        bq = self.bq
+        self.job(id="1" * 12, status="done", answer="step one answer", cloud_ok=False,
+                 handoff={"note": "NOTE-ONE: the key finding"}, ran_on={"server": "strata", "model": "m"})
+        self.job(id="2" * 12, status="running", prompt="Step two task", continue_from="1" * 12, chain="1" * 12, step=2)
+        asked = []
+
+        def fake(job, model_id, think):
+            asked.append(job["prompt"])
+            return ("step two answer" if len(asked) == 1 else "NOTE-TWO"), "m"
+        old = bq.run_strata
+        bq.run_strata = fake
+        try:
+            bq._run("2" * 12, "strata", "m", False)
+        finally:
+            bq.run_strata = old
+        self.assertIn("NOTE-ONE", asked[0])                 # the follow-up ran with step one's note
+        self.assertTrue(asked[1].startswith("You just finished"))
+        self.assertIn("NOTE-ONE", asked[1])                 # and its own note is written with it in view
+        j = bq.load("2" * 12)
+        self.assertEqual((j["status"], j["handoff"]["note"]), ("done", "NOTE-TWO"))
+        self.assertIn("NOTE-TWO", bq.chain_prompt({"continue_from": "2" * 12, "prompt": "Step three"}))
+        with self.assertRaises(ValueError) as e:
+            bq.submit("Step three", "unit", cloud_ok=True, continue_from="1" * 12)
+        self.assertIn("without cloud_ok", str(e.exception))
+
     def test_note_falls_back_and_chains_are_kept_longer(self):
         bq = self.bq
         # The worker died while writing the note: a plain note is made from the job itself.

@@ -33,7 +33,7 @@ Rules:
 Handoff notes and chains:
 - After answering, the same model writes a short handoff note (task, done, key results, files, left to do, open
   questions), saved in the job. If it can't, a plain note is made from the job itself. Yes/no jobs get none.
-- submit --continue-from ID makes a follow-up job: it waits until that job is done and its note written, then
+- submit --continue-from ID makes a follow-up job (with --cloud-ok only if that job had it too): it waits until that job is done and its note written, then
   runs with the note and the earlier answer put before its own prompt, on whichever server suits the new prompt
   (Strata, Lemonade, or NVIDIA with --cloud-ok). If the earlier job fails, expires or is cancelled, so does it.
 
@@ -267,6 +267,9 @@ def submit(prompt, who, think=False, yesno=False, files=(), images=(), max_token
             raise ValueError(f"no job {continue_from} (finished jobs are kept 1 to 7 days)") from None
         if parent.get("status") in ENDED_BADLY:
             raise ValueError(f"job {continue_from} {parent['status']}, so there is nothing to continue from")
+        if cloud_ok and not parent.get("cloud_ok"):
+            raise ValueError(f"job {continue_from} was submitted without cloud_ok, so its prompt, answer and note must "
+                             "stay on this PC: submit the follow-up without cloud_ok")
     for p in list(files) + list(images):
         if not os.path.isfile(p):
             raise ValueError(f"no such file: {p}")
@@ -442,7 +445,7 @@ NOTE_ASK = ("You just finished the task below. Write a handoff note so another m
 
 def note_prompt(job, answer):
     files = "".join(f"\n- {p}" for p in job.get("files") or [])
-    return (f"{NOTE_ASK}\n\n## Task\n{_trim(job.get('prompt'), 3000)}"
+    return (f"{NOTE_ASK}\n\n## Task\n{_trim(job.get('prompt'), 6000)}"
             + (f"\n\n## Files given{files}" if files else "")
             + f"\n\n## Your answer\n{_trim(answer, 6000)}")
 
@@ -694,7 +697,8 @@ def _run(job_id, where, model_id, think):
         want_note = not asked.get("yesno")
         update(job_id, status="done", answer=answer, finished=time.time(), ran_on=ran_on, handoff_pending=want_note)
         if want_note:
-            note = write_note(asked, answer, where, used if where != "nvidia" else "")
+            # From the prompt as run (with the earlier note), so the note carries the whole chain forward.
+            note = write_note(job, answer, where, used if where != "nvidia" else "")
             if note.get("auto"):
                 note = plain_note(asked, answer, ran_on)
             update(job_id, handoff=note, handoff_pending=False)
