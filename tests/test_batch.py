@@ -488,6 +488,12 @@ class Dashboard(unittest.TestCase):
         self.remote = dashboard.make_server("127.0.0.1", 0, ["127.0.0.1", "my-pc"], False, self.tok)
         self.port = self.remote.server_address[1]
         th.Thread(target=self.remote.serve_forever, daemon=True).start()
+        import socket
+        try:   # some CI sandboxes (a CI runner) can't reach their own loopback: say so instead of timing out
+            socket.create_connection(("127.0.0.1", self.port), timeout=3).close()
+        except OSError as e:
+            self.tearDown()
+            self.skipTest(f"can't connect to 127.0.0.1 here ({e})")
 
     def tearDown(self):
         self.remote.shutdown()
