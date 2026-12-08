@@ -51,10 +51,13 @@ def tool_advise(args):
 
 
 def tool_submit(args):
+    if not str(args.get("description") or "").strip():
+        raise ValueError("add a description: one line in your own words saying what this job is for (for example "
+                         "'Summarise the nightly backup log for failed datasets'), then call submit again")
     job = bq.submit(str(args.get("prompt") or ""), who(), think=bool(args.get("think")),
                     yesno=bool(args.get("yesno")), files=[str(p) for p in (args.get("file_paths") or [])],
                     images=[str(p) for p in (args.get("image_paths") or [])], max_tokens=args.get("max_tokens"),
-                    cloud_ok=bool(args.get("cloud_ok")))
+                    cloud_ok=bool(args.get("cloud_ok")), description=args.get("description"))
     if job["status"] not in bq.OPEN:
         return bq.describe(job)
     task = f" Guessed task: {job['task']} ({job.get('why')})." if job.get("task") else ""
@@ -96,13 +99,17 @@ TOOLS = [
                      "tier) takes it if no local model fits or it waits more than 5 minutes. Collect it with result."),
      "inputSchema": {"type": "object", "properties": {
          "prompt": {"type": "string", "description": "The job, fully self-contained (the model can't see your context)."},
+         "description": {"type": "string", "maxLength": 140,
+                         "description": ("One line in your own words saying what this job is for and why, e.g. 'Summarise "
+                                         "the nightly backup log for failed datasets'. Shown in the queue and on the "
+                                         "batch dashboard so Vye can see what each job does.")},
          "yesno": {"type": "boolean", "description": "Answer yes/no plus one short line."},
          "think": {"type": "boolean", "description": "Turn thinking on (slower; for harder jobs)."},
          "image_paths": {"type": "array", "items": {"type": "string"}, "description": "Local image files (never sent to the cloud)."},
          "file_paths": {"type": "array", "items": {"type": "string"}, "description": "Local text files to include."},
          "max_tokens": {"type": "integer", "minimum": 1, "maximum": 32000, "description": "Answer length cap."},
          "cloud_ok": {"type": "boolean", "description": "Allow NVIDIA/OpenRouter (the prompt and files leave this PC). Default false."}},
-         "required": ["prompt"], "additionalProperties": False},
+         "required": ["prompt", "description"], "additionalProperties": False},
      "fn": tool_submit},
     {"name": "result",
      "description": "A job's status (and what it is waiting for), and its answer once done. Optionally wait.",

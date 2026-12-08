@@ -93,11 +93,29 @@ MCP server `mcp_server.py` (name `model-router`): `advise`, `submit`, `result`, 
 - **Shows:** what Strata and Lemonade have loaded; jobs (waiting and running, finished, all) with what each waits
   for or where it ran, and its prompt and answer; waiting jobs per model, with the loaded model marked, to judge
   a switch; the cloud order and skip list. Refreshes every 4 s while the tab is visible.
-- **The only action is cancel.** It never switches models.
+- **Each job has a description:** one line, in the submitting model's own words, saying what the job is for. The
+  MCP `submit` tool requires it; on the CLI it's `--desc`. Without one, the start of the prompt stands in (shown dimmer).
+- **Buttons per job:** waiting jobs have **Run next**, **Up**, **Down** and **Cancel** (the dispatcher takes waiting
+  jobs in this order, among those the loaded model can run); running jobs have **Cancel**; finished jobs have
+  **Run again** (submits a copy). It never switches models.
+- **Live progress:** a job running on Strata shows what Strata is doing right now (reading the prompt, thinking,
+  or writing the answer, with tokens and speed).
 - **Request checks:** the Host header must be one of this PC's own names; cancel also needs a matching Origin and
   a custom header.
-- **Run it always:** `systemd/model-router-dashboard.service` (a user service; copy it to
-  `~/.config/systemd/user/` and `systemctl --user enable --now model-router-dashboard`).
+- **Service (installed on my-pc 2026-12-08, starts at login):**
+
+  | Do | Command | Or with systemctl |
+  |---|---|---|
+  | Start | `model-router batch service start` | `systemctl --user start model-router-dashboard` |
+  | Stop | `model-router batch service stop` | `systemctl --user stop model-router-dashboard` |
+  | Restart (after an update) | `model-router batch service restart` | `systemctl --user restart model-router-dashboard` |
+  | Status | `model-router batch service status` | `systemctl --user status model-router-dashboard` |
+  | Logs | `model-router batch service logs` | `journalctl --user -u model-router-dashboard -n 50` |
+  | Start at login / stop doing that | `model-router batch service enable` / `disable` | `systemctl --user enable --now …` / `disable --now …` |
+
+  First install: `cp systemd/model-router-dashboard.service ~/.config/systemd/user/ && systemctl --user daemon-reload
+  && systemctl --user enable --now model-router-dashboard`. Stopping the dashboard doesn't stop the queue: jobs
+  keep running.
 
 ## Where it runs
 
@@ -120,10 +138,14 @@ model-router advise --task reasoning [--context N] [--think|--no-think] [--json]
 model-router hint --task vision [--think|--no-think]   one line, or nothing
 echo "prompt" | model-router suggest [--images N] [--extra-chars N] [--think|--no-think]
 model-router table [--context N]                       ranking per task
-model-router batch submit [--who NAME] [--think] [--yesno] [--file F] [--image F] [--max-tokens N] [--cloud-ok] "prompt"
+model-router batch submit [--who NAME] [--desc "what it's for"] [--think] [--yesno] [--file F] [--image F] [--max-tokens N] [--cloud-ok] "prompt"
 model-router batch result ID [--wait 120]
 model-router batch list [--who NAME]                   jobs, what each waits for, count per model
 model-router batch cancel ID
+model-router batch move ID top|up|down|bottom          reorder a waiting job
+model-router batch retry ID                            submit a finished job again
+model-router batch dashboard [--port 8170] [--local-only]
+model-router batch service start|stop|restart|status|logs|enable|disable
 ```
 
 Tasks: `code`, `reasoning`, `long`, `vision`, `chat`, `agent`, `review`. Add `--no-log` to keep a call out of the decision log.
@@ -153,8 +175,8 @@ Tasks: `code`, `reasoning`, `long`, `vision`, `chat`, `agent`, `review`. Add `--
 The design notes are in the private config repo `documents/ModelRouter.md`.
 
 ## Tests
-`python3 -I -m unittest discover -s tests` (31 tests).
+`python3 -I -m unittest discover -s tests` (32 tests).
 - `test_router.py` (26): scoring, denylist, context limits, thinking variants, switch target, task guessing, and a check that the router itself never runs commands.
 - `test_batch.py` story (1 ordered end-to-end story with a fake Strata, a fake Lemonade and a fake omp): runs on Strata; refuses a review; waits for the right model while Lemonade is loaded and runs an unplaced job on Lemonade by exact name with thinking off; a guard 503 sends a job back to waiting; cancel; thinking on where the good score needs it; cloud only with `cloud_ok`, skipping a 410 model and remembering it; images never to the cloud; `@` neutralised for omp; bad ids; the per-caller limit; the MCP server.
 - `test_batch.py` dashboard (1): sign-in redirect, wrong token, wrong Host, cookie flags, and cancel refused without the custom header, from another Origin, or when not signed in.
-- `test_batch.py` units (3): a Lemonade job never posts to a model that isn't loaded; a waiting job expires; a cloud chain that fails sends the job back to waiting.
+- `test_batch.py` units (4): description fallback, moving jobs (top, up, down, bottom; only waiting jobs); a Lemonade job never posts to a model that isn't loaded; a waiting job expires; a cloud chain that fails sends the job back to waiting.

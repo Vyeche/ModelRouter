@@ -24,7 +24,6 @@ import subprocess
 import sys
 import threading
 import time
-from http.cookies import SimpleCookie
 from urllib.parse import parse_qs
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -71,13 +70,16 @@ ANSWER_MAX = 40000
 
 
 def strata_detail():
-    """Strata's live state from /metrics (state, queued), or None."""
+    """Strata's live state from /metrics: state, queue, and what the current request is doing, or None."""
     try:
         base = mr.strata_base()
         if not base:
             return None
         live = mr._get(base + "/metrics", 2).get("live") or {}
-        return {"state": live.get("state"), "queued": live.get("queued") or 0}
+        keep = ("state", "phase", "prompt_read", "prompt_total", "generated", "max_tokens", "elapsed_s", "tok_s")
+        out = {k: live.get(k) for k in keep}
+        out["queued"] = live.get("queued") or 0
+        return out
     except Exception:
         return None
 
@@ -92,7 +94,11 @@ def state():
             for k in j["fits"]:
                 per_model[k] = per_model.get(k, 0) + 1
     out_jobs = []
-    for j in reversed(jobs):
+    waiting = sorted((j for j in jobs if j.get("status") == "waiting"), key=bq.order_of)
+    rest = sorted((j for j in jobs if j.get("status") != "waiting"),
+                  key=lambda j: j.get("finished") or j.get("started") or j.get("created") or 0, reverse=True)
+    running = [j for j in rest if j.get("status") == "running"]
+    for pos, j in enumerate(running + waiting + [j for j in rest if j.get("status") != "running"]):
         out_jobs.append({
             "id": j["id"], "who": j.get("who"), "status": j.get("status"), "task": j.get("task"),
             "why": j.get("why"), "waiting_for": j.get("waiting_for"), "ran_on": j.get("ran_on"),
@@ -102,6 +108,9 @@ def state():
             "files": [os.path.basename(p) for p in j.get("files") or []],
             "images": [os.path.basename(p) for p in j.get("images") or []],
             "think": bool(j.get("think")), "yesno": bool(j.get("yesno")),
+            "description": j.get("description") or bq.short_description(None, j.get("prompt")),
+            "described_by": j.get("described_by") or "prompt",
+            "place": (waiting.index(j) + 1) if j.get("status") == "waiting" else None,
         })
     return {
         "now": time.time(),
@@ -114,6 +123,7 @@ def state():
         "cloud_order": bq.cloud_models(None, policy),
         "batch_rule": policy.get("batch_rule", ""),
         "jobs": out_jobs,
+        "waiting_count": len(waiting),
     }
 
 
@@ -135,13 +145,13 @@ class Handler(BaseHTTPRequestHandler):
     def _authed(self):
         if self.server.local:
             return True
-        c = SimpleCookie()
-        try:
-            c.load(self.headers.get("Cookie") or "")
-        except Exception:
-            return False
-        got = c[COOKIE].value if COOKIE in c else ""
-        return bool(got) and hmac.compare_digest(got.encode(), self.server.token.encode())
+        # Browsers send every cookie for this address, whatever the port, so other apps' cookies arrive too.
+        # http.cookies rejects the whole header if any one of them is unusual: pick ours out by hand instead.
+        for part in (self.headers.get("Cookie") or "").split(";"):
+            name, _, value = part.strip().partition("=")
+            if name == COOKIE and value and hmac.compare_digest(value.strip().encode(), self.server.token.encode()):
+                return True
+        return False
 
     def _redirect(self, where, cookie=None):
         self.send_response(303)
@@ -196,12 +206,22 @@ class Handler(BaseHTTPRequestHandler):
                                            "HttpOnly; SameSite=Strict")
             time.sleep(1.5)   # slow down guessing
             return self._send(401, LOGIN.replace("{msg}", '<p class="err">That token is not right.</p>'), "text/html")
-        if self.path != "/api/cancel" or self.headers.get("X-Batch-Dashboard") != "1" or not self._authed():
+        if self.path not in ("/api/cancel", "/api/job") or self.headers.get("X-Batch-Dashboard") != "1" \
+                or not self._authed():
             return self._send(403, '{"error": "refused"}')
         try:
             n = min(int(self.headers.get("Content-Length") or 0), 1000)
-            job_id = str(json.loads(self.rfile.read(n) or b"{}").get("id") or "")
-            job = bq.cancel(job_id)
+            body = json.loads(self.rfile.read(n) or b"{}")
+            job_id = str(body.get("id") or "")
+            action = "cancel" if self.path == "/api/cancel" else str(body.get("action") or "")
+            if action == "cancel":
+                job = bq.cancel(job_id)
+            elif action in ("top", "up", "down", "bottom"):
+                job = bq.move(job_id, action)
+            elif action == "retry":
+                job = bq.retry(job_id)
+            else:
+                raise ValueError("unknown action")
             return self._send(200, json.dumps({"id": job["id"], "status": job["status"]}))
         except ValueError as e:
             return self._send(400, json.dumps({"error": str(e)}))
@@ -359,8 +379,18 @@ h2 { margin: 0 0 10px; font-size: .95rem; font-weight: 600; color: var(--text); 
 
 .btn { background: transparent; border: 1px solid var(--line-2); border-radius: 7px; padding: 4px 10px;
   font-size: .8rem; color: var(--text); cursor: pointer; transition: border-color .15s ease-out, background .15s ease-out; }
-.btn:hover { border-color: var(--bad); background: var(--bad-soft); }
-.btn:disabled { opacity: .5; cursor: default; }
+.btn:hover:not(:disabled) { border-color: var(--accent); background: var(--accent-soft); }
+.btn.danger:hover:not(:disabled) { border-color: var(--bad); background: var(--bad-soft); }
+.btn:disabled { opacity: .35; cursor: default; }
+.btn.icon { padding: 4px 6px; line-height: 0; }
+.btn.icon svg { width: 14px; height: 14px; stroke: currentColor; fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.acts { display: flex; gap: 6px; }
+.place { font-size: .74rem; color: var(--faint); font-variant-numeric: tabular-nums; margin-top: 4px; }
+.title { font-weight: 500; }
+.title.from-prompt { font-weight: 400; color: var(--muted); }
+.live { margin-top: 6px; font-size: .8rem; color: var(--accent-text); font-variant-numeric: tabular-nums; }
+.live .track { height: 3px; margin-top: 4px; max-width: 320px; }
+.live .fill { background: var(--accent); }
 
 .detail { padding: 4px 16px 16px 134px; display: grid; gap: 12px; }
 @media (max-width: 640px) { .row { grid-template-columns: 1fr auto; } .row > .pill { grid-column: 1 / -1; } .detail { padding-left: 16px; } }
@@ -481,14 +511,60 @@ function renderTabs() {
       onclick: () => { tab = k; render(); }}, label, el("span", {class: "n", text: c[k]})));
 }
 
-async function cancel(id, btn) {
-  btn.disabled = true; btn.textContent = "Cancelling…";
+const VERB = {cancel: "cancel", top: "move", up: "move", down: "move", bottom: "move", retry: "run again"};
+async function act(id, action, btn) {
+  btn.disabled = true;
   try {
-    const r = await fetch("/api/cancel", {method: "POST", headers: {"Content-Type": "application/json", "X-Batch-Dashboard": "1"},
-      body: JSON.stringify({id})});
+    const r = await fetch("/api/job", {method: "POST", headers: {"Content-Type": "application/json", "X-Batch-Dashboard": "1"},
+      body: JSON.stringify({id, action})});
+    if (r.status === 401 || r.status === 403) { location.href = "/login"; return; }
     if (!r.ok) throw new Error((await r.json()).error || r.status);
-  } catch (e) { btn.disabled = false; btn.textContent = "Cancel"; alertBanner("Couldn't cancel " + id + ": " + e.message); return; }
+  } catch (e) { btn.disabled = false; alertBanner("Couldn't " + VERB[action] + " job " + id + ": " + e.message); return; }
   refresh();
+}
+const SVG = {
+  up: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 15l6-6 6 6"/></svg>',
+  down: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>',
+};
+function button(label, id, action, opts) {
+  opts = opts || {};
+  const b = el("button", {class: "btn" + (opts.danger ? " danger" : "") + (opts.icon ? " icon" : ""), type: "button",
+    title: opts.title || label, "aria-label": opts.title || label, disabled: !!opts.disabled,
+    onclick: (e) => { e.stopPropagation(); act(id, action, e.currentTarget); }});
+  if (opts.icon) b.innerHTML = SVG[opts.icon]; else b.textContent = label;
+  return b;
+}
+function progress(j) {
+  const st = data.strata;
+  if (j.status !== "running" || !j.ran_on || j.ran_on.server !== "strata" || !st || !st.phase) return null;
+  const n = (x) => (x == null ? "?" : Number(x).toLocaleString());
+  let text, frac = null;
+  const speed = st.tok_s ? " at " + Number(st.tok_s).toFixed(0) + " tok/s" : "";
+  if (st.prompt_total && !st.generated) {           // Strata is still reading the prompt
+    text = "Reading the prompt: " + n(st.prompt_read) + " of " + n(st.prompt_total) + " tokens";
+    frac = (st.prompt_read || 0) / st.prompt_total;
+  } else if (/think/i.test(st.phase)) {
+    text = "Thinking: " + n(st.generated) + " tokens" + speed;
+    if (st.max_tokens) frac = st.generated / st.max_tokens;
+  } else {
+    text = "Writing the answer: " + n(st.generated) + " of up to " + n(st.max_tokens) + " tokens" + speed;
+    if (st.max_tokens) frac = st.generated / st.max_tokens;
+  }
+  return el("div", {class: "live"}, text,
+    frac != null ? el("div", {class: "track"}, el("div", {class: "fill", style: "width:" + Math.min(100, 100 * frac) + "%"})) : null);
+}
+function actions(j) {
+  if (j.status === "waiting") {
+    const first = j.place === 1, last = j.place === data.waiting_count;
+    return el("div", {class: "acts"},
+      button("Run next", j.id, "top", {title: first ? "Already next in line" : "Move to the front of the line", disabled: first}),
+      button("Up", j.id, "up", {icon: "up", title: "Move up one place", disabled: first}),
+      button("Down", j.id, "down", {icon: "down", title: "Move down one place", disabled: last}),
+      button("Cancel", j.id, "cancel", {danger: true}));
+  }
+  if (j.status === "running") return el("div", {class: "acts"}, button("Cancel", j.id, "cancel", {danger: true}));
+  if (j.status !== "refused") return el("div", {class: "acts"}, button("Run again", j.id, "retry", {title: "Submit this job again as a new job"}));
+  return null;
 }
 
 function where(j) {
@@ -504,16 +580,18 @@ function jobRow(j) {
   const time = OPEN.has(j.status) ? ago(j.created) : (j.finished ? "took " + dur(j.created, j.finished) + " · " + ago(j.finished) : "");
   const row = el("div", {class: "row", role: "button", tabindex: "0", "aria-expanded": String(isOpen),
       onclick: toggle, onkeydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggle(); } }},
-    el("span", {class: "pill s-" + j.status, text: j.status}),
+    el("div", {}, el("span", {class: "pill s-" + j.status, text: j.status}),
+      j.place ? el("div", {class: "place", text: j.place === 1 ? "next in line" : "#" + j.place + " in line"}) : null),
     el("div", {},
-      el("div", {class: "prompt", text: j.prompt.split("\n")[0]}),
+      el("div", {class: "prompt title" + (j.described_by === "prompt" ? " from-prompt" : ""), text: j.description,
+        title: j.described_by === "prompt" ? "No description was given; this is the start of the prompt" : "Description from " + j.who}),
       el("div", {class: "meta"},
         el("span", {}, el("span", {class: "k"}, "by "), j.who),
         j.task ? el("span", {}, el("span", {class: "k"}, "task "), j.task) : el("span", {class: "k", text: "any model"}),
         w ? el("span", {}, el("span", {class: "k"}, w[0] + " "), el("span", {class: "mono", text: w[1]})) : null,
-        j.cloud_ok ? el("span", {class: "k", text: "cloud allowed"}) : null)),
-    el("div", {class: "right"}, el("span", {text: time}),
-      OPEN.has(j.status) ? el("button", {class: "btn", onclick: (e) => { e.stopPropagation(); cancel(j.id, e.currentTarget); }}, "Cancel") : null));
+        j.cloud_ok ? el("span", {class: "k", text: "cloud allowed"}) : null),
+      progress(j)),
+    el("div", {class: "right"}, el("span", {text: time}), actions(j)));
   const box = el("div", {class: "job" + (isOpen ? " open" : "")}, row);
   if (isOpen) {
     const parts = [];
