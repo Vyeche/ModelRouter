@@ -144,7 +144,7 @@ def stats_for(recs, now):
         done = [r for r in rs if r.get("status") == "done"]
         bad = [r for r in rs if r.get("status") in ("failed", "expired")]
         ran = [r for r in rs if r.get("started")]
-        local = [r for r in done if r.get("server") in ("strata", "lemonade")]
+        local = [r for r in done if r.get("server") in ("strata", "lemonade", "ollama")]
         runs = [_took(r) for r in done if _took(r) is not None]
         out[name] = {
             "done": len(done), "failed": len(bad), "refused": sum(r.get("status") == "refused" for r in rs),
@@ -226,6 +226,22 @@ def _buckets(rs, now, span, since):
     return {"step": step, "start": start, "rows": rows}
 
 
+_nas = {"t": 0, "v": None}
+
+
+def nas_state(policy):
+    """The Ollama box for the header: {'loaded': [...], 'enabled', 'paused'}, or None if not set up. Asked at most every 15 s."""
+    if not hasattr(bq, "ollama_settings"):
+        return None
+    o = bq.ollama_settings(policy)
+    if not o.get("enabled"):
+        return None
+    if time.time() - _nas["t"] > 15:
+        _nas.update(t=time.time(), v=mr.ollama_loaded(timeout=2))
+    return {"loaded": _nas["v"], "paused": o.get("paused"),
+            "fits": [n for n in (_nas["v"] or []) if mr.loaded_key(n, policy)]}
+
+
 def state():
     policy = mr.load_json(mr.POLICY)
     st = mr.live_state(timeout=2)
@@ -270,6 +286,7 @@ def state():
         "lemonade_ready": bq.lemonade_ready(jobs, policy) if hasattr(bq, "lemonade_ready") else None,
         "lemonade_turn": bq.last_turn() if hasattr(bq, "last_turn") else {},
         "turn_rule": bq.turn_settings(policy) if hasattr(bq, "turn_settings") else None,
+        "nas": nas_state(policy),
         "loaded_key": mr.loaded_key(st.get("model_id"), policy),
         "strata": strata_detail() if st.get("server") in (None, "strata") else None,
         "detail": st.get("detail"),
@@ -968,6 +985,19 @@ function renderServers() {
   box.append(el("div", {class: "srv lemon" + (lemonOn ? " on" : ""),
       title: "Lemonade: the second local model server, used when the job's best model is one it can load."}, el("span", {class: "dot"}),
     "Lemonade", lemonOn ? el("b", {text: data.model_id}) : el("span", {class: "c", text: LEMON_STATE[data.lemonade] || "no model loaded"})));
+  const nas = data.nas;
+  if (nas) {
+    const name = (nas.loaded || [])[0], on = !!name && !nas.paused;
+    box.append(el("div", {class: "srv lemon" + (on ? " on" : ""),
+        title: "The Ollama box (its own RTX 3060), beside Strata. The queue sends it jobs that the model it already has loaded " +
+          "does well (AI Model Lab's scores), one at a time, and never asks it for another model." +
+          (nas.paused ? " Paused: ollama-paused is set, so no jobs go there." : "") +
+          (name && !(nas.fits || []).length ? " The loaded model has no lab scores, so only jobs with an unclear task go there." : "")},
+      el("span", {class: "dot"}), "Ollama box",
+      nas.loaded == null ? el("span", {class: "c", text: "not answering"}) :
+        nas.paused ? el("span", {class: "c", text: "paused"}) :
+        name ? el("b", {text: name}) : el("span", {class: "c", text: "no model loaded"})));
+  }
   if (data.model_id && !data.loaded_key)
     box.append(el("div", {class: "srv"}, "Not in the lab data: only jobs with an unclear task run"));
 }
@@ -1443,7 +1473,7 @@ function renderStats() {
         (w.failed || 0) + " failed · " + (w.refused || 0) + " refused", rows.map(r => r[0])),
     kpi("Success rate", "Done ÷ (done + failed + expired). Refused jobs aren't failures: the policy turned them away on purpose.",
         pct(w.success), (w.failed || 0) + " failed or expired", null, tone(w.success, .85, .95)),
-    kpi("Kept on this PC", "Share of done jobs answered by Strata or Lemonade instead of a cloud model.",
+    kpi("Kept local", "Share of done jobs answered by Strata, Lemonade or the Ollama box instead of a cloud model.",
         pct(w.local), (w.cloud || 0) + " went to the cloud", null, tone(w.local, .5, .8)),
     kpi("Work handed off", "Total run time of done jobs: model time the chats didn't spend while they kept working. Not compared with doing the work another way.",
         dur2(w.handed_off || 0), "≈" + big(w.local_tokens || 0) + " tokens written locally", rows.map(r => r[3])));
@@ -1480,7 +1510,7 @@ function renderStats() {
       el("ul", {class: "mixlist"}, ...items.map(([k, n], i) => el("li", {}, el("span", {class: "kd c" + (i % 6)}), el("span", {class: "nm", text: k, title: k}),
         el("span", {class: "n", text: String(n)}), el("span", {class: "pc", text: Math.round(100 * n / sum) + "%"})))));
   };
-  const SERVER = {strata: "Strata", lemonade: "Lemonade", nvidia: "NVIDIA", openrouter: "OpenRouter"};
+  const SERVER = {strata: "Strata", lemonade: "Lemonade", ollama: "Ollama box (Ollama)", nvidia: "NVIDIA", openrouter: "OpenRouter"};
   mix(w.by_who || [], $("mix-who")); mix((w.by_server || []).map(([k, n]) => [SERVER[k] || k, n]), $("mix-srv"));
   $("st-foot").textContent = "Counts come from a ledger that keeps only numbers (never prompts or answers), plus the jobs still on this page. " +
     "Token counts are estimates (answer characters ÷ 4). Work handed off is real model time, not a measured saving against another way of working.";

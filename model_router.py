@@ -32,6 +32,9 @@ LAB = os.environ.get("MODEL_ROUTER_LAB") or os.path.expanduser(
 POLICY = os.environ.get("MODEL_ROUTER_POLICY") or os.path.join(HERE, "policy.json")
 LOG = os.path.expanduser("~/.local/state/model-router/decisions.jsonl")
 LEMONADE = os.environ.get("LEMONADE_URL") or "http://127.0.0.1:13305"
+# The Ollama box (its own RTX 3060, so it runs beside Strata; AI Model Lab tested it 2026-12-08). It keeps one
+# model loaded for good; asking for another name would swap it, so callers only ever name the loaded one.
+OLLAMA = os.environ.get("OLLAMA_URL") or "http://100.64.0.1:30068"
 TASKS = ("code", "reasoning", "long", "vision", "chat", "agent", "review")
 
 
@@ -132,7 +135,9 @@ def candidates(lab, policy, task, context=None, all_rows=False):
         s = score(row, task)
         if s is None:
             continue
-        if task == "chat" and (row.get("humaneval") or 0) < policy.get("chat_floor_humaneval", 0):
+        # chat_ok: the same weights passed the floor on another runtime (policy says which)
+        if task == "chat" and (row.get("humaneval") or 0) < policy.get("chat_floor_humaneval", 0) \
+                and not pm.get("chat_ok"):
             continue
         k = model_key(row)
         if all_rows:
@@ -212,6 +217,14 @@ def live_state(timeout=3):
     if st["server"] is None and not st["detail"]:
         st["detail"] = "no model loaded on Strata or Lemonade"
     return st
+
+
+def ollama_loaded(timeout=3):
+    """Model names the Ollama box has loaded now (its /api/ps), or None if it isn't answering."""
+    try:
+        return [m.get("name") or m.get("model") for m in (_get(OLLAMA + "/api/ps", timeout).get("models") or [])]
+    except Exception:
+        return None
 
 
 def loaded_key(model_id, policy):

@@ -147,6 +147,10 @@
         "Qwen3.5-9B-GGUF"
       ]
     },
+    "ollama-gemma4-e4b-nothink": {"server": "ollama", "health_ids": ["gemma4:e4b"], "need_ram_gb": 7,
+      "chat_ok": "same weights as lemonade-gemma4-e4b-it-nothink, which scored 157/164 HumanEval (the Ollama run had no HumanEval)"},
+    "ollama-nemotron-3-nano-4b-nothink": {"server": "ollama", "health_ids": ["nemotron-3-nano:4b"], "need_ram_gb": 3,
+      "_note": "Fast but weak (reasoning 5/12 was mostly guessing, review 2/10); no HumanEval, so it stays out of chat. Never loaded by the queue anyway."},
     "lemonade-flux2-klein-9b": {
       "server": "lemonade",
       "load_s": 21,
@@ -170,6 +174,10 @@
     "_note": "Batch jobs submitted with cloud_ok only, through omp (it keeps the keys). Tried in order until one answers; a model answering 404/410 is skipped for a day, 429 until its retry time. Checked 2026-12-08: most NVIDIA catalog models answer 410 Gone. OpenCode Zen free models work only inside OpenCode's own editor, so they are not used. OpenRouter free models may log prompts: last resort.",
     "default": ["nvidia/nvidia/nemotron-3-ultra-550b-a55b", "nvidia/moonshotai/kimi-k3.1-pro",
                 "nvidia/nvidia/nemotron-3-nano-omni-30b-a3b-reasoning", "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free"]
+  },
+  "ollama": {
+    "_about": "The Ollama box (RTX 3060), tested by AI Model Lab 2026-12-08. The queue sends a job there only when the model already loaded fits it (or is its fallback), never asks for another model (that would swap the Ollama box's resident model), one job at a time, thinking off (reasoning_effort none). Touch ~/.local/state/model-router/ollama-paused to keep jobs off it (for example during lab tests). qwen3:14b is not listed on purpose: it spills to the CPU on the 3060 (5.4 tok/s).",
+    "url": "http://100.64.0.1:30068", "parallel": 1, "enabled": true
   },
   "lemonade_turn": {
     "_about": "Vye, 2026-12-08: the batch queue may take a Lemonade turn itself. It holds a strata-gate switch (AI Git Bot and other Strata callers wait), stops Strata's model, starts lemond with the Lemonade model most waiting jobs score best on, runs them, then always unloads and starts Strata's model again with its 'switch' command. When it goes: see _batch below; also when a job only Lemonade can do has waited lonely_wait_s. Leftovers run on Strata (or NVIDIA with cloud_ok).",
