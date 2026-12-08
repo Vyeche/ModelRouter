@@ -269,6 +269,7 @@ def state():
         "server": st.get("server"), "model_id": st.get("model_id"), "lemonade": st.get("lemonade"),
         "lemonade_ready": bq.lemonade_ready(jobs, policy) if hasattr(bq, "lemonade_ready") else None,
         "lemonade_turn": bq.last_turn() if hasattr(bq, "last_turn") else {},
+        "turn_rule": bq.turn_settings(policy) if hasattr(bq, "turn_settings") else None,
         "loaded_key": mr.loaded_key(st.get("model_id"), policy),
         "strata": strata_detail() if st.get("server") in (None, "strata") else None,
         "detail": st.get("detail"),
@@ -583,6 +584,26 @@ h3.h { margin: 0 0 10px; font-size: .95rem; font-weight: 600; color: var(--text)
 pre { margin: 0; padding: 12px 14px; background: var(--bg); border: 1px solid var(--line); border-radius: 8px;
   font: .82rem/1.55 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; max-height: min(65vh, 640px); overflow: auto;
   scrollbar-color: var(--line-2) var(--bg); }
+.md { padding: 10px 16px; background: var(--bg); border: 1px solid var(--line); border-radius: 8px;
+  font-size: .9rem; line-height: 1.6; max-height: min(65vh, 640px); overflow: auto; overflow-wrap: anywhere;
+  scrollbar-color: var(--line-2) var(--bg); }
+.md > * { max-width: 80ch; }
+.md > :first-child { margin-top: 0; } .md > :last-child { margin-bottom: 0; }
+.md p, .md ul, .md ol, .md blockquote, .md table, .md pre { margin: 0 0 10px; }
+.md ul, .md ol { padding-left: 22px; } .md li + li { margin-top: 3px; }
+.md .mh { display: block; margin: 14px 0 6px; font-weight: 600; color: var(--text); }
+.md code { font: .84em var(--mono); background: var(--panel-2); border-radius: 4px; padding: 1px 4px; }
+.md pre { max-height: none; background: var(--panel); }
+.md li > pre { margin: 6px 0 4px; } .md pre code { background: none; padding: 0; }
+.md blockquote { padding-left: 12px; border-left: 3px solid var(--line-2); color: var(--muted); }
+.md table { border-collapse: collapse; font-size: .86rem; display: block; overflow-x: auto; }
+.md th, .md td { border: 1px solid var(--line); padding: 4px 8px; text-align: left; vertical-align: top; }
+.md th { background: var(--panel-2); font-weight: 600; }
+.md hr { border: 0; border-top: 1px solid var(--line); margin: 12px 0; }
+.ans-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+.linkish { background: none; border: 0; padding: 4px 0; font: inherit; font-size: .78rem; color: var(--accent-text); cursor: pointer; }
+.linkish:hover { text-decoration: underline; }
+.linkish:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 3px; }
 .err { color: var(--bad); }
 .note { margin: 0; font-size: .84rem; color: var(--muted); overflow-wrap: anywhere; }
 .meta > span, .banner { overflow-wrap: anywhere; min-width: 0; }
@@ -1061,11 +1082,97 @@ function jumpTo(id) {
   if (n) { n.scrollIntoView({block: "nearest", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth"});
            n.querySelector("button.title").focus({preventScroll: true}); }
 }
+// Answers are Markdown more often than not. Render a safe subset (DOM nodes only, never innerHTML): headings, lists,
+// code, quotes, tables, rules, bold, italics, inline code. "Show as plain text" gives the raw answer for copying.
+const rawIds = new Set();
+function mdInline(t) {
+  const out = [], re = /(`[^`\n]+`)|((?<![\w*])\*\*[^*\n]+\*\*(?![\w*])|(?<!\w)__[^_\n]+__(?![\w.]))|((?<![\w*])\*[^*\s][^*\n]*\*(?![\w*])|(?<!\w)_[^_\n]+_(?!\w))/g;
+  let last = 0, m;
+  while ((m = re.exec(t))) {
+    if (m.index > last) out.push(t.slice(last, m.index));
+    const x = m[0];
+    out.push(m[1] ? el("code", {text: x.slice(1, -1)}) : m[2] ? el("strong", {}, ...mdInline(x.slice(2, -2))) : el("em", {}, ...mdInline(x.slice(1, -1))));
+    last = m.index + x.length;
+  }
+  if (last < t.length) out.push(t.slice(last));
+  return out;
+}
+function mdView(text, key) {
+  const box = el("div", {class: "md", "data-k": key, tabindex: "0", role: "region", "aria-label": "Answer"});
+  const lines = text.replace(/\r/g, "").split("\n");
+  const cells = (l) => l.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map(c => c.trim());
+  let i = 0, para = [];
+  const flush = () => { if (para.length) { box.append(el("p", {}, ...mdInline(para.join(" ")))); para = []; } };
+  while (i < lines.length) {
+    const l = lines[i], t = l.trim();
+    if (/^(```|~~~)/.test(t)) {
+      flush(); const fence = t.slice(0, 3), code = []; i++;
+      while (i < lines.length && !lines[i].trim().startsWith(fence)) code.push(lines[i++]);
+      i++; box.append(el("pre", {}, el("code", {text: code.join("\n")}))); continue;
+    }
+    if (!t) { flush(); i++; continue; }
+    const h = t.match(/^#{1,6}\s+(.*?)\s*#*$/);
+    if (h) { flush(); box.append(el("span", {class: "mh", role: "heading", "aria-level": "4"}, ...mdInline(h[1]))); i++; continue; }
+    if (/^(-{3,}|\*{3,}|_{3,})$/.test(t)) { flush(); box.append(el("hr")); i++; continue; }
+    if (t.startsWith("|") && i + 1 < lines.length && /^\|?\s*:?-{2,}/.test(lines[i + 1].trim())) {
+      flush(); const head = cells(t); i += 2; const rows = [];
+      while (i < lines.length && lines[i].trim().startsWith("|")) rows.push(cells(lines[i++]));
+      box.append(el("table", {}, el("thead", {}, el("tr", {}, ...head.map(c => el("th", {}, ...mdInline(c))))),
+        el("tbody", {}, ...rows.map(r => el("tr", {}, ...r.map(c => el("td", {}, ...mdInline(c))))))));
+      continue;
+    }
+    if (/^\|.*\|$/.test(t) && i + 1 < lines.length && /^\|.*\|$/.test(lines[i + 1].trim())) {
+      flush(); const rows = [];
+      while (i < lines.length && /^\|.*\|$/.test(lines[i].trim())) rows.push(cells(lines[i++]));
+      box.append(el("table", {}, el("tbody", {}, ...rows.map(r => el("tr", {}, ...r.map(c => el("td", {}, ...mdInline(c))))))));
+      continue;
+    }
+    if (t.startsWith(">")) {
+      flush(); const q = [];
+      while (i < lines.length && lines[i].trim().startsWith(">")) q.push(lines[i++].trim().replace(/^>\s?/, ""));
+      box.append(el("blockquote", {}, el("p", {}, ...mdInline(q.join(" "))))); continue;
+    }
+    const li = t.match(/^([-*+]|\d+[.)])\s+(.*)$/);
+    if (li) {
+      flush(); const ordered = /\d/.test(li[1]), list = el(ordered ? "ol" : "ul");
+      if (ordered && parseInt(li[1], 10) !== 1) list.setAttribute("start", parseInt(li[1], 10));
+      while (i < lines.length) {
+        const m = lines[i].trim().match(/^([-*+]|\d+[.)])\s+(.*)$/);
+        if (m && /\d/.test(m[1]) === ordered) { list.append(el("li", {}, ...mdInline(m[2]))); i++; }
+        else if (/^\s{2,}(```|~~~)/.test(lines[i]) && list.lastChild) {      // a code block inside the item
+          const fence = lines[i].trim().slice(0, 3), code = []; i++;
+          while (i < lines.length && !lines[i].trim().startsWith(fence)) code.push(lines[i++].replace(/^\s{1,4}/, ""));
+          i++; list.lastChild.append(el("pre", {}, el("code", {text: code.join("\n")})));
+        }
+        else if (lines[i].trim() && /^\s{2,}/.test(lines[i]) && list.lastChild) { list.lastChild.append(el("br"), ...mdInline(lines[i].trim())); i++; }
+        else if (!lines[i].trim()) {          // a blank line inside a list: keep going if the list carries on after it
+          let k = i; while (k < lines.length && !lines[k].trim()) k++;
+          const n = k < lines.length && lines[k].trim().match(/^([-*+]|\d+[.)])\s+/);
+          if (n && /\d/.test(n[1]) === ordered) i = k; else break;
+        }
+        else break;
+      }
+      box.append(list); continue;
+    }
+    para.push(t); i++;
+  }
+  flush();
+  return box;
+}
+function answerView(j) {
+  const raw = rawIds.has(j.id);
+  const toggle = el("button", {class: "linkish", type: "button", "data-k": "raw:" + j.id, "aria-pressed": String(raw),
+    onclick: (e) => { e.stopPropagation(); raw ? rawIds.delete(j.id) : rawIds.add(j.id); render(true); }},
+    raw ? "Show formatted" : "Show as plain text");
+  return el("div", {}, el("div", {class: "ans-head"}, el("h3", {text: "Answer"}), toggle),
+    raw ? el("pre", {text: j.answer, "data-k": "answer:" + j.id}) : mdView(j.answer, "answer:" + j.id));
+}
 const NOTE_HEADS = /^(task|done|key results|files|left to do|open questions)\s*:?\s*$/i;
 function noteView(text, key) {
   const pre = el("pre", {"data-k": key}); let first = true;
   for (const line of text.split("\n")) {
-    if (NOTE_HEADS.test(line.trim())) { pre.append(el("span", {class: "nh" + (first ? " first" : ""), text: line.trim()}), "\n"); }
+    const head = line.trim().replace(/^#{1,6}\s+/, "").replace(/^(\*\*|__)(.*)\1$/, "$2");   // "## Task" or "**Task**" too
+    if (NOTE_HEADS.test(head)) { pre.append(el("span", {class: "nh" + (first ? " first" : ""), text: head}), "\n"); }
     else pre.append(line + "\n");
     if (line.trim()) first = false;
   }
@@ -1108,7 +1215,7 @@ function jobRow(j) {
     const extra = [j.files.length ? "files: " + j.files.join(", ") : "", j.images.length ? "images: " + j.images.join(", ") : "",
       j.think ? "thinking on" : "", j.yesno ? "yes/no" : "", j.why ? "guess: " + j.why : "", "id " + j.id].filter(Boolean);
     parts.push(el("p", {class: "note", text: extra.join(" · ")}));
-    if (j.answer) parts.push(el("div", {}, el("h3", {text: "Answer"}), el("pre", {text: j.answer, "data-k": "answer:" + j.id})));
+    if (j.answer) parts.push(answerView(j));
     if (j.handoff && j.handoff.note) parts.push(el("div", {},
       el("h3", {text: "Handoff note"}), noteView(j.handoff.note, "note:" + j.id),
       el("p", {class: "note"}, "Written by " + (j.handoff.by || "?") + ". To carry this on, submit with ",
@@ -1135,10 +1242,10 @@ function renderJobs(force) {
   // The list is rebuilt on every refresh: don't wipe a selection someone is copying, and keep scroll and focus.
   if (!force && selectingIn(box)) return;
   const scrolls = {};
-  for (const n of box.querySelectorAll("pre[data-k]")) if (n.scrollTop) scrolls[n.dataset.k] = n.scrollTop;
+  for (const n of box.querySelectorAll("pre[data-k], .md[data-k]")) if (n.scrollTop) scrolls[n.dataset.k] = n.scrollTop;
   const focusKey = box.contains(document.activeElement) && document.activeElement.dataset ? document.activeElement.dataset.k : null;
   fillJobs(box);
-  for (const [k, top] of Object.entries(scrolls)) { const n = box.querySelector('pre[data-k="' + k + '"]'); if (n) n.scrollTop = top; }
+  for (const [k, top] of Object.entries(scrolls)) { const n = box.querySelector('[data-k="' + k + '"]'); if (n) n.scrollTop = top; }
   if (focusKey) { const n = box.querySelector('[data-k="' + focusKey + '"]'); if (n) n.focus({preventScroll: true}); }
 }
 function fillJobs(box) {
@@ -1390,6 +1497,9 @@ function busiest(rows, b) {
 function setRange(k) { range = k; localStorage.setItem("mr-range", k); if (data) renderStats(); }
 function renderLemonReady() {
   const lr = data.lemonade_ready, lt = data.lemonade_turn || {}, box = $("lemon-ready");
+  const rule = data.turn_rule || {batch_min: 4, idle_s: 45, max_s: 600, collect_s: 90, min_gap_s: 1800};
+  const nextAt = (lt.ended || 0) + rule.min_gap_s;
+  const clock = (t) => "at " + new Date(t * 1000).toLocaleTimeString([], {hour: "numeric", minute: "2-digit"});
   const failed = lt.restored === false;
   box.hidden = !lr && !failed;
   if (box.hidden) { box.replaceChildren(); return; }
@@ -1398,10 +1508,17 @@ function renderLemonReady() {
     el("p", {text: "Start it again in a terminal (strata-model qwen) and check strata-model status. " + (lt.restore_error || "")}));
   if (lr) parts.push(el("h2", {text: lr.count + (lr.count === 1 ? " job does" : " jobs do") + " best on Lemonade"}),
     el("p", {text: "AI Model Lab scores " + lr.load_name + " highest for " + (lr.count === 1 ? "it" : "them") + ". Only one model runs at a time, " +
-      "so the queue takes a Lemonade turn when the time saved beats the swap (about 2 min both ways); Strata and AI Git Bot wait at most 10 min. " +
-      (lr.strata_can ? "Otherwise Strata runs " + (lr.strata_can === lr.count ? "them" : lr.strata_can + " of them") + "." : "")}));
-  if (lt.model && !failed) parts.push(el("p", {class: "side", text: "Last Lemonade turn: " + lt.model.replace(/^lemonade-/, "") + ", " +
-    (lt.ran || []).length + " job(s), " + (lt.outcome || "") + (lt.ended ? ", " + ago(lt.ended) : "") + "."}));
+      "so the queue switches to Lemonade for a short turn when " + rule.batch_min + " or more such jobs wait and Strata has been idle " +
+      rule.idle_s + " s. Strata and AI Git Bot wait during a turn (at most " + Math.round(rule.max_s / 60) + " min). " +
+      (nextAt > data.now ? "No new turn before " + clock(nextAt).replace(/^at /, "") + ". " : "") +
+      (lr.strata_can ? "Jobs that don't get a turn within " + rule.collect_s + " s run on Strata." : "")}));
+  if (lt.model && !failed) {
+    const n = (lt.ran || []).length, name = lt.load_name || lt.model.replace(/^lemonade-/, "").replace(/-(Q\d\w*|IQ\w+).*$/i, "");
+    parts.push(el("p", {class: "side", title: "Outcome: " + (lt.outcome || "?") + (lt.held_s != null ? ". The turn held Strata for " + dur2(lt.held_s) : "") +
+      (lt.why ? ". Why: " + lt.why : "") + ".",
+      text: "Last Lemonade turn" + (lt.ended ? ", " + ago(lt.ended) : "") + ": " + n + (n === 1 ? " job" : " jobs") + " on " + name +
+        (/^done/.test(lt.outcome || "") ? "." : " (" + (lt.outcome || "?").split(":")[0] + ").")}));
+  }
   box.replaceChildren(...parts);
 }
 function renderToday() {
@@ -1415,6 +1532,7 @@ function renderToday() {
 const FAQ = [
   ["How do I send a job to the queue?", "From a chat (Claude Code, OMP, OpenCode), with the model-router MCP tool submit, then result to read the answer. From a terminal: model-router batch submit \"…\"."],
   ["Where does my job run?", "On Strata, the shared local model server, or on Lemonade, a second local server, whichever has a model good enough for the task. Lemonade runs only while Strata has no model, so when several jobs do best on a Lemonade model, the queue takes a short turn: Strata and AI Git Bot wait (at most 10 min), then Strata comes back."],
+  ["Why did my job run on Lemonade instead of Strata?", "AI Model Lab scored a Lemonade model best for its task, and enough such jobs were waiting while Strata was idle, so the queue switched to Lemonade for a short turn. Strata came back right after."],
   ["Why is my job waiting?", "Strata answers one request at a time and everyone takes turns: batch jobs, AI Git Bot reviews, a CI runner and model switches. The header shows who is using it; a job may also wait for a model that isn't loaded."],
   ["When does a job go to the cloud?", "Only if it was submitted with cloud_ok, and no local model fits it or it has waited 5 minutes. Its prompt and files then leave this PC (NVIDIA first, then OpenRouter)."],
   ["Why was my job refused?", "Some tasks are turned away on purpose. Code reviews are refused because local models found at most 3 of 10 real bugs in testing; ask Claude for reviews."],
