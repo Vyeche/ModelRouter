@@ -8,6 +8,25 @@ later, while the job waits for a model that suits it.
 **It never switches, stops or starts a model**; switching stays with Vye. The advice part only reads files and
 sends GET requests. The batch queue sends jobs only to the model that is already loaded.
 
+## Documentation
+
+The [wiki](https://git.example.com:30008/Public/ModelRouter/wiki) has the how-to pages, for Vye and for the AI
+chats (Claude Code, OMP, OpenCode) that use the queue:
+
+- [Home](https://github.com/Vyeche/ModelRouter/wiki/Home): what it is and how the pieces fit.
+- [Batch Queue](https://github.com/Vyeche/ModelRouter/wiki/Batch-Queue): submit, result, list,
+  cancel, move, retry; matching, waiting, retries, expiry, limits, cloud, refusals.
+- [Handoff Notes and Chains](https://github.com/Vyeche/ModelRouter/wiki/Handoff-Notes-and-Chains):
+  notes, `continue_from`, the order rule, the cloud rule, examples.
+- [Clients](https://github.com/Vyeche/ModelRouter/wiki/Clients): connecting Claude Code, OMP and
+  OpenCode; caller names; strict arguments; `mcp-calls.log`.
+- [Strata Gate and Activity](https://github.com/Vyeche/ModelRouter/wiki/Strata-Gate-and-Activity):
+  turns, "using" vs "in line", history, the AI Git Bot path.
+- [Dashboard](https://github.com/Vyeche/ModelRouter/wiki/Dashboard): URLs, sign-in, service
+  commands, what it shows.
+- [Troubleshooting](https://github.com/Vyeche/ModelRouter/wiki/Troubleshooting): symptoms and what
+  to check.
+
 ## How it works
 
 ```
@@ -47,6 +66,7 @@ sends GET requests. The batch queue sends jobs only to the model that is already
 5. **Speak only when it matters.** `suggest` prints a line for refuse, think, switch, and long input over 128K; it stays quiet for stay and for unknown. Every answer is logged to `~/.local/state/model-router/decisions.jsonl`: time, task, loaded model, advice, best model and caller. That log shows whether v2 (batched switching) is worth building.
 
 ## Batch queue (side jobs)
+(details: wiki [Batch Queue](https://github.com/Vyeche/ModelRouter/wiki/Batch-Queue))
 
 ```
  submit ──► guess the task ──► which models are good enough ──► wait ──► run when one of them is loaded
@@ -84,6 +104,8 @@ sends GET requests. The batch queue sends jobs only to the model that is already
   7 days.
 
 ### Handoff notes and follow-up jobs
+(details: wiki [Handoff Notes and Chains](https://github.com/Vyeche/ModelRouter/wiki/Handoff-Notes-and-Chains))
+
 So the next model can take the work on:
 - **Handoff note.** After answering, the same model (on the same server) writes a short note: Task, Done, Key
   results, Files, Left to do, Open questions (at most about 200 words). It's saved in the job file under `handoff`,
@@ -102,9 +124,11 @@ So the next model can take the work on:
   included), so step 3 still knows what step 1 found.
 
 MCP server `mcp_server.py` (name `model-router`): `advise`, `submit` (with optional `continue_from`), `result`,
-`queue`, `cancel`.
+`queue`, `cancel`. (details: wiki [Clients](https://github.com/Vyeche/ModelRouter/wiki/Clients))
 
 ### Dashboard
+(details: wiki [Dashboard](https://github.com/Vyeche/ModelRouter/wiki/Dashboard))
+
 `model-router batch dashboard` (or `python3 -I dashboard.py`) serves a page on port 8170:
 - **On this PC:** http://127.0.0.1:8170, no sign-in.
 - **From the tailnet:** http://my-pc:8170 (or the Tailscale IP). Sign in once per device with the token in
@@ -116,7 +140,8 @@ MCP server `mcp_server.py` (name `model-router`): `advise`, `submit` (with optio
   a switch; the cloud order and skip list. Refreshes every 4 s while the tab is visible.
 - **Strata activity:** who is using Strata right now (any strata-gate turn: batch jobs, AI Git Bot and other
   strata-relay callers, model switches), who is waiting, and the last 15 turns that ended (how long each took, or
-  why it gave up). The header shows "In use by …" while someone holds a turn. strata-gate keeps that history in
+  why it gave up) (details: wiki [Strata Gate and Activity](https://github.com/Vyeche/ModelRouter/wiki/Strata-Gate-and-Activity)).
+  The header shows "In use by …" while someone holds a turn. strata-gate keeps that history in
   its runtime folder (`history.jsonl`, last 200 turns, cleared on reboot). The MCP `queue` tool and
   `model-router batch list` start with the same one-line "Strata: busy, used by …" summary.
 - **Each job has a description:** one line, in the submitting model's own words, saying what the job is for. The
