@@ -32,7 +32,7 @@ LAB = {"rows": [
     row("lemonade-gpt-oss-20b-Q4_K_M-nothink", runtime="Lemonade (llama.cpp vulkan)", thinking="low",
         humaneval=153, reasoning_expert=5, write_short=180),
     row("lemonade-flux2-klein-9b", runtime="Lemonade (sd-cpp)", thinking="model default", write_short=999),
-    row("broken", runtime="Strata", humaneval=164, invalid={"code": "server errors"}),
+    row("broken", runtime="Strata", humaneval=164, invalid={"humaneval": 100}, setup={"humaneval": {"requests": 164}}),
 ]}
 POLICY["models"]["broken"] = {"server": "strata", "health_ids": []}
 IQ3S = {"server": "strata", "model_id": "qwen3.8-flash-next-iq3_s", "busy": False}
@@ -91,8 +91,43 @@ class Router(unittest.TestCase):
 
     def test_unmapped_loaded_model_not_guessed(self):
         res = self.adv("code", state={"server": "strata", "model_id": "qwen3.8-flash-next-iq3_s-experimental"})
-        self.assertIsNone(res["loaded_ok"])
+        self.assertEqual(res["advice"], "unknown")
+        self.assertIsNone(res["switch"])
+        self.assertEqual(mr.hint(res), "")
         self.assertTrue(any("not in the lab data" in n for n in res["notes"]))
+
+    def test_loaded_but_untested_for_task_is_unknown(self):
+        res = self.adv("vision", state={"server": "strata", "model_id": "ornith-1.5-35b-a3b-q5_k_m"})
+        self.assertEqual(res["advice"], "unknown")
+        self.assertEqual(mr.hint(res), "")
+
+    def test_thinking_off_suggests_think_not_switch(self):
+        res = mr.advise("reasoning", lab=LAB, policy=POLICY, state=dict(IQ3S), thinking=False)
+        self.assertEqual(res["advice"], "think")
+        self.assertIn("--think", mr.hint(res))
+        res = mr.advise("reasoning", lab=LAB, policy=POLICY, state=dict(IQ3S), thinking=True)
+        self.assertEqual(res["advice"], "stay")
+
+    def test_invalid_uses_lab_keys_and_half_rule(self):
+        few = row("few", humaneval=160, invalid={"humaneval": 1}, setup={"humaneval": {"requests": 164}})
+        many = row("many", humaneval=164, invalid={"humaneval": 90}, setup={"humaneval": {"requests": 164}})
+        self.assertIn("(1 invalid)", mr.score(few, "code")[2])
+        self.assertIsNone(mr.score(many, "code"))
+
+    def test_mount_label_exact(self):
+        import tempfile
+        with tempfile.NamedTemporaryFile("w", delete=False) as f:
+            f.write("/dev/x /media/vye/StrataNVMe2 ext4 rw 0 0\n")
+        orig = mr.open if hasattr(mr, "open") else None
+        real_open = open
+        mr.open = lambda p, *a, **k: real_open(f.name if p == "/proc/mounts" else p, *a, **k)
+        try:
+            self.assertFalse(mr.mounted("StrataNVMe"))
+            self.assertTrue(mr.mounted("StrataNVMe2"))
+        finally:
+            if orig is None:
+                del mr.open
+            os.unlink(f.name)
 
     def test_nothing_loaded(self):
         res = self.adv("code", state={"server": None, "model_id": None, "busy": None})

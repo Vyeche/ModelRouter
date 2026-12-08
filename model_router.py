@@ -70,10 +70,26 @@ def agent_passes(row):
     return sum(1 for v in vals if v.lower().startswith("pass")), len(vals)
 
 
+LAB_TEST = {"code": "humaneval", "reasoning": "reasoning", "long": "memory", "vision": "vision"}
+
+
 def score(row, task):
-    """(score, max, label) for one row and task, or None if the lab has no usable number."""
-    if task in (row.get("invalid") or {}):
+    """(score, max, label) for one row and task, or None if the lab has no usable number.
+    The lab's invalid{test: n} counts refused/empty requests; half or more of a test's requests means the test is
+    invalid (the lab's own rule). Fewer, or a slow{} flag, is shown in the label."""
+    s = _score(row, task)
+    k = LAB_TEST.get(task)
+    if s is None or not k:
+        return s
+    bad = (row.get("invalid") or {}).get(k) or 0
+    req = ((row.get("setup") or {}).get(k) or {}).get("requests")
+    if bad and req and bad * 2 >= req:
         return None
+    label = s[2] + (f" ({bad} invalid)" if bad else "") + (" (slow)" if (row.get("slow") or {}).get(k) else "")
+    return (s[0], s[1], label)
+
+
+def _score(row, task):
     if task == "code":
         v, of = row.get("humaneval"), row.get("humaneval_of") or 164
         return (v, of, f"{v}/{of} HumanEval") if v is not None else None
@@ -99,7 +115,7 @@ def score(row, task):
     return None
 
 
-def candidates(lab, policy, task, context=None):
+def candidates(lab, policy, task, context=None, all_rows=False):
     """Best row per model for this task, filtered by denylist, skip flags and context. Sorted best first."""
     best = {}
     for row in lab["rows"]:
@@ -116,10 +132,16 @@ def candidates(lab, policy, task, context=None):
         if task == "chat" and (row.get("humaneval") or 0) < policy.get("chat_floor_humaneval", 0):
             continue
         k = model_key(row)
+        if all_rows:
+            best[(k, row["id"])] = (row, s)
+            continue
         prev = best.get(k)
         # Prefer the higher score; on a tie, thinking off (faster).
         if prev is None or (s[0], not thinking_on(row)) > (prev[1][0], not thinking_on(prev[0])):
             best[k] = (row, s)
+    if all_rows:
+        return [(k[0], v) for k, v in best.items()]
+
     def order(kv):
         row, s = kv[1]
         # Ties: for long context, the longer tested context first; otherwise the faster model first.
@@ -208,7 +230,7 @@ def free_ram_gb():
 def mounted(label):
     try:
         with open("/proc/mounts") as f:
-            return any(label in line.split()[1] for line in f)
+            return any(os.path.basename(line.split()[1].replace("\\040", " ")) == label for line in f)
     except OSError:
         return None
 
@@ -233,7 +255,8 @@ def preflight(key, policy):
     if need:
         free = free_ram_gb()
         if free is not None and free < need:
-            out.append(f"needs {need} GB free RAM, {free:.0f} GB free now")
+            out.append(f"needs {need} GB free RAM, {free:.0f} GB free now (measured with the current model "
+                       "still loaded, so likely more after a stop)")
     if pm.get("needs_mount") and mounted(pm["needs_mount"]) is False:
         out.append(f"drive {pm['needs_mount']} is not mounted")
     if pm.get("needs_ok"):
@@ -243,7 +266,20 @@ def preflight(key, policy):
     return out
 
 
-def advise(task, context=None, lab=None, policy=None, state=None):
+def loaded_row(lab, policy, key, task, context, thinking):
+    """The loaded model's row for this task: the one matching the caller's thinking setting when known."""
+    best = None
+    for k, (r, s) in candidates(lab, policy, task, context, all_rows=True):
+        if k != key:
+            continue
+        if thinking is not None and thinking_on(r) != thinking:
+            continue
+        if best is None or s[0] > best[1][0]:
+            best = (r, s)
+    return best
+
+
+def advise(task, context=None, lab=None, policy=None, state=None, thinking=None):
     lab = lab or load_json(LAB)
     policy = policy or load_json(POLICY)
     state = state if state is not None else live_state()
@@ -267,18 +303,29 @@ def advise(task, context=None, lab=None, policy=None, state=None):
     bkey, (brow, bs) = cands[0]
     res["best"] = {"model": bkey, "server": policy["models"].get(bkey, {}).get("server", "?"),
                    "thinking": brow.get("thinking"), "score": bs[2]}
-    mine = next(((r, s) for k, (r, s) in cands if k == lk), None)
+    mine = loaded_row(lab, policy, lk, task, context, thinking) if lk else None
     if state.get("model_id") and lk is None:
-        res["notes"].append(f"Loaded model '{state['model_id']}' is not in the lab data (or not mapped in policy.json).")
-    elif lk and mine is None:
-        res["notes"].append(f"Loaded model {lk} has no usable {task} score" + (
-            f" at {context} tokens" if context else "") + ".")
+        res["advice"] = "unknown"
+        res["notes"].append(f"Loaded model '{state['model_id']}' is not in the lab data (or its id is not in "
+                            "policy.json health_ids). No advice about it.")
+    elif lk and mine is None and loaded_row(lab, policy, lk, task, context, None) is None:
+        res["advice"] = "unknown"
+        res["notes"].append(f"Loaded model {lk} is untested for {task}" + (
+            f" at {context} tokens" if context else "") + "; the best tested model is shown.")
     if mine is not None:
         res["loaded_ok"] = good_enough(task, bs[0], mine[1][0], policy)
         res["loaded_score"] = mine[1][2]
         res["loaded_thinking"] = mine[0].get("thinking")
-    if res["loaded_ok"]:
+    if res["advice"] == "unknown":
+        pass
+    elif res["loaded_ok"]:
         res["advice"] = "stay"
+    elif lk and thinking is not None and (other := loaded_row(lab, policy, lk, task, context, not thinking)) \
+            and good_enough(task, bs[0], other[1][0], policy):
+        res["advice"] = "think" if not thinking else "no-think"
+        res["think_score"] = other[1][2]
+        res["notes"].append(f"Loaded {lk} scores {other[1][2]} with thinking {other[0].get('thinking')}: "
+                            f"turn thinking {'on' if not thinking else 'off'} instead of switching.")
     else:
         res["advice"] = "switch"
         res["switch"] = {"to": bkey, "how": policy["models"].get(bkey, {}).get("switch", "Lemonade load"),
@@ -315,11 +362,15 @@ def render(res):
         return f"{t}: don't use a local model. " + res["notes"][0]
     if res["advice"] == "none":
         return f"{t}: " + res["notes"][0]
+    if res["advice"] in ("think", "no-think"):
+        return f"{t}: stay on {res['loaded']}. " + res["notes"][0]
     b = res["best"]
     out.append(f"Task {t}. Loaded: {loaded}" + (f" ({res['loaded_server']})" if res["loaded_server"] else "") +
                (", busy" if res["busy"] else ""))
     out.append(f"Best: {b['model']} on {b['server']}, thinking {b['thinking']}: {b['score']}")
-    if res["advice"] == "stay":
+    if res["advice"] == "unknown":
+        out.append("No advice about the loaded model (see note).")
+    elif res["advice"] == "stay":
         out.append(f"Loaded model is good enough ({res['loaded_score']}, thinking {res['loaded_thinking']}). Stay.")
     else:
         sw = res["switch"]
@@ -340,6 +391,9 @@ def hint(res):
     """One line when a clearly better model exists, else ''. Used by strata-ask (stderr)."""
     if res["advice"] == "refuse":
         return "model-router: local models are weak at " + res["task"] + "; check every claim."
+    if res["advice"] == "think":
+        return (f"model-router: for {res['task']}, add --think ({res['loaded']} scores {res['think_score']} with "
+                f"thinking on, {res.get('loaded_score')} without).")
     if res["advice"] == "switch" and res.get("best"):
         b = res["best"]
         return (f"model-router: for {res['task']}, {b['model']} ({b['server']}) scores {b['score']}"
@@ -357,6 +411,9 @@ def main(argv=None):
         p.add_argument("--context", type=int, default=None, help="prompt size in tokens")
         p.add_argument("--json", action="store_true")
         p.add_argument("--no-log", action="store_true")
+        p.add_argument("--think", dest="thinking", action="store_true", default=None,
+                       help="the job runs with thinking on")
+        p.add_argument("--no-think", dest="thinking", action="store_false", help="the job runs with thinking off")
     t = sub.add_parser("table")
     t.add_argument("--context", type=int, default=None)
     sub.add_parser("status").add_argument("--json", action="store_true")
@@ -381,7 +438,7 @@ def main(argv=None):
 
     if a.cmd == "hint":
         try:
-            res = advise(a.task, a.context, state=live_state(timeout=2))
+            res = advise(a.task, a.context, state=live_state(timeout=2), thinking=a.thinking)
         except Exception:
             return 0            # a hint must never get in the caller's way
         if not a.no_log:
@@ -390,7 +447,7 @@ def main(argv=None):
         if h:
             print(json.dumps({"hint": h}) if a.json else h)
         return 0
-    res = advise(a.task, a.context)
+    res = advise(a.task, a.context, thinking=a.thinking)
     if not a.no_log:
         log_decision(res)
     print(json.dumps(res, indent=1) if a.json else render(res))
