@@ -73,8 +73,12 @@ sends GET requests. The batch queue sends jobs only to the model that is already
   `policy.json` `cloud.default` in order:
   NVIDIA Nemotron 3 Ultra → NVIDIA Kimi K3.1 Pro → NVIDIA Nemotron 3 Nano Omni → OpenRouter Nemotron 3 Ultra
   (free; may log prompts, so last). NVIDIA's free models are shared with the world and sometimes busy or gone:
-  a model that answers 404/410 is skipped for a day, a 429 until its retry time. Images never go to the cloud.
+  a model that answers 404/410 is skipped for a day, a 429 until its retry time. If every model fails, the job
+  goes back to waiting (a local model may still take it) and tries the cloud again after 10 min to 6 h.
+  An `@` in the prompt gets a zero-width space after it, because omp would otherwise attach `@/path` files.
+  Images never go to the cloud.
   OpenCode Zen's free models only work inside OpenCode's own editor, so they are not used.
+- **Empty answers** count as failures with a clear message (thinking used the budget), not as done.
 - **Limits.** 6 unfinished jobs per caller. Finished jobs are kept 24 hours in
   `~/.local/state/model-router/batch/` (`MODEL_ROUTER_BATCH_DIR`).
 
@@ -134,6 +138,7 @@ Tasks: `code`, `reasoning`, `long`, `vision`, `chat`, `agent`, `review`. Add `--
 The design notes are in the private config repo `documents/ModelRouter.md`.
 
 ## Tests
-`python3 -I -m unittest discover -s tests` (27 tests).
+`python3 -I -m unittest discover -s tests` (30 tests).
 - `test_router.py` (26): scoring, denylist, context limits, thinking variants, switch target, task guessing, and a check that the router itself never runs commands.
-- `test_batch.py` (1 ordered end-to-end story with a fake Strata, a fake Lemonade and a fake omp): runs on Strata; refuses a review; waits for the right model while Lemonade is loaded and runs an unplaced job on Lemonade by exact name with thinking off; a guard 503 sends a job back to waiting; cancel; thinking on where the good score needs it; cloud only with `cloud_ok`, skipping a 410 model and remembering it; images never to the cloud; bad ids; the per-caller limit; the MCP server.
+- `test_batch.py` story (1 ordered end-to-end story with a fake Strata, a fake Lemonade and a fake omp): runs on Strata; refuses a review; waits for the right model while Lemonade is loaded and runs an unplaced job on Lemonade by exact name with thinking off; a guard 503 sends a job back to waiting; cancel; thinking on where the good score needs it; cloud only with `cloud_ok`, skipping a 410 model and remembering it; images never to the cloud; `@` neutralised for omp; bad ids; the per-caller limit; the MCP server.
+- `test_batch.py` units (3): a Lemonade job never posts to a model that isn't loaded; a waiting job expires; a cloud chain that fails sends the job back to waiting.

@@ -72,6 +72,10 @@ class Retry(Exception):
     """Not now (server down, switching, busy, wrong model loaded): back to waiting."""
 
 
+class CloudBusy(Exception):
+    """Every cloud model failed or is skipped for now: back to waiting, cloud paused for a while."""
+
+
 # ---------------------------------------------------------------- storage ----
 
 def jobs_dir():
@@ -318,15 +322,14 @@ def dispatch():
         state = mr.live_state(timeout=3) if waiting else {}
         now = time.time()
         for job in waiting:
-            if job.get("not_before", 0) > now:
-                continue
-            if not busy_local:
+            if not busy_local and job.get("not_before", 0) <= now:
                 here = runnable_here(job, state, policy)
                 if here:
                     local = _spawn(job["id"], here[0], here[1], here[2])
                     busy_local = True
                     continue
-            if job.get("cloud_ok") and not job.get("images") and len(cloud) < CLOUD_PARALLEL and (
+            if job.get("cloud_ok") and not job.get("images") and len(cloud) < CLOUD_PARALLEL \
+                    and job.get("cloud_not_before", 0) <= now and (
                     job.get("fits") == {} or now - job.get("created", now) >= CLOUD_AFTER_S):
                 cloud.append(_spawn(job["id"], "nvidia"))
                 continue
@@ -364,6 +367,10 @@ def body_text(job, g):
 def clean(answer):
     answer = re.sub(r"<think>.*?</think>", "", answer or "", flags=re.S)
     return re.sub(r"^```[^\n]*\n|\n?```\s*$", "", answer.strip()).strip()
+
+
+EMPTY = ("the model returned an empty answer (thinking may have used the whole budget); "
+         "resubmit with a larger max_tokens, or with think on")
 
 
 def run_strata(job, model_id, think):
@@ -413,7 +420,8 @@ def run_lemonade(job, model_id, think):
                 if now != model_id:
                     raise Retry(f"Lemonade now has {now or 'nothing'} loaded, not {model_id}")
                 body = {"model": model_id, "temperature": 0.2,
-                        "max_tokens": job["max_tokens"] or (24000 if think else 80 if job["yesno"] else 4000),
+                        # yes/no gets room for models that always think a little (gpt-oss can't turn it off)
+                        "max_tokens": job["max_tokens"] or (24000 if think else 600 if job["yesno"] else 4000),
                         "messages": [{"role": "user", "content": content if job["images"] else text}],
                         "reasoning_effort": "medium" if think else "low"}
                 if not think:
@@ -479,9 +487,12 @@ def omp_cmd():
 def run_cloud(job):
     """NVIDIA through omp (it keeps the key), no tools, no project context. Tries each model in turn."""
     g = gate()
-    text = body_text(job, g)
+    # omp turns "@/some/path" into a file attachment: a zero-width space after every @ keeps local files local.
+    text = body_text(job, g).replace("@", "@\u200b")
     policy = _policy()
     notes = []
+    if not shutil.which(omp_cmd()) and not os.path.isfile(omp_cmd()):
+        raise RuntimeError("omp is not installed here, so cloud jobs can't run")
     workdir = tempfile.mkdtemp(prefix="mr-cloud-")
     try:
         skips = cloud_skips()
@@ -518,7 +529,7 @@ def run_cloud(job):
             if _skip_for(why):
                 skip_cloud(model, _skip_for(why))
             notes.append(f"{model}: {(why or (p.stderr or '').strip()[-200:] or 'empty answer')[:160]}")
-        raise RuntimeError("every NVIDIA model failed: " + "; ".join(notes))
+        raise CloudBusy("; ".join(notes))
     finally:
         shutil.rmtree(workdir, ignore_errors=True)
 
@@ -536,8 +547,16 @@ def _run(job_id, where, model_id, think):
             answer, used = run_lemonade(job, model_id, think)
         else:
             answer, used, notes = run_cloud(job)
+        if not answer:
+            raise RuntimeError(EMPTY)
         update(job_id, status="done", answer=answer, finished=time.time(),
                ran_on={"server": where, "model": used, "notes": notes})
+    except CloudBusy as e:
+        # The cloud is busy or gone for now; a local model may still take it. Try the cloud again later.
+        skips = cloud_skips()
+        pause = max(600, min((min(skips.values()) - time.time()) if skips else 600, 6 * 3600))
+        update(job_id, status="waiting", pid=None, ran_on=None, cloud_not_before=time.time() + pause,
+               last_retry=f"cloud unavailable ({str(e)[:240]})")
     except Retry as e:
         # Not now: back to waiting, with a growing pause. Only MAX_WAIT_S ends the wait.
         n = load(job_id).get("retries", 0) + 1

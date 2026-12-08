@@ -97,7 +97,7 @@ args = sys.argv[1:]
 model = args[args.index("--model") + 1]
 prompt = sys.stdin.read()
 with open(os.environ["FAKE_OMP_LOG"], "a") as f:
-    f.write(json.dumps({"model": model, "args": args, "cwd": os.getcwd(), "prompt": prompt[:40]}) + "\n")
+    f.write(json.dumps({"model": model, "args": args, "cwd": os.getcwd(), "prompt": prompt[:60]}) + "\n")
 prov, _, mid = model.partition("/")
 if "gone" in model:
     msg = {"role": "assistant", "content": [], "provider": prov, "model": mid, "stopReason": "error",
@@ -213,7 +213,7 @@ class BatchE2E(unittest.TestCase):
         #    skipping a model that answers 410 Gone (and remembering that).
         STATE.update(strata=None, lemonade=None)
         lj, _ = self.submit("Prove that 17 is prime")
-        cj2, _ = self.submit("Prove that 19 is prime", "--cloud-ok")
+        cj2, _ = self.submit("Prove that 19 is prime @/etc/hostname", "--cloud-ok")
         out = self.result(cj2, 40)
         self.assertIn(": done", out)
         self.assertIn("cloud says hi", out)
@@ -222,6 +222,7 @@ class BatchE2E(unittest.TestCase):
         calls = [json.loads(line) for line in open(self.omp_log)]
         self.assertEqual([c["model"] for c in calls[:2]], ["nvidia/gone-model", "nvidia/good-model"])
         self.assertIn("--no-tools", calls[0]["args"])
+        self.assertIn("@\u200b/etc/hostname", calls[0]["prompt"])   # omp must not attach local files
         self.assertNotEqual(calls[0]["cwd"], os.getcwd())
         skips = json.load(open(os.path.join(self.tmp, "jobs", "cloud-skip.json")))
         self.assertIn("nvidia/gone-model", skips)
@@ -256,3 +257,72 @@ class BatchE2E(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@unittest.skipUnless(GATE, "strata-gate is not installed")
+class BatchUnits(unittest.TestCase):
+    """In-process checks of the promises that matter most."""
+
+    def setUp(self):
+        sys.path.insert(0, ROOT)
+        import batch_queue as bq
+        import model_router as mr
+        self.bq, self.mr = bq, mr
+        self.tmp = tempfile.mkdtemp(prefix="mr-batch-unit-")
+        os.makedirs(os.path.join(self.tmp, "run"), mode=0o700)
+        self.old_env = dict(os.environ)
+        os.environ.update(MODEL_ROUTER_BATCH_DIR=os.path.join(self.tmp, "jobs"), STRATA_GATE=GATE,
+                          XDG_RUNTIME_DIR=os.path.join(self.tmp, "run"))
+        self.lemon = serve("lemonade")
+        self.old_lemonade, self.old_policy = mr.LEMONADE, mr.POLICY
+        mr.LEMONADE = f"http://127.0.0.1:{self.lemon.server_port}"
+
+    def tearDown(self):
+        self.mr.LEMONADE, self.mr.POLICY = self.old_lemonade, self.old_policy
+        os.environ.clear()
+        os.environ.update(self.old_env)
+        self.lemon.shutdown()
+        self.lemon.server_close()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def job(self, **kw):
+        j = {"id": "a" * 12, "who": "unit", "prompt": "Summarise: x", "files": [], "images": [], "think": False,
+             "yesno": False, "max_tokens": None, "cloud_ok": False, "status": "running", "created": time.time(),
+             "tries": 0, "fits": None, "task": None}
+        j.update(kw)
+        self.bq.save(j)
+        return j
+
+    def test_lemonade_never_posts_to_a_model_that_is_not_loaded(self):
+        STATE.update(lemonade="Gemma-4-12B-it-GGUF", lemonade_503=False)
+        n = len(SEEN)
+        with self.assertRaises(self.bq.Retry):
+            self.bq.run_lemonade(self.job(), "Qwen3-8B-GGUF", False)
+        self.assertEqual(len(SEEN), n)
+        STATE["lemonade"] = None
+        with self.assertRaises(self.bq.Retry):
+            self.bq.run_lemonade(self.job(), "Gemma-4-12B-it-GGUF", False)
+        self.assertEqual(len(SEEN), n)
+
+    def test_waiting_job_expires(self):
+        j = self.job(status="waiting", created=time.time() - self.bq.MAX_WAIT_S - 5, waiting_for="one of: iq3s")
+        self.assertEqual(self.bq._settle(j)["status"], "expired")
+
+    def test_cloud_all_failing_goes_back_to_waiting(self):
+        policy = json.load(open(os.path.join(ROOT, "policy.json")))
+        policy["cloud"] = {"default": ["nvidia/gone-a", "nvidia/gone-b"]}
+        pj = os.path.join(self.tmp, "policy.json")
+        with open(pj, "w") as f:
+            json.dump(policy, f)
+        self.mr.POLICY = pj
+        omp = os.path.join(self.tmp, "omp")
+        with open(omp, "w") as f:
+            f.write(FAKE_OMP)
+        os.chmod(omp, 0o755)
+        os.environ.update(MODEL_ROUTER_OMP=omp, FAKE_OMP_LOG=os.path.join(self.tmp, "omp.log"))
+        self.job(cloud_ok=True, fits={"iq3s": True}, task="reasoning")
+        self.bq._run("a" * 12, "nvidia", "", False)
+        j = self.bq.load("a" * 12)
+        self.assertEqual(j["status"], "waiting")
+        self.assertGreater(j["cloud_not_before"], time.time() + 500)
+        self.assertIn("cloud unavailable", j["last_retry"])
