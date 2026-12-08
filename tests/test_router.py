@@ -129,6 +129,14 @@ class Router(unittest.TestCase):
                 del mr.open
             os.unlink(f.name)
 
+    def test_every_policy_model_has_an_id(self):
+        for k, pm in POLICY["models"].items():
+            if k != "broken":
+                self.assertTrue(pm.get("health_ids"), k)
+
+    def test_lemonade_id_maps(self):
+        self.assertEqual(mr.loaded_key("gpt-oss-20b-GGUF", POLICY), "lemonade-gpt-oss-20b-Q4_K_M-nothink")
+
     def test_nothing_loaded(self):
         res = self.adv("code", state={"server": None, "model_id": None, "busy": None})
         self.assertEqual(res["advice"], "switch")

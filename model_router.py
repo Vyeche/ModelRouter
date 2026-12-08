@@ -196,7 +196,9 @@ def live_state(timeout=3):
         try:
             h = _get(LEMONADE + "/api/v1/health", timeout)
             if "error" not in h:   # {"error": {"type": "lemonade_down"}} means nothing is loaded
-                mid = h.get("model_loaded") or h.get("model")
+                # lemond lists loaded models in all_models_loaded[].model_name (AI Model Lab's lemon_round.sh)
+                loaded = [m.get("model_name") for m in (h.get("all_models_loaded") or []) if m.get("model_name")]
+                mid = (loaded[0] if loaded else None) or h.get("model_loaded")
                 if mid:
                     st.update(server="lemonade", model_id=mid, detail=f"Lemonade at {LEMONADE}")
         except Exception:
