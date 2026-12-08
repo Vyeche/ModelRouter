@@ -105,6 +105,84 @@ def strata_detail():
         return None
 
 
+def _median(xs):
+    xs = sorted(x for x in xs if x is not None and x >= 0)
+    if not xs:
+        return None
+    m = len(xs) // 2
+    return xs[m] if len(xs) % 2 else (xs[m - 1] + xs[m]) / 2
+
+
+def stats(now=None):
+    """'How it's working': counts and medians over finished jobs, for the last 24 h, 7 days and all time.
+    Refused jobs (code reviews and the like) are the policy working, so they aren't counted as failures."""
+    now = now or time.time()
+    recs = bq.stats_records() if hasattr(bq, "stats_records") else []
+    out = {"since": min((r.get("created") or now for r in recs), default=None)}
+    for name, span in (("day", 86400), ("week", 7 * 86400), ("all", None)):
+        rs = [r for r in recs if span is None or (r.get("finished") or r.get("created") or 0) > now - span]
+        done = [r for r in rs if r.get("status") == "done"]
+        bad = [r for r in rs if r.get("status") in ("failed", "expired")]
+        ran = [r for r in rs if r.get("started")]
+        local = [r for r in done if r.get("server") in ("strata", "lemonade")]
+        runs = [r["finished"] - r["started"] for r in done if r.get("started") and r.get("finished")]
+        out[name] = {
+            "done": len(done), "failed": len(bad), "refused": sum(r.get("status") == "refused" for r in rs),
+            "cancelled": sum(r.get("status") == "cancelled" for r in rs), "total": len(rs),
+            "success": len(done) / (len(done) + len(bad)) if done or bad else None,
+            "local": len(local) / len(done) if done else None,
+            "cloud": len(done) - len(local),
+            "wait_median": _median([r["started"] - r["created"] for r in ran if r.get("created")]),
+            "run_median": _median(runs),
+            "retried": sum((r.get("tries") or 0) > 0 for r in done + bad) / len(done + bad) if done or bad else None,
+            "handed_off": sum(runs),
+            "local_tokens": round(sum(r.get("answer_chars") or 0 for r in local) / 4),
+            "chains": sum((r.get("step") or 0) >= 2 for r in rs),
+            "callers": len({r.get("who") for r in rs if r.get("who")}),
+            "by_who": _mix(rs, lambda r: (r.get("who") or "?").replace(" (batch)", "")),
+            "by_server": _mix(done, lambda r: r.get("server") or "?"),
+            "buckets": _buckets(rs, now, span, out["since"]),
+        }
+    return out
+
+
+def _mix(rs, key, top=6):
+    """[[name, count], ...] biggest first; the rest folded into 'others'."""
+    counts = {}
+    for r in rs:
+        counts[key(r)] = counts.get(key(r), 0) + 1
+    items = sorted(counts.items(), key=lambda kv: -kv[1])
+    if len(items) > top:
+        items = items[:top - 1] + [("others", sum(n for _, n in items[top - 1:]))]
+    return [list(kv) for kv in items]
+
+
+def _buckets(rs, now, span, since):
+    """Jobs per hour (24 h) or per day (longer), by outcome: {"step": seconds, "start": t, "rows": [[done, failed, refused, run_s], ...]}."""
+    if span == 86400:
+        step, n = 3600, 24
+    else:
+        step = 86400
+        n = 7 if span else max(1, min(60, int((now - (since or now)) // step) + 1))
+    start = (now // step + 1) * step - n * step if step == 3600 else now - n * step
+    rows = [[0, 0, 0, 0.0] for _ in range(n)]
+    for r in rs:
+        t = r.get("finished") or r.get("created")
+        if not t or t < start:
+            continue
+        i = min(n - 1, int((t - start) // step))
+        st = r.get("status")
+        if st == "done":
+            rows[i][0] += 1
+            if r.get("started") and r.get("finished"):
+                rows[i][3] += r["finished"] - r["started"]
+        elif st in ("failed", "expired"):
+            rows[i][1] += 1
+        elif st == "refused":
+            rows[i][2] += 1
+    return {"step": step, "start": start, "rows": rows}
+
+
 def state():
     policy = mr.load_json(mr.POLICY)
     st = mr.live_state(timeout=2)
@@ -156,6 +234,7 @@ def state():
         "batch_rule": policy.get("batch_rule", ""),
         "jobs": out_jobs,
         "waiting_count": len(waiting),
+        "stats": stats(),
     }
 
 
@@ -206,7 +285,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Referrer-Policy", "same-origin")
         self.send_header("Content-Security-Policy",
                          "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
-                         "connect-src 'self'; img-src data:; base-uri 'none'; form-action 'self'; "
+                         "connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'self'; "
                          "frame-ancestors 'none'")
         self.end_headers()
         self.wfile.write(data)
@@ -216,6 +295,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(421, '{"error": "wrong host"}')
         if self.path == "/login":
             return self._send(200, LOGIN.replace("{msg}", ""), "text/html")
+        if self.path in ("/favicon.svg", "/favicon.ico"):    # no secrets in a logo: no sign-in needed
+            return self._send(200, LOGO_SVG, "image/svg+xml")
         if not self._authed():
             if self.path.startswith("/api/"):
                 return self._send(401, '{"error": "sign in again"}')
@@ -300,9 +381,17 @@ def main(argv=None):
     return serve(a.port, a.local_only)
 
 
+# The mark: three jobs in line, the first one (amber) taking its turn.
+LOGO_SVG = ("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'>"
+            "<rect width='32' height='32' rx='8' fill='#242424'/>"
+            "<rect x='7' y='8' width='18' height='4.5' rx='2.25' fill='#e67e00'/>"
+            "<rect x='7' y='14' width='13' height='4.5' rx='2.25' fill='#9fb4d6'/>"
+            "<rect x='7' y='20' width='8' height='4.5' rx='2.25' fill='#9fb4d6' fill-opacity='.55'/></svg>")
+
 LOGIN = r"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Batch queue: sign in</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <style>
 :root { color-scheme: dark; }
 body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #1b1b1b; color: #e8e8e8;
@@ -337,6 +426,7 @@ PAGE = r"""<!DOCTYPE html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Batch queue</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <style>
 :root {
   --bg: #1b1b1b; --panel: #242424; --panel-2: #2b2b2b; --line: #383838; --line-2: #464646;
@@ -524,27 +614,132 @@ pre .nh { display: inline-block; margin-top: 2px; color: var(--accent-text); fon
 pre .nh.first { margin-top: 0; }
 .empty .last { margin: 14px 0 0; font-size: .84rem; color: var(--faint); }
 .empty .last .link { color: var(--muted); text-decoration-color: var(--line-2); }
-.banner { grid-column: 1 / -1; padding: 10px 14px; border: 1px solid rgba(240,122,110,.45); background: var(--bad-soft);
+.banner { width: calc(100% - 48px); max-width: 1192px; margin: 16px auto 0; padding: 10px 14px; border: 1px solid rgba(240,122,110,.45); background: var(--bad-soft);
   border-radius: var(--radius); color: var(--text); font-size: .88rem; }
+
+/* ---- header: brand, views, live dot */
+.brand { display: flex; align-items: center; gap: 10px; color: inherit; text-decoration: none; }
+.brand img { display: block; border-radius: 7px; }
+.views { display: flex; gap: 2px; padding: 3px; border: 1px solid var(--line); border-radius: 9px; background: var(--panel); }
+.views a { padding: 4px 12px; border-radius: 6px; color: var(--muted); text-decoration: none; font-size: .88rem;
+  transition: background .15s ease-out, color .15s ease-out; }
+.views a:hover { color: var(--text); }
+.views a[aria-current="page"] { background: var(--panel-2); color: var(--text); box-shadow: inset 0 -2px 0 var(--accent); }
+.fresh::before { content: ""; display: inline-block; width: 7px; height: 7px; margin-right: 7px; border-radius: 50%;
+  background: var(--ok); vertical-align: 1px; }
+.fresh.stale::before { background: var(--bad); }
+
+main.single { display: block; max-width: 1240px; }
+main[hidden] { display: none; }
+h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing: -.01em; }
+.today { margin: 0 0 14px; font-size: .86rem; color: var(--muted); }
+.today b { color: var(--text); font-weight: 500; font-variant-numeric: tabular-nums; }
+.today a { color: var(--accent-text); text-underline-offset: 3px; text-decoration-color: rgba(255,165,61,.35); }
+.foot { margin: 18px 0 0; font-size: .82rem; color: var(--faint); max-width: 90ch; }
+.foot a, .help a { color: var(--accent-text); text-underline-offset: 3px; }
+
+/* ---- stats */
+.st-head { display: flex; justify-content: space-between; align-items: flex-end; gap: 16px; flex-wrap: wrap; margin-bottom: 18px; }
+.range { display: flex; gap: 2px; padding: 3px; border: 1px solid var(--line); border-radius: 9px; background: var(--panel); }
+.range button { border: 0; background: none; padding: 5px 12px; border-radius: 6px; color: var(--muted); cursor: pointer;
+  font-size: .86rem; font-variant-numeric: tabular-nums; transition: background .15s ease-out, color .15s ease-out; }
+.range button:hover { color: var(--text); }
+.range button[aria-pressed="true"] { background: var(--panel-2); color: var(--text); box-shadow: inset 0 -2px 0 var(--accent); }
+.kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border: 1px solid var(--line); border-radius: var(--radius);
+  background: var(--panel); overflow: hidden; }
+.kpi { padding: 14px 16px 12px; border-left: 1px solid var(--line); min-width: 0; }
+.kpi:first-child { border-left: 0; }
+.kpi .lbl, .mini .lbl { font-size: .8rem; color: var(--muted); display: flex; align-items: center; gap: 4px; }
+.kpi .val { margin-top: 4px; font-size: 1.6rem; font-weight: 600; letter-spacing: -.01em; font-variant-numeric: tabular-nums; line-height: 1.2; }
+.kpi .val.bad, .mini .val.bad { color: var(--bad); }
+.kpi .val.warn, .mini .val.warn { color: var(--switch); }
+.kpi .det { font-size: .78rem; color: var(--faint); margin-top: 2px; font-variant-numeric: tabular-nums; }
+.kpi svg.spark { display: block; width: 100%; height: 30px; margin-top: 8px; overflow: visible; }
+.spark path.area { fill: var(--accent-soft); } .spark path.line { fill: none; stroke: var(--accent); stroke-width: 1.5; vector-effect: non-scaling-stroke; }
+.minis { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); margin-top: 12px; border: 1px solid var(--line);
+  border-radius: var(--radius); background: var(--panel); overflow: hidden; }
+.mini { padding: 10px 14px; border-left: 1px solid var(--line); min-width: 0; }
+.mini:first-child { border-left: 0; }
+.mini .val { margin-top: 2px; font-size: 1.05rem; font-weight: 600; font-variant-numeric: tabular-nums; }
+.st-grid { display: grid; grid-template-columns: minmax(0, 1.7fr) minmax(0, 1fr); gap: 16px; margin-top: 16px; align-items: start; }
+.box-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
+.chart { display: grid; grid-template-columns: 34px minmax(0, 1fr); gap: 0 8px; margin-top: 8px; }
+.chart .y { display: flex; flex-direction: column; justify-content: space-between; height: 170px; font-size: .7rem;
+  color: var(--faint); text-align: right; font-variant-numeric: tabular-nums; }
+.chart .plot { position: relative; height: 170px; display: flex; align-items: flex-end; gap: 3px; border-bottom: 1px solid var(--line-2);
+  background: repeating-linear-gradient(to top, transparent 0 calc(25% - 1px), var(--line) calc(25% - 1px) 25%); }
+.chart .col { flex: 1; min-width: 0; height: 100%; display: flex; flex-direction: column-reverse; border-radius: 3px 3px 0 0; }
+.chart .col:hover { background: rgba(255,255,255,.04); }
+.chart .col i { display: block; width: 100%; min-height: 0; }
+.chart .col i.ok { background: var(--wait); } .chart .col i.fail { background: var(--bad); } .chart .col i.ref { background: var(--line-2); }
+.chart .col i:last-child { border-radius: 3px 3px 0 0; }
+.chart .x { grid-column: 2; display: flex; justify-content: space-between; margin-top: 4px; font-size: .7rem; color: var(--faint);
+  font-variant-numeric: tabular-nums; }
+.mixbar { display: flex; height: 8px; gap: 2px; border-radius: 4px; overflow: hidden; margin: 10px 0 10px; }
+.mixbar i { display: block; min-width: 3px; }
+.mixlist { margin: 0; padding: 0; list-style: none; display: grid; grid-template-columns: minmax(0, 1fr); gap: 5px; font-size: .84rem; }
+.mixlist li { display: grid; grid-template-columns: 10px minmax(0, 1fr) auto 3.2em; gap: 8px; align-items: center; }
+.mixlist .nm { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--mono); font-size: .8rem; }
+.mixlist .n, .mixlist .pc { color: var(--muted); text-align: right; font-variant-numeric: tabular-nums; }
+.c0 { background: var(--wait); } .c1 { background: var(--relay); } .c2 { background: var(--switch); }
+.c3 { background: var(--ok); } .c4 { background: var(--accent); } .c5 { background: var(--faint); }
+@media (max-width: 960px) { .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } .kpi:nth-child(3) { border-left: 0; }
+  .kpi:nth-child(n+3) { border-top: 1px solid var(--line); } .minis { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .mini:nth-child(4) { border-left: 0; } .mini:nth-child(n+4) { border-top: 1px solid var(--line); } .st-grid { grid-template-columns: minmax(0, 1fr); } }
+
+/* ---- help */
+.help .lead { max-width: 75ch; margin: 6px 0 18px; color: var(--muted); }
+.help .lead b { color: var(--text); font-weight: 500; }
+.help-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; align-items: start; }
+@media (max-width: 960px) { .help-grid { grid-template-columns: minmax(0, 1fr); } }
+.help pre { margin: 10px 0; }
+.help code, .help kbd, .today code { font-family: var(--mono); font-size: .8rem; background: var(--panel-2); padding: 1px 6px; border-radius: 5px; color: var(--text); }
+.help kbd { border: 1px solid var(--line-2); border-bottom-width: 2px; }
+.legend-dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 8px 12px; margin: 4px 0 12px; font-size: .86rem; align-items: center; }
+.legend-dl dd { margin: 0; color: var(--muted); }
+.faq { margin-top: 16px; }
+.faq details { border-top: 1px solid var(--line); }
+.faq details:first-of-type { border-top: 0; }
+.faq summary { cursor: pointer; padding: 10px 0; font-weight: 500; list-style: none; display: flex; justify-content: space-between; gap: 12px; }
+.faq summary::-webkit-details-marker { display: none; }
+.faq summary::after { content: "+"; color: var(--faint); font-weight: 400; transition: transform .2s cubic-bezier(.16,1,.3,1); }
+.faq details[open] summary::after { transform: rotate(45deg); }
+.faq details p { margin: 0 0 12px; color: var(--muted); max-width: 75ch; font-size: .9rem; }
+
+/* ---- tooltips and info buttons */
+.box h2 { display: flex; align-items: center; gap: 6px; }
+.info { display: inline-grid; place-items: center; width: 20px; height: 20px; padding: 0; border: 0; border-radius: 50%;
+  background: none; color: var(--faint); cursor: help; }
+.info:hover, .info:focus-visible { color: var(--text); }
+.info svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; }
+#tip { position: fixed; z-index: 10; max-width: 300px; padding: 7px 10px; border: 1px solid var(--line-2); border-radius: 7px;
+  background: #303030; color: var(--text); font-size: .8rem; line-height: 1.45; pointer-events: none;
+  box-shadow: 0 6px 20px rgba(0,0,0,.45); opacity: 0; transform: translateY(2px); transition: opacity .12s ease-out, transform .12s ease-out; }
+#tip.show { opacity: 1; transform: none; }
+@media (max-width: 640px) { .views a { padding: 4px 9px; } .kpi .val { font-size: 1.3rem; } }
 </style>
 </head>
 <body>
 <header class="top"><div class="top-in">
-  <h1>Batch queue</h1>
+  <a class="brand" href="#" aria-label="Batch queue: home"><img src="/favicon.svg" width="26" height="26" alt=""><h1>Batch queue</h1></a>
+  <nav class="views" aria-label="Views">
+    <a href="#" data-view="queue">Queue</a><a href="#stats" data-view="stats">Stats</a><a href="#help" data-view="help">Help</a>
+  </nav>
   <div class="servers" id="servers"></div>
   <div class="fresh" id="fresh">Loading…</div>
   <div id="sr" class="sr-only" aria-live="polite"></div>
 </div></header>
-<main>
-  <div id="banner" class="banner" role="alert" hidden></div>
+<div id="banner" class="banner" role="alert" hidden></div>
+<main id="v-queue">
   <section aria-labelledby="jobs-h">
     <h2 id="jobs-h" hidden>Jobs</h2>
+    <p class="today" id="today"></p>
     <div class="tabs" role="tablist" id="tabs"></div>
     <div class="jobs" id="jobs" role="tabpanel"><div class="empty">Loading jobs…</div></div>
   </section>
   <aside>
     <div class="box">
-      <h2>Strata activity</h2>
+      <h2>Strata activity <button class="info" type="button" data-tip="Every turn on Strata, from any caller. Strata answers one at a time, so this shows who had it and who waited." aria-label="About Strata activity: Every turn on Strata, from any caller. Strata answers one at a time, so this shows who had it and who waited."><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M8 7.2v4M8 4.9v.1"/></svg></button></h2>
       <p class="side" style="margin-bottom:10px">Everything that used Strata: batch jobs, AI Git Bot reviews, a CI runner
         runner and model switches. Strata answers one at a time; the rest wait their turn.</p>
       <ul class="list" id="gate-now"></ul>
@@ -554,12 +749,12 @@ pre .nh.first { margin-top: 0; }
       <ul class="list" id="gate-recent"></ul>
     </div>
     <div class="box">
-      <h2>Waiting per model</h2>
+      <h2>Waiting per model <button class="info" type="button" data-tip="Waiting jobs that need a model other than the loaded one. Enough of them may be worth a model switch; the queue never switches by itself." aria-label="About Waiting per model: Waiting jobs that need a model other than the loaded one. Enough of them may be worth a model switch; the queue never switches by itself."><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M8 7.2v4M8 4.9v.1"/></svg></button></h2>
       <p class="sub" id="rule"></p>
       <div class="bars" id="bars"></div>
     </div>
     <div class="box">
-      <h2>Cloud</h2>
+      <h2>Cloud <button class="info" type="button" data-tip="Cloud models, in the order they are tried, for jobs submitted with cloud_ok. A model that just failed sits out for a while under Skipped for now." aria-label="About Cloud: Cloud models, in the order they are tried, for jobs submitted with cloud_ok. A model that just failed sits out for a while under Skipped for now."><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M8 7.2v4M8 4.9v.1"/></svg></button></h2>
       <p class="side" style="margin-bottom:10px">Only for jobs whose sender allowed the cloud (<code>cloud_ok</code>),
         when no local model fits them or they have waited 5 minutes. Tried in this order:</p>
       <ol class="list" id="cloud"></ol>
@@ -568,17 +763,67 @@ pre .nh.first { margin-top: 0; }
     </div>
   </aside>
 </main>
+<main id="v-stats" class="single" hidden>
+  <div class="st-head">
+    <div><h2 class="page">How it's working</h2><p class="side" id="st-sub"></p></div>
+    <div class="range" role="group" aria-label="Time range" id="range"></div>
+  </div>
+  <div class="kpis" id="kpis"></div>
+  <div class="minis" id="minis"></div>
+  <div class="st-grid">
+    <section class="box"><div class="box-head"><h3 class="h">Activity</h3><p class="side" id="act-sub"></p></div>
+      <div id="act"></div></section>
+    <section class="box"><h3 class="h">By caller</h3><div id="mix-who"></div>
+      <h3 class="h" style="margin-top:18px">Where they ran</h3><div id="mix-srv"></div></section>
+  </div>
+  <p class="foot" id="st-foot"></p>
+</main>
+<main id="v-help" class="single help" hidden>
+  <h2 class="page">Help</h2>
+  <p class="lead">This page shows the <b>batch queue</b>: side jobs that chats (Claude Code, OMP, OpenCode) hand to the local
+    models on this PC so they can keep working. It also shows who is using <b>Strata</b>, the shared local model server,
+    which answers one request at a time.</p>
+  <div class="help-grid">
+    <section class="box"><h3 class="h">How jobs get here</h3>
+      <p class="side">From a chat, with the model-router MCP tools: <code>submit</code>, then <code>result</code>.
+        From a terminal:</p>
+      <pre>model-router batch submit "Summarise this log" --desc "Log summary"
+model-router batch list
+model-router batch result &lt;job id&gt;</pre>
+      <p class="side">To carry work on, submit a follow-up with <code>continue_from</code> set to the first job's id,
+        once that id has come back.</p></section>
+    <section class="box"><h3 class="h">Reading the queue</h3>
+      <dl class="legend-dl">
+        <dt><span class="pill s-waiting">waiting</span></dt><dd>In line for a model that fits the task.</dd>
+        <dt><span class="pill s-running">running</span></dt><dd>Has a model, or is next in line for Strata.</dd>
+        <dt><span class="pill s-done">done</span></dt><dd>Answered. A handoff note follows for the next step.</dd>
+        <dt><span class="pill s-failed">failed</span></dt><dd>Gave up after its retries. Run again tries anew.</dd>
+        <dt><span class="pill s-refused">refused</span></dt><dd>A task local models do badly, such as code review.</dd>
+        <dt><span class="pill s-expired">expired</span></dt><dd>Waited too long without a model.</dd>
+      </dl>
+      <p class="side">Keys: <kbd>?</kbd> help, <kbd>1</kbd>–<kbd>3</kbd> stats range, arrow keys move between tabs,
+        <kbd>Esc</kbd> back to the queue.</p></section>
+  </div>
+  <section class="box faq"><h3 class="h">Questions</h3><div id="faq"></div></section>
+  <p class="foot">Full documentation: the <a href="https://github.com/Vyeche/ModelRouter/wiki/Home">ModelRouter wiki</a>
+    (<a href="https://github.com/Vyeche/ModelRouter/wiki/Batch-Queue">Batch Queue</a>,
+    <a href="https://github.com/Vyeche/ModelRouter/wiki/Handoff-Notes-and-Chains">Handoff notes and chains</a>,
+    <a href="https://github.com/Vyeche/ModelRouter/wiki/Dashboard">Dashboard</a>,
+    <a href="https://github.com/Vyeche/ModelRouter/wiki/Troubleshooting">Troubleshooting</a>).</p>
+</main>
+<div id="tip" role="tooltip" hidden></div>
 <script>
 "use strict";
 const $ = (id) => document.getElementById(id);
 const OPEN = new Set(["waiting", "running"]);
-let data = null, tab = ["active", "finished", "all"].includes(location.hash.slice(1)) ? location.hash.slice(1) : "active", openIds = new Set(), lastOk = 0, timer = null;
+let view = "queue", data = null, tab = "active", openIds = new Set(), lastOk = 0, timer = null;
 
 function el(tag, attrs, ...kids) {
   const n = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs || {})) {
     if (v == null || v === false) continue;
     if (k === "class") n.className = v; else if (k === "text") n.textContent = v;
+    else if (k === "title") { if (v) { n.dataset.tip = v; n.setAttribute("aria-description", v); } }
     else if (k.startsWith("on")) n.addEventListener(k.slice(2), v); else n.setAttribute(k, v === true ? "" : v);
   }
   for (const c of kids.flat()) if (c != null && c !== false) n.append(c.nodeType ? c : document.createTextNode(String(c)));
@@ -962,10 +1207,166 @@ function showBanner() {
 }
 function alertBanner(msg) { fetchMsg = msg; showBanner(); }
 function actionError(msg) { actMsg = msg; clearTimeout(actTimer); actTimer = setTimeout(() => { actMsg = ""; showBanner(); }, 10000); showBanner(); }
+function fromHash() {
+  const h = location.hash.slice(1);
+  if (h === "stats" || h === "help") view = h;
+  else { view = "queue"; tab = (h === "finished" || h === "all") ? h : "active"; }
+}
 function render(force) {
-  const hash = tab === "active" ? "" : tab;
-  if (location.hash.slice(1) !== hash) history.replaceState(null, "", hash ? "#" + hash : location.pathname);
-  renderServers(); renderTabs(); renderJobs(force); renderSide(); }
+  const hash = view !== "queue" ? view : tab === "active" ? "" : tab;
+  if (location.hash.slice(1) !== hash) history.replaceState(null, "", hash ? "#" + hash : location.pathname + location.search);
+  for (const v of ["queue", "stats", "help"]) $("v-" + v).hidden = view !== v;
+  for (const a of document.querySelectorAll(".views a"))
+    if (a.dataset.view === view) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
+  renderServers();
+  if (view === "queue") { renderToday(); renderTabs(); renderJobs(force); renderSide(); }
+  else if (view === "stats") renderStats();
+  else renderHelp();
+}
+window.addEventListener("hashchange", () => { fromHash(); openIds.clear(); if (data) render(true); scrollTo(0, 0); });
+fromHash();
+
+// ---------------------------------------------------------------- stats
+const RANGES = [["day", "24 h"], ["week", "7 days"], ["all", "All time"]];
+let range = localStorage.getItem("mr-range") || "day";
+const pct = (x) => x == null ? "–" : (x >= 0.995 || x === 0 ? Math.round(x * 100) : (x * 100).toFixed(1)) + "%";
+const big = (n) => n >= 1e6 ? (n / 1e6).toFixed(1) + "M" : n >= 1e4 ? Math.round(n / 1e3) + "K" : n >= 1e3 ? (n / 1e3).toFixed(1) + "K" : String(n);
+function dur2(s) {
+  if (s == null) return "–";
+  if (s < 10) return s.toFixed(1) + " s";
+  if (s < 90) return Math.round(s) + " s";
+  if (s < 5400) return Math.round(s / 60) + " min";
+  return (s / 3600).toFixed(1) + " h";
+}
+function spark(vals) {
+  const n = vals.length, max = Math.max(1e-9, ...vals);
+  if (n < 2 || !vals.some(v => v > 0)) return null;
+  const pts = vals.map((v, i) => [100 * i / (n - 1), 28 - 26 * v / max]);
+  const line = pts.map((p, i) => (i ? "L" : "M") + p[0].toFixed(2) + " " + p[1].toFixed(2)).join(" ");
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("class", "spark"); svg.setAttribute("viewBox", "0 0 100 30"); svg.setAttribute("preserveAspectRatio", "none");
+  svg.setAttribute("aria-hidden", "true");
+  svg.innerHTML = '<path class="area" d="' + line + ' L100 30 L0 30 Z"/><path class="line" d="' + line + '"/>';
+  return svg;
+}
+function lbl(text, tip) { return el("div", {class: "lbl"}, text, el("button", {class: "info", type: "button", title: tip, "aria-label": "About " + text},
+  svgInfo())); }
+function svgInfo() { const t = document.createElement("template");
+  t.innerHTML = '<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M8 7.2v4M8 4.9v.1"/></svg>'; return t.content.firstChild; }
+function stamp(t, step) {
+  const d = new Date(t * 1000);
+  return step === 3600 ? d.toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"}) : d.toLocaleDateString([], {month: "short", day: "numeric"});
+}
+function renderStats() {
+  const S = data.stats || {}, w = S[range] || {}, b = w.buckets || {rows: []}, rows = b.rows;
+  $("range").replaceChildren(...RANGES.map(([k, label], i) => el("button", {type: "button", "aria-pressed": String(range === k),
+    title: label + " (key " + (i + 1) + ")", onclick: () => setRange(k)}, label)));
+  $("st-sub").textContent = (range === "all" && S.since ? "Everything since " + new Date(S.since * 1000).toLocaleDateString([], {month: "long", day: "numeric", year: "numeric"})
+    : "Finished jobs in the last " + (range === "day" ? "24 hours" : "7 days")) + ": " + (w.total || 0) + " in all, from " + (w.callers || 0) +
+    (w.callers === 1 ? " caller." : " callers.");
+  const tone = (v, bad, warn, lower) => v == null ? "" : (lower ? v > bad : v < bad) ? " bad" : (lower ? v > warn : v < warn) ? " warn" : "";
+  const kpi = (label, tip, val, det, series, cls) => el("div", {class: "kpi"}, lbl(label, tip),
+    el("div", {class: "val" + (cls || ""), text: val}), el("div", {class: "det", text: det}), spark(series || []));
+  $("kpis").replaceChildren(
+    kpi("Jobs done", "Jobs that finished with an answer in this range.", big(w.done || 0),
+        (w.failed || 0) + " failed · " + (w.refused || 0) + " refused", rows.map(r => r[0])),
+    kpi("Success rate", "Done ÷ (done + failed + expired). Refused jobs aren't failures: the policy turned them away on purpose.",
+        pct(w.success), (w.failed || 0) + " failed or expired", null, tone(w.success, .85, .95)),
+    kpi("Kept on this PC", "Share of done jobs answered by Strata or Lemonade instead of a cloud model.",
+        pct(w.local), (w.cloud || 0) + " went to the cloud", null, tone(w.local, .5, .8)),
+    kpi("Work handed off", "Total run time of done jobs: model time the chats didn't spend while they kept working. Not compared with doing the work another way.",
+        dur2(w.handed_off || 0), "≈" + big(w.local_tokens || 0) + " tokens written locally", rows.map(r => r[3])));
+  const mini = (label, tip, val, cls) => el("div", {class: "mini"}, lbl(label, tip), el("div", {class: "val" + (cls || ""), text: val}));
+  $("minis").replaceChildren(
+    mini("Median wait", "Half of the jobs started sooner than this after they were submitted.", dur2(w.wait_median), tone(w.wait_median, 300, 60, true)),
+    mini("Median run", "Half of the done jobs took less time than this to answer.", dur2(w.run_median)),
+    mini("Refused", "Jobs turned away by policy, such as code reviews, which local models do badly.", String(w.refused || 0)),
+    mini("Needed a retry", "Share of done or failed jobs that needed more than one attempt.", pct(w.retried), tone(w.retried, 1, .2, true)),
+    mini("Chain follow-ups", "Jobs submitted with continue_from, carrying on from an earlier job's handoff note.", String(w.chains || 0)),
+    mini("Callers", "Different chats and tools that sent jobs.", String(w.callers || 0)));
+  // activity chart
+  const tot = rows.map(r => r[0] + r[1] + r[2]), top = Math.max(1, ...tot);
+  const nice = top <= 4 ? 4 : Math.ceil(top / 4) * 4;
+  $("act-sub").textContent = (b.step === 3600 ? "Jobs per hour" : "Jobs per day") + " · done, failed, refused";
+  const plot = el("div", {class: "plot", role: "img", "aria-label": "Jobs per " + (b.step === 3600 ? "hour" : "day") + ", " + (w.total || 0) + " in all"});
+  rows.forEach((r, i) => {
+    const h = (n) => (100 * n / nice) + "%";
+    plot.append(el("div", {class: "col", title: stamp(b.start + i * b.step, b.step) + " · " + r[0] + " done" + (r[1] ? ", " + r[1] + " failed" : "") +
+        (r[2] ? ", " + r[2] + " refused" : "") + (r[3] ? " · " + dur2(r[3]) + " of work" : "")},
+      r[0] ? el("i", {class: "ok", style: "height:" + h(r[0])}) : null, r[1] ? el("i", {class: "fail", style: "height:" + h(r[1])}) : null,
+      r[2] ? el("i", {class: "ref", style: "height:" + h(r[2])}) : null));
+  });
+  const xs = rows.length ? [0, Math.floor((rows.length - 1) / 2), rows.length - 1] : [];
+  $("act").replaceChildren(el("div", {class: "chart"},
+    el("div", {class: "y", "aria-hidden": "true"}, ...[nice, nice * 3 / 4, nice / 2, nice / 4, 0].map(v => el("span", {text: String(Math.round(v))}))),
+    plot, el("div", {class: "x", "aria-hidden": "true"}, ...xs.map(i => el("span", {text: stamp(b.start + i * b.step, b.step)})))));
+  // mixes
+  const mix = (items, box, mono) => {
+    const sum = items.reduce((a, x) => a + x[1], 0);
+    if (!sum) { box.replaceChildren(el("p", {class: "side", text: "Nothing in this range."})); return; }
+    box.replaceChildren(el("div", {class: "mixbar", "aria-hidden": "true"}, ...items.map(([k, n], i) => el("i", {class: "c" + (i % 6), style: "flex:" + n, title: k + ": " + n}))),
+      el("ul", {class: "mixlist"}, ...items.map(([k, n], i) => el("li", {}, el("span", {class: "kd c" + (i % 6)}), el("span", {class: "nm", text: k, title: k}),
+        el("span", {class: "n", text: String(n)}), el("span", {class: "pc", text: Math.round(100 * n / sum) + "%"})))));
+  };
+  mix(w.by_who || [], $("mix-who")); mix(w.by_server || [], $("mix-srv"));
+  $("st-foot").textContent = "Counts come from a ledger that keeps only numbers (never prompts or answers), plus the jobs still on this page. " +
+    "Token counts are estimates (answer characters ÷ 4). Work handed off is real model time, not a measured saving against another way of working.";
+}
+function setRange(k) { range = k; localStorage.setItem("mr-range", k); if (data) renderStats(); }
+function renderToday() {
+  const w = (data.stats || {}).day;
+  if (!w || !w.total) { $("today").replaceChildren(); return; }
+  $("today").replaceChildren("Last 24 h: ", el("b", {text: String(w.done)}), " done, ", el("b", {text: pct(w.success)}), " success, ",
+    el("b", {text: dur2(w.handed_off)}), " of work handed off. ", el("a", {href: "#stats", text: "See stats"}));
+}
+
+// ---------------------------------------------------------------- help
+const FAQ = [
+  ["How do I send a job to the queue?", "From a chat (Claude Code, OMP, OpenCode), with the model-router MCP tool submit, then result to read the answer. From a terminal: model-router batch submit \"…\"."],
+  ["Where does my job run?", "On Strata, the shared local model server, or on Lemonade, a second local server, whichever has a model good enough for the task. The queue never switches models by itself."],
+  ["Why is my job waiting?", "Strata answers one request at a time and everyone takes turns: batch jobs, AI Git Bot reviews, a CI runner and model switches. The header shows who is using it; a job may also wait for a model that isn't loaded."],
+  ["When does a job go to the cloud?", "Only if it was submitted with cloud_ok, and no local model fits it or it has waited 5 minutes. Its prompt and files then leave this PC (NVIDIA first, then OpenRouter)."],
+  ["Why was my job refused?", "Some tasks are turned away on purpose. Code reviews are refused because local models found at most 3 of 10 real bugs in testing; ask Claude for reviews."],
+  ["How do I carry work on from a job?", "After a job finishes, the same model writes a handoff note. Submit the follow-up with continue_from set to that job's id, once the id has come back; it then waits for the job and runs with its note and answer first."],
+  ["What happens when a job fails?", "It retries with back-off. A job that still fails, or waits too long, shows as failed or expired. You can run it again, cancel it, or move waiting jobs from this page."],
+  ["How long are jobs kept?", "24 hours, or 7 days with a handoff note or as part of a chain. The stats keep only numbers for every job, never the prompt or answer."],
+  ["What does \"Work handed off\" mean?", "The total time models spent on done jobs while the chats that sent them kept working. It is real model time, not a measured saving."],
+  ["I updated model-router and OpenCode still acts the same.", "OpenCode keeps its MCP servers running: run opencode service restart. Restarting the terminal app isn't enough."],
+];
+function renderHelp() {
+  const box = $("faq");
+  if (box.childElementCount) return;
+  box.append(...FAQ.map(([q, a]) => el("details", {}, el("summary", {text: q}), el("p", {text: a}))));
+}
+
+// ---------------------------------------------------------------- tooltips
+const tip = $("tip");
+let tipFor = null;
+function showTip(n) {
+  const text = n.dataset.tip;
+  if (!text) return;
+  tipFor = n; tip.textContent = text; tip.hidden = false;
+  const r = n.getBoundingClientRect(), t = tip.getBoundingClientRect();
+  let x = Math.min(Math.max(8, r.left + r.width / 2 - t.width / 2), innerWidth - t.width - 8);
+  let y = r.bottom + 8;
+  if (y + t.height > innerHeight - 8) y = r.top - t.height - 8;
+  tip.style.left = x + "px"; tip.style.top = y + "px";
+  requestAnimationFrame(() => tip.classList.add("show"));
+}
+function hideTip() { tipFor = null; tip.classList.remove("show"); tip.hidden = true; }
+document.addEventListener("mouseover", (e) => { const n = e.target.closest("[data-tip]"); if (n && n !== tipFor) showTip(n); else if (!n && tipFor) hideTip(); });
+document.addEventListener("focusin", (e) => { const n = e.target.closest("[data-tip]"); n ? showTip(n) : hideTip(); });
+document.addEventListener("focusout", hideTip);
+document.addEventListener("scroll", hideTip, true);
+document.addEventListener("click", (e) => { const n = e.target.closest(".info"); if (n) { e.stopPropagation(); tipFor === n ? hideTip() : showTip(n); } }, true);
+
+// ---------------------------------------------------------------- keys
+document.addEventListener("keydown", (e) => {
+  if (e.ctrlKey || e.metaKey || e.altKey || /input|textarea|select/i.test(e.target.tagName)) return;
+  if (e.key === "Escape") { if (tipFor) return hideTip(); if (view !== "queue") location.hash = ""; return; }
+  if (e.key === "?") { location.hash = view === "help" ? "" : "help"; return; }
+  if (view === "stats" && "123".includes(e.key) && e.key) setRange(RANGES[+e.key - 1][0]);
+});
 
 async function refresh() {
   try {
@@ -985,8 +1386,9 @@ function tick() {
   const f = $("fresh");
   if (!lastOk) return;
   const s = Math.round((Date.now() - lastOk) / 1000);
-  f.textContent = s < 2 ? "Updated just now" : s > 15 ? "No update for " + s + " s, retrying" : "Updated " + s + " s ago";
-  f.title = s > 15 ? "The page can't reach the dashboard server. Check that model-router-dashboard is running." : "";
+  f.textContent = s < 2 ? "Live · just now" : s > 15 ? "No update for " + s + " s, retrying" : "Live · " + s + " s ago";
+  f.dataset.tip = s > 15 ? "The page can't reach the dashboard server. Check that model-router-dashboard is running."
+                         : "The page refreshes every 4 seconds while it is open.";
   f.classList.toggle("stale", s > 15);
 }
 function schedule() { clearInterval(timer); timer = setInterval(() => { if (!document.hidden) refresh(); else tick(); }, 4000); }

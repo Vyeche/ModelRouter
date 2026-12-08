@@ -153,7 +153,7 @@ def _alive(pid):
 def _settle(job):
     """A running job whose worker died goes back to waiting (or fails after MAX_TRIES); an old one expires."""
     now = time.time()
-    starting = job.get("pid") is None and now - job.get("started", 0) < 30
+    starting = job.get("pid") is None and now - (job.get("started") or 0) < 30
     if job.get("status") == "running" and not starting and not _alive(job.get("pid")):
         tries = job.get("tries", 0) + 1
         job = update(job["id"], status="waiting" if tries < MAX_TRIES else "failed", tries=tries, pid=None,
@@ -168,12 +168,50 @@ def _settle(job):
     return job
 
 
+def stats_line(job):
+    """What the stats ledger keeps of a finished job: numbers and names only, never the prompt or answer."""
+    ran = job.get("ran_on") or {}
+    return {"id": job.get("id"), "who": job.get("who"), "task": job.get("task"), "status": job.get("status"),
+            "created": job.get("created"), "started": job.get("started"), "finished": job.get("finished"),
+            "server": ran.get("server"), "model": ran.get("model"), "tries": job.get("tries") or 0,
+            "cloud_ok": bool(job.get("cloud_ok")), "step": job.get("step"), "note": bool(job.get("handoff")),
+            "prompt_chars": len(job.get("prompt") or ""), "answer_chars": len(job.get("answer") or "")}
+
+
+def stats_path():
+    return os.path.join(jobs_dir(), "stats.jsonl")
+
+
+def stats_records():
+    """Every finished job ever seen: the ledger (jobs already cleaned up) plus finished jobs still on disk."""
+    seen = {}
+    try:
+        with open(stats_path()) as f:
+            for line in f:
+                try:
+                    r = json.loads(line)
+                    seen[r["id"]] = r
+                except (ValueError, KeyError):
+                    continue
+    except OSError:
+        pass
+    for job in all_jobs():
+        if job.get("status") not in OPEN:
+            seen[job["id"]] = stats_line(job)
+    return list(seen.values())
+
+
 def cleanup():
     now = time.time()
     for job in all_jobs():
         job = _settle(job)
         keep = KEEP_CHAIN_S if (job.get("handoff") or job.get("chain")) else KEEP_S
         if job.get("status") not in OPEN and now - job.get("finished", job.get("created", now)) > keep:
+            try:   # keep its numbers for the dashboard's stats before the job file goes
+                with open(stats_path(), "a") as f:
+                    f.write(json.dumps(stats_line(job)) + "\n")
+            except OSError:
+                pass
             try:
                 os.remove(_path(job["id"]))
             except OSError:
