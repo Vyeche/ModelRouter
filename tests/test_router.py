@@ -1,0 +1,113 @@
+"""Fixture tests for model-router. Run: python3 -I -m unittest discover -s tests (from the repo root)."""
+import os
+import sys
+import unittest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+import model_router as mr  # noqa: E402
+
+POLICY = mr.load_json(os.path.join(ROOT, "policy.json"))
+
+
+def row(id, prefix=None, runtime="Strata", thinking="on (high)", **kw):
+    r = {"id": id, "prefix": prefix or id, "model": kw.pop("model", id), "runtime": runtime, "thinking": thinking,
+         "humaneval": None, "humaneval_of": 164, "reasoning_expert": None, "reasoning_expert_of": 12,
+         "memory": None, "memory_of": None, "memory_ctx_k": None, "vision": None, "vision_of": 16,
+         "write_short": None, "invalid": {}, "slow": {}}
+    r.update(kw)
+    return r
+
+
+LAB = {"rows": [
+    row("iq3s-think", "iq3s", humaneval=161, reasoning_expert=9, memory=15, memory_of=15, memory_ctx_k=128,
+        vision=16, write_short=82, agent_kanban="pass / 0 fix-ups", agent_dungeon="pass / 1 fix-ups"),
+    row("iq3s-nothink", "iq3s", thinking="off", reasoning_expert=5, memory=15, memory_of=15, memory_ctx_k=128,
+        vision=16, write_short=82),
+    row("q4kxl-think", "q4kxl", humaneval=162, reasoning_expert=10, memory=14, memory_of=14, memory_ctx_k=80,
+        write_short=46, agent_kanban="ran", agent_dungeon="ran"),
+    row("qwen4-think", "qwen4", model="Qwen4-35B-A3B", humaneval=164, reasoning_expert=12),
+    row("lemonade-qwen25-coder-1.5b-Q8_0-nothink", runtime="Lemonade (llama.cpp vulkan)", thinking="off",
+        humaneval=150, memory=15, memory_of=15, memory_ctx_k=22, write_short=254),
+    row("lemonade-gpt-oss-20b-Q4_K_M-nothink", runtime="Lemonade (llama.cpp vulkan)", thinking="low",
+        humaneval=153, reasoning_expert=5, write_short=180),
+    row("lemonade-flux2-klein-9b", runtime="Lemonade (sd-cpp)", thinking="model default", write_short=999),
+    row("broken", runtime="Strata", humaneval=164, invalid={"code": "server errors"}),
+]}
+POLICY["models"]["broken"] = {"server": "strata", "health_ids": []}
+IQ3S = {"server": "strata", "model_id": "qwen3.8-flash-next-iq3_s", "busy": False}
+
+
+class Router(unittest.TestCase):
+    def adv(self, task, context=None, state=IQ3S):
+        return mr.advise(task, context, lab=LAB, policy=POLICY, state=dict(state))
+
+    def keys(self, task, context=None):
+        return [k for k, _ in mr.candidates(LAB, POLICY, task, context)]
+
+    def test_denied_strata_model_never_listed(self):
+        self.assertNotIn("qwen4", self.keys("code"))
+        self.assertNotIn("qwen4", self.keys("reasoning"))
+
+    def test_lemonade_coder_not_caught_by_strata_coder_deny(self):
+        self.assertIn("lemonade-qwen25-coder-1.5b-Q8_0-nothink", self.keys("chat"))
+
+    def test_image_generation_row_skipped(self):
+        self.assertNotIn("lemonade-flux2-klein-9b", self.keys("chat"))
+
+    def test_invalid_test_not_scored(self):
+        self.assertNotIn("broken", self.keys("code"))
+
+    def test_thinking_variants_merge_and_keep_best_setting(self):
+        res = self.adv("reasoning")
+        self.assertEqual(res["loaded_score"], "9/12 GPQA")
+        self.assertTrue(res["loaded_thinking"].startswith("on"))
+
+    def test_context_beyond_tested_excludes_model(self):
+        self.assertNotIn("q4kxl", self.keys("long", 90000))       # tested to 80K
+        self.assertNotIn("lemonade-qwen25-coder-1.5b-Q8_0-nothink", self.keys("code", 40000))
+        self.assertIn("iq3s", self.keys("long", 120000))
+
+    def test_no_model_for_huge_context(self):
+        self.assertEqual(self.adv("long", 500000)["advice"], "none")
+
+    def test_review_refused(self):
+        self.assertEqual(self.adv("review")["advice"], "refuse")
+
+    def test_stay_within_margin(self):
+        self.assertEqual(self.adv("code")["advice"], "stay")       # 161 vs 162, margin 3
+        self.assertEqual(self.adv("reasoning")["advice"], "stay")  # 9 vs 10, margin 1
+
+    def test_switch_suggested_but_not_done(self):
+        res = self.adv("chat")
+        self.assertEqual(res["advice"], "switch")
+        self.assertIn("Vye", res["switch"]["who"])
+        self.assertGreater(res["switch"]["cost_s"], 0)
+
+    def test_agent_only_confirmed_passes_count(self):
+        c = dict(mr.candidates(LAB, POLICY, "agent"))
+        self.assertEqual(c["iq3s"][1][0], 2)
+        self.assertEqual(c["q4kxl"][1][0], 0)
+
+    def test_unmapped_loaded_model_not_guessed(self):
+        res = self.adv("code", state={"server": "strata", "model_id": "qwen3.8-flash-next-iq3_s-experimental"})
+        self.assertIsNone(res["loaded_ok"])
+        self.assertTrue(any("not in the lab data" in n for n in res["notes"]))
+
+    def test_nothing_loaded(self):
+        res = self.adv("code", state={"server": None, "model_id": None, "busy": None})
+        self.assertEqual(res["advice"], "switch")
+
+    def test_hint_empty_when_staying(self):
+        self.assertEqual(mr.hint(self.adv("code")), "")
+        self.assertIn("Vye", mr.hint(self.adv("chat")))
+
+    def test_v1_never_runs_commands(self):
+        with open(os.path.join(ROOT, "model_router.py")) as f:
+            src = f.read()
+        for bad in ("subprocess", "os.system", "Popen", "method=\"POST\"", "data="):
+            self.assertNotIn(bad, src)
+
+
+if __name__ == "__main__":
+    unittest.main()

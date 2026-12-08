@@ -1,0 +1,69 @@
+{
+  "_about": "Hand-kept rules for model-router. Scores come from AI Model Lab's lab-ours.json; everything here is policy the scores can't express. Sources: AI Model Lab and Strata AI Github chats, 2026-12-08.",
+
+  "deny": {
+    "_about": "Never recommend these, whatever their scores.",
+    "names": ["qwen4", "qwen4-35b", "swift", "coder", "sc117"],
+    "why": "Qwen4 crashes mid-run (upstream #8005/#8135, open in Strata 0.2.29); Swift, Coder and SC117 are left alone by Vye's choice."
+  },
+
+  "refuse_tasks": {
+    "review": "Every local model is weak at real code review (best 3 of 10 key bugs found). Use Claude for reviews; a local model may only pre-filter."
+  },
+
+  "strata_switch_s": {"measured": {"iq3s": 30}, "default": 75,
+    "_about": "Stop + start until /health says loaded. Only IQ3_S is measured (22–30 s); 60–75 s is AI Model Lab's figure with warm page cache."},
+
+  "server_swap_s": 20,
+  "_server_swap": "Rough extra cost to stop one server (Strata or lemond) and start the other. Unmeasured.",
+
+  "models": {
+    "iq3s": {
+      "server": "strata", "switch": "strata-model qwen",
+      "health_ids": ["qwen3.8-flash-next-iq3_s"],
+      "need_ram_gb": 58, "max_ctx_k": 262
+    },
+    "q4kxl": {
+      "server": "strata", "switch": "run script (Strata/runs, ec1024 config)",
+      "health_ids": [],
+      "need_ram_gb": 76, "max_ctx_k": 100, "needs_mount": "StrataNVMe2",
+      "warn": "Model files (~90-100 GB) exceed RAM; slows down when a VM or other jobs take RAM."
+    },
+    "iq4xs": {
+      "server": "strata", "switch": "run script (evalkit/configs/iq4xs-reserve3072.json)",
+      "health_ids": [],
+      "need_ram_gb": 60, "max_ctx_k": 128,
+      "needs_ok": "VRAM headroom depends on config: reserve3072 is 12.5 GB used, but other configs leave about 0.8 GB free (under Vye's 2 GB rule). Needs Vye's OK.",
+      "warn": "Model files exceed RAM; slows down when other jobs take RAM."
+    },
+    "ornith": {
+      "server": "strata", "switch": "strata-model ornith",
+      "health_ids": ["ornith-1.5-35b-a3b-q5_k_m"],
+      "need_ram_gb": 32, "max_ctx_k": 262, "needs_mount": "StrataNVMe",
+      "warn": "Never run below 128K context; keep --expert-vram 4.4. Vision untested. Timed out on the Blender agent task."
+    },
+
+    "lemonade-gemma4-12b-it-Q4_K_M-nothink": {"server": "lemonade", "load_s": 21, "health_ids": []},
+    "lemonade-gemma4-e4b-it-nothink": {"server": "lemonade", "load_s": 21, "health_ids": []},
+    "lemonade-gpt-oss-20b-Q4_K_M-nothink": {"server": "lemonade", "load_s": 31, "health_ids": [],
+      "warn": "Cut off on long reviews; thinking can't be turned off (runs at 'low')."},
+    "lemonade-llama32-3b-Q4_K_M": {"server": "lemonade", "load_s": 21, "health_ids": []},
+    "lemonade-ornith-1.5-9b-Q5_K_M-nothink": {"server": "lemonade", "load_s": 21, "health_ids": []},
+    "lemonade-qwen25-coder-1.5b-Q8_0-nothink": {"server": "lemonade", "load_s": 21, "health_ids": [], "max_ctx_k": 32},
+    "lemonade-qwen3-8b-Q4_1-nothink": {"server": "lemonade", "load_s": 21, "health_ids": []},
+    "lemonade-qwen3-vl-8b-Q4_K_M-nothink": {"server": "lemonade", "load_s": 21, "health_ids": []},
+    "lemonade-qwen3.8-27b-Q4_K_XL-nothink": {"server": "lemonade", "load_s": 118, "health_ids": [], "max_ctx_k": 40,
+      "warn": "Slow: about 20 tok/s."},
+    "lemonade-qwen35-0.8b-FP16-nothink": {"server": "lemonade", "load_s": 88, "health_ids": []},
+    "lemonade-qwen35-9b-Q4_K_XL-nothink": {"server": "lemonade", "load_s": 21, "health_ids": []},
+    "lemonade-flux2-klein-9b": {"server": "lemonade", "load_s": 21, "health_ids": [], "skip": "image generation, not text"}
+  },
+
+  "good_enough": {
+    "_about": "The loaded model is 'good enough' (no switch suggested) when its score is within this margin of the best.",
+    "code": 3, "reasoning": 1, "vision": 1, "long": 0, "chat_speed_ratio": 0.5
+  },
+
+  "chat_floor_humaneval": 145,
+  "batch_rule": "Switch only when the gate is idle and the waiting work outweighs the switch: about 3+ tasks, or 10+ minutes of expected work, for the other model."
+}
