@@ -1,0 +1,679 @@
+#!/usr/bin/env python3
+"""batch_queue: one queue for side jobs, run on whichever model suits them: Strata, Lemonade or (if allowed) NVIDIA.
+
+An agent (Claude Code, opencode, omp) submits a job, keeps working, and collects the answer later. Each job is
+matched to the local models that score well enough for it in the AI Model Lab data (model_router.candidates and
+good_enough). It then waits until one of them is the loaded model, and runs with the other jobs for that model,
+one after another, each taking a turn in strata-gate so it never overlaps a switch, a hold or another job.
+
+    model-router batch submit [--who NAME] [--think] [--yesno] [--file F] [--image F] [--max-tokens N]
+                              [--cloud-ok] "prompt"           -> job id (or why it was refused)
+    model-router batch result ID [--wait 120]                -> status and, when done, the answer
+    model-router batch list [--who NAME]                     -> jobs, and what each one is waiting for
+    model-router batch cancel ID                             -> stop a job (only that job's worker)
+
+Rules:
+- It never loads, unloads or switches a model. Strata jobs go to the model Strata has loaded; Lemonade jobs name
+  the exact model Lemonade reports as loaded (any other name would make Lemonade load it) and go through the
+  lemonade-strata-proxy port, which refuses while Strata has a model.
+- Code reviews are refused (local models found at most 3 of 10 real bugs). Use Claude.
+- A prompt the router can't place (most drafts and summaries) runs on whatever local model is loaded. A loaded
+  model the lab data doesn't know runs only those jobs.
+- NVIDIA (through omp, which keeps the key) only for jobs submitted with --cloud-ok, because the prompt and its
+  files leave this PC. Such a job goes to the cloud when no local model fits it, or when it has waited
+  CLOUD_AFTER_S without a local turn. NVIDIA's free models are shared with the world and sometimes busy, so it
+  tries the task's list in policy.json "cloud" in order until one answers. Images never go to the cloud.
+- "Server down", "switch or hold in progress", HTTP 503 and "a different model is loaded now" put a job back to
+  waiting, not failed, with a pause that doubles from RETRY_S (30 s) to 10 min. A job that waits MAX_WAIT_S
+  (12 h) expires. A worker killed by logout or reboot is picked up again on the next command.
+- At most MAX_OPEN unfinished jobs per caller. Finished jobs are deleted after KEEP_S (24 h).
+
+Files: $MODEL_ROUTER_BATCH_DIR (default ~/.local/state/model-router/batch). Standard library only.
+"""
+import argparse
+import base64
+import fcntl
+import importlib.machinery
+import importlib.util
+import json
+import mimetypes
+import os
+import re
+import secrets
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, HERE)
+import model_router as mr  # noqa: E402
+
+MAX_OPEN = 6
+KEEP_S = 24 * 3600
+MAX_WAIT_S = int(os.environ.get("MODEL_ROUTER_BATCH_MAX_WAIT") or 12 * 3600)
+CLOUD_AFTER_S = int(os.environ.get("MODEL_ROUTER_CLOUD_AFTER") or 300)
+POLL_S = float(os.environ.get("MODEL_ROUTER_BATCH_POLL") or 5)
+GATE_WAIT = 600            # one try at a gate turn; on timeout the job goes back to waiting
+MAX_TRIES = 6              # worker deaths (logout, reboot) before a job fails
+RETRY_S = float(os.environ.get("MODEL_ROUTER_RETRY_S") or 30)   # first back-off after "not now"; doubles, max 10 min
+CLOUD_TIMEOUT = int(os.environ.get("MODEL_ROUTER_CLOUD_TIMEOUT") or 300)
+CLOUD_PARALLEL = 2
+ID = re.compile(r"^[0-9a-f]{12}$")
+OPEN = ("waiting", "running")
+DEFAULT_CLOUD = ["nvidia/nvidia/nemotron-3-ultra-550b-a55b"]
+
+
+class Retry(Exception):
+    """Not now (server down, switching, busy, wrong model loaded): back to waiting."""
+
+
+# ---------------------------------------------------------------- storage ----
+
+def jobs_dir():
+    d = os.environ.get("MODEL_ROUTER_BATCH_DIR") or os.path.expanduser("~/.local/state/model-router/batch")
+    os.makedirs(d, mode=0o700, exist_ok=True)
+    return d
+
+
+def _path(job_id):
+    if not ID.match(str(job_id)):
+        raise ValueError("job id must be 12 hex characters")
+    return os.path.join(jobs_dir(), job_id + ".json")
+
+
+def load(job_id):
+    try:
+        with open(_path(job_id)) as f:
+            return json.load(f)
+    except FileNotFoundError:
+        raise ValueError(f"no such job: {job_id}") from None
+
+
+def save(job):
+    p = _path(job["id"])
+    fd, tmp = tempfile.mkstemp(dir=jobs_dir(), suffix=".tmp")
+    with os.fdopen(fd, "w") as f:
+        json.dump(job, f)
+    os.replace(tmp, p)
+
+
+def update(job_id, **kw):
+    """Re-read, change, save. Never overwrites a cancel."""
+    job = load(job_id)
+    if job.get("status") == "cancelled" and kw.get("status") != "cancelled":
+        return job
+    job.update(kw)
+    save(job)
+    return job
+
+
+def all_jobs():
+    out = []
+    for name in os.listdir(jobs_dir()):
+        if name.endswith(".json") and ID.match(name[:-5]):
+            try:
+                with open(os.path.join(jobs_dir(), name)) as f:
+                    out.append(json.load(f))
+            except (OSError, ValueError):
+                pass
+    return sorted(out, key=lambda j: j.get("created", 0))
+
+
+def _alive(pid):
+    try:
+        os.kill(int(pid), 0)
+        return True
+    except PermissionError:
+        return True
+    except (OSError, ValueError, TypeError):
+        return False
+
+
+def _settle(job):
+    """A running job whose worker died goes back to waiting (or fails after MAX_TRIES); an old one expires."""
+    now = time.time()
+    starting = job.get("pid") is None and now - job.get("started", 0) < 30
+    if job.get("status") == "running" and not starting and not _alive(job.get("pid")):
+        tries = job.get("tries", 0) + 1
+        job = update(job["id"], status="waiting" if tries < MAX_TRIES else "failed", tries=tries, pid=None,
+                     error=None if tries < MAX_TRIES else "the worker stopped without an answer",
+                     **({} if tries < MAX_TRIES else {"finished": now}))
+    if job.get("status") == "waiting" and now - job.get("created", now) > MAX_WAIT_S:
+        job = update(job["id"], status="expired", finished=now,
+                     error=f"no suitable model was loaded within {MAX_WAIT_S // 3600} h ({job.get('waiting_for')})")
+    return job
+
+
+def cleanup():
+    now = time.time()
+    for job in all_jobs():
+        job = _settle(job)
+        if job.get("status") not in OPEN and now - job.get("finished", job.get("created", now)) > KEEP_S:
+            try:
+                os.remove(_path(job["id"]))
+            except OSError:
+                pass
+
+
+# ---------------------------------------------------------------- matching ----
+
+def _policy():
+    return mr.load_json(mr.POLICY)
+
+
+def match(prompt, images, extra_chars, lab=None, policy=None):
+    """(task, context, why, fits) where fits is {lab_key: thinking_on} of good-enough local models, or None for
+    'any loaded model' (task unclear). Raises ValueError('refused: ...') for refused tasks."""
+    policy = policy or _policy()
+    task, ctx, why = mr.classify(prompt, images, extra_chars)
+    if task is None:
+        return None, ctx, why, None
+    if task in policy.get("refuse_tasks", {}):
+        raise ValueError("refused: " + policy["refuse_tasks"][task])
+    lab = lab or mr.load_json(mr.LAB)
+    cands = mr.candidates(lab, policy, task, ctx)
+    if not cands:
+        return task, ctx, why, {}
+    best = cands[0][1][1][0]
+    fits = {k: mr.thinking_on(r) for k, (r, s) in cands if mr.good_enough(task, best, s[0], policy)}
+    return task, ctx, why, fits
+
+
+def runnable_here(job, state, policy):  # noqa: D401
+    """Which local server can run this job now: ('strata'|'lemonade', model_id, think) or None."""
+    server, model_id = state.get("server"), state.get("model_id")
+    if not server or not model_id:
+        return None
+    fits = job.get("fits")
+    if fits is None:                       # task unclear: any loaded model
+        return server, model_id, bool(job.get("think"))
+    key = mr.loaded_key(model_id, policy)
+    if key in fits:
+        think = bool(job.get("think")) or (server == "strata" and bool(fits[key]))
+        return server, model_id, think
+    return None
+
+
+def cloud_models(task, policy):
+    c = policy.get("cloud") or {}
+    return list(c.get(task or "default") or c.get("default") or DEFAULT_CLOUD)
+
+
+def waiting_for(job, policy):
+    fits = job.get("fits")
+    if fits is None:
+        what = "any loaded model"
+    elif not fits:
+        what = "nothing local fits"
+    else:
+        names = sorted(fits)
+        what = "one of: " + ", ".join(names[:5]) + (" …" if len(names) > 5 else "")
+    if job.get("cloud_ok") and not job.get("images"):
+        what += f"; NVIDIA after {CLOUD_AFTER_S // 60} min"
+    return what
+
+
+# ---------------------------------------------------------------- submit ----
+
+def submit(prompt, who, think=False, yesno=False, files=(), images=(), max_tokens=None, cloud_ok=False):
+    prompt = str(prompt or "").strip()
+    if not prompt:
+        raise ValueError("prompt is required")
+    for p in list(files) + list(images):
+        if not os.path.isfile(p):
+            raise ValueError(f"no such file: {p}")
+    cleanup()
+    mine = [j for j in all_jobs() if j.get("who") == who and j.get("status") in OPEN]
+    if len(mine) >= MAX_OPEN:
+        raise ValueError(f"{who} already has {len(mine)} unfinished jobs (limit {MAX_OPEN}); collect some first")
+    job = {"id": secrets.token_hex(6), "who": who, "prompt": prompt, "files": [os.path.abspath(p) for p in files],
+           "images": [os.path.abspath(p) for p in images], "think": bool(think), "yesno": bool(yesno),
+           "max_tokens": int(max_tokens) if max_tokens else None, "cloud_ok": bool(cloud_ok),
+           "status": "waiting", "created": time.time(), "tries": 0, "answer": None, "error": None,
+           "ran_on": None, "task": None, "fits": None}
+    policy = _policy()
+    extra = sum(os.path.getsize(p) for p in files)
+    try:
+        task, ctx, why, fits = match(prompt, len(images), extra, policy=policy)
+    except ValueError as e:
+        job.update(status="refused", finished=time.time(), error=str(e).replace("refused: ", "not run: ", 1)
+                   + " Do it with Claude.")
+        save(job)
+        return job
+    job.update(task=task, context=ctx, why=why, fits=fits)
+    if fits == {} and not (cloud_ok and not images):
+        job.update(status="failed", finished=time.time(),
+                   error=f"no lab-tested local model fits this {task} job" + (f" ({ctx} tokens)" if ctx else "")
+                   + ("" if cloud_ok else "; submit with cloud_ok to let NVIDIA take it"))
+        save(job)
+        return job
+    job["waiting_for"] = waiting_for(job, policy)
+    save(job)
+    ensure_dispatcher()
+    return load(job["id"])
+
+
+# ---------------------------------------------------------------- dispatcher ----
+
+def _lock(name):
+    f = open(os.path.join(jobs_dir(), name), "a")
+    try:
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return f
+    except BlockingIOError:
+        f.close()
+        return None
+
+
+def ensure_dispatcher():
+    """Start the dispatcher if jobs wait and none is running (it may have died with a logout)."""
+    if not any(j.get("status") == "waiting" for j in all_jobs()):
+        return
+    probe = _lock("dispatcher.lock")
+    if probe is None:
+        return                       # one is running
+    probe.close()
+    subprocess.Popen([sys.executable, "-I", os.path.realpath(__file__), "_dispatch"],
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                     start_new_session=True, env=dict(os.environ))
+
+
+def _spawn(job_id, where, model_id="", think=False):
+    # Mark it running first, so the worker never sees it still 'waiting'.
+    update(job_id, status="running", pid=None, started=time.time(), ran_on={"server": where, "model": model_id})
+    p = subprocess.Popen([sys.executable, "-I", os.path.realpath(__file__), "_run", job_id, where, model_id,
+                          "1" if think else "0"],
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         start_new_session=True, env=dict(os.environ))
+    if load(job_id).get("status") == "running":
+        update(job_id, pid=p.pid)
+    return p
+
+
+def dispatch():
+    """One per machine. Runs local jobs one at a time, FIFO among those that fit the loaded model; cloud jobs
+    (cloud_ok only) up to CLOUD_PARALLEL at once. Exits when nothing waits or runs."""
+    lock = _lock("dispatcher.lock")
+    if lock is None:
+        return 0
+    local, cloud = None, []
+    while True:
+        cleanup()
+        policy = _policy()
+        jobs = all_jobs()
+        waiting = [j for j in jobs if j.get("status") == "waiting"]
+        if local is not None and local.poll() is not None:
+            local = None
+        cloud = [c for c in cloud if c.poll() is None]
+        if not waiting and local is None and not cloud:
+            return 0
+        busy_local = local is not None or any(
+            j.get("status") == "running" and (j.get("ran_on") or {}).get("server") in ("strata", "lemonade")
+            for j in jobs)
+        state = mr.live_state(timeout=3) if waiting else {}
+        now = time.time()
+        for job in waiting:
+            if job.get("not_before", 0) > now:
+                continue
+            if not busy_local:
+                here = runnable_here(job, state, policy)
+                if here:
+                    local = _spawn(job["id"], here[0], here[1], here[2])
+                    busy_local = True
+                    continue
+            if job.get("cloud_ok") and not job.get("images") and len(cloud) < CLOUD_PARALLEL and (
+                    job.get("fits") == {} or now - job.get("created", now) >= CLOUD_AFTER_S):
+                cloud.append(_spawn(job["id"], "nvidia"))
+                continue
+            wf = waiting_for(job, policy)
+            if wf != job.get("waiting_for"):
+                update(job["id"], waiting_for=wf)
+        time.sleep(POLL_S)
+
+
+# ---------------------------------------------------------------- runners ----
+
+_GATE = None
+
+
+def gate():
+    """strata_gate as a module: $STRATA_GATE, else strata-gate on PATH."""
+    global _GATE
+    if _GATE is None:
+        path = os.environ.get("STRATA_GATE") or shutil.which("strata-gate")
+        if not path or not os.path.exists(path):
+            raise RuntimeError("strata-gate is not installed here")
+        loader = importlib.machinery.SourceFileLoader("strata_gate", os.path.realpath(path))
+        spec = importlib.util.spec_from_loader("strata_gate", loader)
+        mod = importlib.util.module_from_spec(spec)
+        loader.exec_module(mod)
+        _GATE = mod
+    return _GATE
+
+
+def body_text(job, g):
+    parts = [f"--- {p} ---\n{g._read(p, g.MAX_TEXT_BYTES).decode('utf-8', 'replace')}" for p in job["files"]]
+    return (g.YESNO + "\n\n" if job["yesno"] else "") + job["prompt"] + ("\n\n" + "\n\n".join(parts) if parts else "")
+
+
+def clean(answer):
+    answer = re.sub(r"<think>.*?</think>", "", answer or "", flags=re.S)
+    return re.sub(r"^```[^\n]*\n|\n?```\s*$", "", answer.strip()).strip()
+
+
+def run_strata(job, model_id, think):
+    g = gate()
+    model, _ = g.server_state()
+    if model != model_id:
+        raise Retry(f"Strata now has {model or 'nothing'} loaded, not {model_id}")
+    try:
+        return g.ask(job["prompt"], who=job["who"] + " (batch)", yesno=job["yesno"], think=think,
+                     images=job["images"], files=job["files"], max_tokens=job["max_tokens"], wait=GATE_WAIT), model
+    except g.Busy as e:
+        raise Retry(str(e)) from None
+    except RuntimeError as e:
+        if "not answering" in str(e):
+            raise Retry(str(e)) from None
+        raise
+
+
+def lemonade_loaded():
+    h = mr._get(mr.LEMONADE + "/api/v1/health", 5)
+    if "error" in h:
+        return None
+    names = [m.get("model_name") for m in (h.get("all_models_loaded") or []) if m.get("model_name")]
+    return (names[0] if names else None) or h.get("model_loaded")
+
+
+def run_lemonade(job, model_id, think):
+    g = gate()
+    text = body_text(job, g)
+    content = [{"type": "text", "text": text}]
+    for p in job["images"]:
+        mime = mimetypes.guess_type(p)[0] or "image/png"
+        data = base64.b64encode(g._read(p, g.MAX_IMAGE_BYTES)).decode()
+        content.append({"type": "image_url", "image_url": {"url": f"data:{mime};base64,{data}"}})
+    try:
+        with g.Turn("job", job["who"] + " (batch)", "lemonade", GATE_WAIT, job["prompt"][:80]):
+            serial = g._flock(os.path.join(g.runtime_dir(), "strata-ask.lock"), fcntl.LOCK_EX,
+                              time.time() + GATE_WAIT)
+            if serial is None:
+                raise Retry("another question is being answered")
+            try:
+                # Re-read just before sending: a name Lemonade hasn't loaded would make it load that model.
+                try:
+                    now = lemonade_loaded()
+                except Exception as e:
+                    raise Retry(f"Lemonade is not answering ({e})") from None
+                if now != model_id:
+                    raise Retry(f"Lemonade now has {now or 'nothing'} loaded, not {model_id}")
+                body = {"model": model_id, "temperature": 0.2,
+                        "max_tokens": job["max_tokens"] or (24000 if think else 80 if job["yesno"] else 4000),
+                        "messages": [{"role": "user", "content": content if job["images"] else text}],
+                        "reasoning_effort": "medium" if think else "low"}
+                if not think:
+                    body["chat_template_kwargs"] = {"enable_thinking": False}
+                req = urllib.request.Request(mr.LEMONADE + "/api/v1/chat/completions", data=json.dumps(body).encode(),
+                                             headers={"Content-Type": "application/json"})
+                try:
+                    with urllib.request.urlopen(req, timeout=1500) as r:
+                        out = json.load(r)
+                except urllib.error.HTTPError as e:
+                    if e.code == 503:
+                        raise Retry("the Lemonade guard refused (Strata has a model)") from None
+                    raise RuntimeError(f"Lemonade answered HTTP {e.code}") from None
+                except urllib.error.URLError as e:
+                    raise Retry(f"Lemonade is not answering ({e.reason})") from None
+            finally:
+                serial.close()
+    except g.Busy as e:
+        raise Retry(str(e)) from None
+    return clean((out.get("choices") or [{}])[0].get("message", {}).get("content")), model_id
+
+
+def _skips_path():
+    return os.path.join(jobs_dir(), "cloud-skip.json")
+
+
+def cloud_skips():
+    """{model: skip_until} for cloud models that answered 404/410 (gone) or 429 (rate limit)."""
+    try:
+        with open(_skips_path()) as f:
+            d = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    now = time.time()
+    return {k: v for k, v in d.items() if v > now}
+
+
+def skip_cloud(model, seconds):
+    d = cloud_skips()
+    d[model] = time.time() + seconds
+    fd, tmp = tempfile.mkstemp(dir=jobs_dir(), suffix=".tmp")
+    with os.fdopen(fd, "w") as f:
+        json.dump(d, f)
+    os.replace(tmp, _skips_path())
+
+
+def _skip_for(err):
+    """Seconds to skip a model after this error, or 0."""
+    m = re.match(r"\s*(\d{3})\b", err or "")
+    code = int(m.group(1)) if m else 0
+    if code in (404, 410):
+        return 24 * 3600
+    if code == 429:
+        ra = re.search(r"retry-after-ms=(\d+)", err)
+        return min(int(ra.group(1)) / 1000, 24 * 3600) if ra else 3600
+    return 0
+
+
+def omp_cmd():
+    return os.environ.get("MODEL_ROUTER_OMP") or shutil.which("omp") or "omp"
+
+
+def run_cloud(job):
+    """NVIDIA through omp (it keeps the key), no tools, no project context. Tries each model in turn."""
+    g = gate()
+    text = body_text(job, g)
+    policy = _policy()
+    notes = []
+    workdir = tempfile.mkdtemp(prefix="mr-cloud-")
+    try:
+        skips = cloud_skips()
+        for model in cloud_models(job.get("task"), policy):
+            if model in skips:
+                notes.append(f"{model}: skipped (gone or rate-limited earlier)")
+                continue
+            cmd = [omp_cmd(), "-p", "--mode", "json", "--model", model, "--no-tools", "--no-session",
+                   "--no-extensions", "--no-skills", "--no-rules", "--no-context-files", "--offline", "--no-title",
+                   "--thinking", "medium" if job["think"] else "off"]
+            try:
+                p = subprocess.run(cmd, input=text, capture_output=True, text=True, timeout=CLOUD_TIMEOUT,
+                                   cwd=workdir)
+            except subprocess.TimeoutExpired:
+                notes.append(f"{model}: no answer in {CLOUD_TIMEOUT} s")
+                continue
+            answer, used, why = "", model, ""
+            for line in p.stdout.splitlines():
+                try:
+                    ev = json.loads(line)
+                except ValueError:
+                    continue
+                m = ev.get("message") or {}
+                if ev.get("type") == "message_end" and m.get("role") == "assistant":
+                    answer = "".join(c.get("text", "") for c in m.get("content") or [] if c.get("type") == "text")
+                    used = (m.get("provider", "nvidia") + "/" + m["model"]) if m.get("model") else model
+                    why = m.get("errorMessage") or ("" if m.get("stopReason") in ("stop", "length", None)
+                                                    else f"stopped: {m.get('stopReason')}")
+            answer = clean(answer)
+            if answer and not why:
+                if used != model:
+                    notes.append(f"asked {model}, {used} answered")
+                return answer, used, notes
+            if _skip_for(why):
+                skip_cloud(model, _skip_for(why))
+            notes.append(f"{model}: {(why or (p.stderr or '').strip()[-200:] or 'empty answer')[:160]}")
+        raise RuntimeError("every NVIDIA model failed: " + "; ".join(notes))
+    finally:
+        shutil.rmtree(workdir, ignore_errors=True)
+
+
+def _run(job_id, where, model_id, think):
+    """One job in its own process (so cancel can stop just it)."""
+    job = load(job_id)
+    if job.get("status") != "running":
+        return 0
+    notes = []
+    try:
+        if where == "strata":
+            answer, used = run_strata(job, model_id, think)
+        elif where == "lemonade":
+            answer, used = run_lemonade(job, model_id, think)
+        else:
+            answer, used, notes = run_cloud(job)
+        update(job_id, status="done", answer=answer, finished=time.time(),
+               ran_on={"server": where, "model": used, "notes": notes})
+    except Retry as e:
+        # Not now: back to waiting, with a growing pause. Only MAX_WAIT_S ends the wait.
+        n = load(job_id).get("retries", 0) + 1
+        update(job_id, status="waiting", retries=n, pid=None, last_retry=str(e)[:300], ran_on=None,
+               not_before=time.time() + min(RETRY_S * 2 ** (n - 1), 600))
+    except Exception as e:
+        update(job_id, status="failed", finished=time.time(), error=f"{type(e).__name__}: {e}"[:500])
+    return 0
+
+
+# ---------------------------------------------------------------- collect ----
+
+def result(job_id, wait=0):
+    deadline = time.time() + max(0, min(int(wait or 0), 600))
+    ensure_dispatcher()
+    while True:
+        job = _settle(load(job_id))
+        if job.get("status") not in OPEN or time.time() >= deadline:
+            return job
+        time.sleep(1)
+
+
+def cancel(job_id):
+    job = _settle(load(job_id))
+    if job.get("status") not in OPEN:
+        return job
+    pid = job.get("pid")
+    job = update(job_id, status="cancelled", finished=time.time())
+    if pid and _alive(pid):
+        try:
+            os.killpg(int(pid), signal.SIGTERM)   # the worker leads its own session: it and its children only
+        except OSError:
+            pass
+    return job
+
+
+def describe(job):
+    took = ""
+    if job.get("finished") and job.get("created"):
+        took = f" after {job['finished'] - job['created']:.0f} s"
+    head = f"job {job['id']} ({job.get('who')}): {job.get('status')}{took}"
+    ro = job.get("ran_on") or {}
+    if job.get("status") == "done" and ro:
+        head += f", answered by {ro.get('model')} on {ro.get('server')}"
+    lines = [head]
+    if job.get("task"):
+        lines.append(f"[task: {job['task']} ({job.get('why')})]")
+    if ro.get("notes"):
+        lines.append("[" + "; ".join(ro["notes"]) + "]")
+    if job.get("status") == "done":
+        lines.append(job.get("answer") or "")
+    elif job.get("error"):
+        lines.append(job["error"])
+    elif job.get("status") == "waiting":
+        lines.append(f"Waiting for {job.get('waiting_for')}." + (
+            f" Last try: {job['last_retry']}." if job.get("last_retry") else "") + " Ask again later.")
+    elif job.get("status") == "running":
+        lines.append(f"Running on {ro.get('server')} {ro.get('model') or ''}".rstrip() + ". Ask again later.")
+    return "\n".join(lines)
+
+
+def queue_text(who=None):
+    cleanup()
+    ensure_dispatcher()
+    jobs = [j for j in all_jobs() if not who or j.get("who") == who]
+    if not jobs:
+        return "No batch jobs."
+    out = []
+    for j in jobs[-30:]:
+        extra = ""
+        if j.get("status") == "waiting":
+            extra = f" -> waiting for {j.get('waiting_for')}"
+        elif j.get("status") == "running":
+            ro = j.get("ran_on") or {}
+            extra = f" -> on {ro.get('server')} {ro.get('model') or ''}".rstrip()
+        out.append(f"{j['id']}  {j.get('status'):9} {j.get('who')}: {j.get('prompt', '')[:50]!r}{extra}")
+    groups = {}
+    for j in jobs:
+        if j.get("status") == "waiting" and j.get("fits"):
+            for k in j["fits"]:
+                groups[k] = groups.get(k, 0) + 1
+    if groups:
+        out.append("Waiting jobs per model that would run them: "
+                   + ", ".join(f"{k} {n}" for k, n in sorted(groups.items(), key=lambda kv: -kv[1])))
+    return "\n".join(out)
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="model-router batch", description=__doc__,
+                                 formatter_class=argparse.RawTextHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    s = sub.add_parser("submit")
+    s.add_argument("prompt")
+    s.add_argument("--who", default=os.environ.get("MODEL_ROUTER_WHO") or os.path.basename(os.getcwd()) or "batch")
+    s.add_argument("--think", action="store_true")
+    s.add_argument("--yesno", action="store_true")
+    s.add_argument("--file", action="append", default=[])
+    s.add_argument("--image", action="append", default=[])
+    s.add_argument("--max-tokens", type=int)
+    s.add_argument("--cloud-ok", action="store_true", help="NVIDIA may take it (the prompt and files leave this PC)")
+    r = sub.add_parser("result")
+    r.add_argument("id")
+    r.add_argument("--wait", type=int, default=0, help="seconds to wait for it to finish (at most 600)")
+    sub.add_parser("list").add_argument("--who")
+    sub.add_parser("cancel").add_argument("id")
+    sub.add_parser("_dispatch")
+    rr = sub.add_parser("_run")
+    for n in ("id", "where", "model", "think"):
+        rr.add_argument(n)
+    a = ap.parse_args(argv)
+    try:
+        if a.cmd == "_dispatch":
+            return dispatch()
+        if a.cmd == "_run":
+            return _run(a.id, a.where, a.model, a.think == "1")
+        if a.cmd == "submit":
+            job = submit(a.prompt, a.who, a.think, a.yesno, a.file, a.image, a.max_tokens, a.cloud_ok)
+            if job["status"] in OPEN:
+                print(job["id"])
+                print(f"waiting for {job.get('waiting_for')}", file=sys.stderr)
+                return 0
+            print(describe(job))
+            return 3
+        if a.cmd == "result":
+            job = result(a.id, a.wait)
+            print(describe(job))
+            return {"done": 0, "waiting": 2, "running": 2}.get(job["status"], 1)
+        if a.cmd == "cancel":
+            print(describe(cancel(a.id)))
+            return 0
+        print(queue_text(a.who))
+        return 0
+    except ValueError as e:
+        print(f"model-router batch: {e}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

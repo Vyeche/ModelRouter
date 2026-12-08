@@ -1,10 +1,12 @@
 # ModelRouter
 
 Says which local model (Strata or Lemonade) suits a job, using AI Model Lab's test scores.
-It can also tell you on its own, before a prompt runs, when the job would clearly go better another way.
+It can also tell you on its own, before a prompt runs, when the job would clearly go better another way,
+and it runs a **batch queue** for side jobs: an agent hands a job over, keeps working, and collects the answer
+later, while the job waits for a model that suits it.
 
-**v1 gives advice only.** It reads files and sends GET requests. It never switches, stops or starts a model;
-switching stays with Vye.
+**It never switches, stops or starts a model**; switching stays with Vye. The advice part only reads files and
+sends GET requests. The batch queue sends jobs only to the model that is already loaded.
 
 ## How it works
 
@@ -44,6 +46,40 @@ switching stays with Vye.
    - **unknown:** the loaded model isn't in the lab data, or wasn't tested for this task.
 5. **Speak only when it matters.** `suggest` prints a line for refuse, think, switch, and long input over 128K; it stays quiet for stay and for unknown. Every answer is logged to `~/.local/state/model-router/decisions.jsonl`: time, task, loaded model, advice, best model and caller. That log shows whether v2 (batched switching) is worth building.
 
+## Batch queue (side jobs)
+
+```
+ submit ──► guess the task ──► which models are good enough ──► wait ──► run when one of them is loaded
+ (MCP,        (classify)          (lab scores, same margins        │        (one job at a time, through
+  CLI)                              as "stay")                      │         strata-gate; Strata or Lemonade)
+                                                                    └──► cloud_ok only: NVIDIA, then
+                                                                         OpenRouter free, through omp
+```
+
+- **Matching.** A job the router can place (code, reasoning, long, vision) waits for a local model within the
+  `good_enough` margin of the best. A job it can't place (most drafts and summaries) runs on whatever local
+  model is loaded. Code reviews are refused.
+- **Batches.** One dispatcher runs the waiting jobs that fit the loaded model, one after another, oldest first.
+  `queue` shows how many jobs wait for each model, so Vye can see when a switch is worth it.
+- **Never a switch.** Strata jobs go through `strata-gate` like `strata-ask`. Lemonade jobs take a `strata-gate`
+  turn too, re-read Lemonade's health just before sending, and name the exact loaded model (any other name would
+  make Lemonade load it). They go to the guard port `:13305`, which refuses while Strata has a model.
+- **Not now ≠ failed.** Server down, a switch or hold in progress, the guard's 503, or a different model loaded
+  now: the job goes back to waiting, with a pause that doubles from 30 s up to 10 min. A job expires after
+  12 hours of waiting. If the dispatcher dies (logout, reboot), the next `submit`, `result` or `queue` restarts it.
+- **Cloud, only with `cloud_ok`.** The prompt and its files leave this PC, so the caller has to allow it per
+  job. Such a job goes to the cloud when no local model fits it or after 5 minutes without a local turn. It runs
+  through `omp -p` with no tools, no project files, no session and a temp folder; omp keeps the keys. It tries
+  `policy.json` `cloud.default` in order:
+  NVIDIA Nemotron 3 Ultra → NVIDIA Kimi K3.1 Pro → NVIDIA Nemotron 3 Nano Omni → OpenRouter Nemotron 3 Ultra
+  (free; may log prompts, so last). NVIDIA's free models are shared with the world and sometimes busy or gone:
+  a model that answers 404/410 is skipped for a day, a 429 until its retry time. Images never go to the cloud.
+  OpenCode Zen's free models only work inside OpenCode's own editor, so they are not used.
+- **Limits.** 6 unfinished jobs per caller. Finished jobs are kept 24 hours in
+  `~/.local/state/model-router/batch/` (`MODEL_ROUTER_BATCH_DIR`).
+
+MCP server `mcp_server.py` (name `model-router`): `advise`, `submit`, `result`, `queue`, `cancel`.
+
 ## Where it runs
 
 | Where | How | What you see |
@@ -52,6 +88,7 @@ switching stays with Vye.
 | **Claude Code / OMP / CI runner: StrataPilot `ask`** | Public/MCP `StrataPilot/mcp_server.py` loads the router as a module. Through the relay, the Strata host works out the hint. | The hint in `[brackets]` above the answer. |
 | **StrataPilot `advise_model`** | The same MCP server; through the relay, `GET /advise`. | Full advice when an agent asks. |
 | **`strata-ask`** | the private config repo `scripts/strata-ask` runs `model-router suggest`, or `hint --task` when you pass `--task`. | One line on stderr; the answer is on stdout. |
+| **Batch queue** | `mcp_server.py` (MCP `model-router`) for Claude Code and OMP, or `model-router batch …` | A job id at once; the answer later from `result`. |
 | **Terminal** | `model-router …` | See below. |
 
 Every caller treats the router as optional. If it's missing, slow (over 4 s) or fails, the job runs without a hint.
@@ -64,6 +101,10 @@ model-router advise --task reasoning [--context N] [--think|--no-think] [--json]
 model-router hint --task vision [--think|--no-think]   one line, or nothing
 echo "prompt" | model-router suggest [--images N] [--extra-chars N] [--think|--no-think]
 model-router table [--context N]                       ranking per task
+model-router batch submit [--who NAME] [--think] [--yesno] [--file F] [--image F] [--max-tokens N] [--cloud-ok] "prompt"
+model-router batch result ID [--wait 120]
+model-router batch list [--who NAME]                   jobs, what each waits for, count per model
+model-router batch cancel ID
 ```
 
 Tasks: `code`, `reasoning`, `long`, `vision`, `chat`, `agent`, `review`. Add `--no-log` to keep a call out of the decision log.
@@ -76,6 +117,7 @@ Tasks: `code`, `reasoning`, `long`, `vision`, `chat`, `agent`, `review`. Add `--
   - per model: `server`, `switch` (how it's loaded), `health_ids` (exact `/health` ids), `need_ram_gb`, `max_ctx_k`, `needs_mount`, `needs_ok`, `warn`, and `load_s` for Lemonade;
   - `good_enough` margins, `strata_switch_s`, `server_swap_s`, `chat_floor_humaneval`.
 - **Other settings:** `STRATA_URL`, `LEMONADE_URL` (default `http://127.0.0.1:13305`), `MODEL_ROUTER_POLICY`, and `MODEL_ROUTER_CALLER` (the name logged).
+- **Batch settings:** `MODEL_ROUTER_BATCH_DIR`, `MODEL_ROUTER_WHO` (name in the queue), `STRATA_GATE` (default: `strata-gate` on PATH), `MODEL_ROUTER_OMP`, `MODEL_ROUTER_CLOUD_AFTER` (300 s), `MODEL_ROUTER_BATCH_MAX_WAIT` (12 h), `MODEL_ROUTER_RETRY_S` (30 s), `MODEL_ROUTER_CLOUD_TIMEOUT` (300 s per model). `policy.json` `cloud` holds the cloud model order.
 
 ## Rules it follows (from the AI Model Lab and Strata AI Github chats, 2026-12-08)
 - Only one model runs on the machine at a time: Strata or Lemonade, never both. Moving to Lemonade means stopping Strata first.
@@ -85,11 +127,13 @@ Tasks: `code`, `reasoning`, `long`, `vision`, `chat`, `agent`, `review`. Add `--
 - The scores come from Strata 0.2.23/0.2.28 with tests paused, so treat them as provisional.
 
 ## Phases
-1. **v1 (now):** advice, plus automatic hints.
-2. **v2:** batched switching through `strata-gate switch`, only if Vye changes the "only Vye switches" rule. Use the decision log to judge whether it's worth it.
-3. **v3:** multi-step jobs and handing side jobs to local models while Claude or opencode keep working.
+1. **v1:** advice, plus automatic hints.
+2. **Batch queue (now):** side jobs wait for a suitable loaded model; cloud overflow with `cloud_ok`. Replaces StrataPilot's `handoff` draft (Public/MCP #83, closed).
+3. **Later:** batched switching through `strata-gate switch`, only if Vye changes the "only Vye switches" rule; `queue` and the decision log show whether it's worth it. Multi-step jobs.
 
 The design notes are in the private config repo `documents/ModelRouter.md`.
 
 ## Tests
-`python3 -I -m unittest discover -s tests` (26 tests: scoring, denylist, context limits, thinking variants, switch target, task guessing, and a check that it never runs commands).
+`python3 -I -m unittest discover -s tests` (27 tests).
+- `test_router.py` (26): scoring, denylist, context limits, thinking variants, switch target, task guessing, and a check that the router itself never runs commands.
+- `test_batch.py` (1 ordered end-to-end story with a fake Strata, a fake Lemonade and a fake omp): runs on Strata; refuses a review; waits for the right model while Lemonade is loaded and runs an unplaced job on Lemonade by exact name with thinking off; a guard 503 sends a job back to waiting; cancel; thinking on where the good score needs it; cloud only with `cloud_ok`, skipping a 410 model and remembering it; images never to the cloud; bad ids; the per-caller limit; the MCP server.
