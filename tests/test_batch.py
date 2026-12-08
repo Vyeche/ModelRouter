@@ -19,8 +19,9 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CLI = os.path.join(ROOT, "model_router.py")
 MCP = os.path.join(ROOT, "mcp_server.py")
 GATE = os.environ.get("STRATA_GATE") or shutil.which("strata-gate")
+os.environ["MODEL_ROUTER_OLLAMA"] = "off"     # never send test jobs to the real Ollama box (the policy enables it)
 
-STATE = {"strata": None, "lemonade": None, "lemonade_503": False, "lemonade_up": False, "load_fails": False}
+STATE = {"ollama": None, "strata": None, "lemonade": None, "lemonade_503": False, "lemonade_up": False, "load_fails": False}
 SEEN = []   # (server, body) of every chat request
 
 
@@ -39,6 +40,8 @@ class Stub(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def do_GET(self):
+        if self.server_kind == "ollama" and self.path == "/api/ps":
+            return self._json(200, {"models": [{"name": STATE["ollama"]}] if STATE["ollama"] else []})
         if self.server_kind == "strata":
             m = STATE["strata"]
             if not m:
@@ -483,6 +486,56 @@ class BatchUnits(unittest.TestCase):
         with self.assertRaises(ValueError) as e:
             bq.submit("Step three", "unit", cloud_ok=True, continue_from="1" * 12)
         self.assertIn("without cloud_ok", str(e.exception))
+
+    def test_nas_ollama_runs_only_its_loaded_model(self):
+        bq, mr = self.bq, self.mr
+        nas = serve("ollama")
+        self.addCleanup(nas.shutdown)
+        pol = json.load(open(os.path.join(ROOT, "policy.json")))
+        pol["ollama"].update(url=f"http://127.0.0.1:{nas.server_port}", enabled=True)
+        path = os.path.join(self.tmp, "policy.json")
+        json.dump(pol, open(path, "w"))
+        mr.POLICY = path
+        nas_model = "ollama-gemma4-e4b-nothink"
+        lab = {"rows": [
+            row("iq3s-think", "iq3s", "Strata", "on (high)", humaneval=161, reasoning_expert=9, vision=16, write_short=82),
+            row(nas_model, nas_model, "Ollama (Ollama box RTX 3060)", "off", reasoning_expert=6, vision=15, write_short=76,
+                memory=14, memory_of=14, memory_ctx_k=7),
+            row("lemonade-gpt-oss-20b-Q4_K_M-nothink", "lemonade-gpt-oss-20b-Q4_K_M-nothink",
+                "Lemonade (llama.cpp vulkan)", "off", humaneval=150, write_short=180)]}
+        # vision: 15/16 is within the margin of Strata's 16, so the Ollama box fits; reasoning 6/12 vs 9 does not
+        self.assertIn(nas_model, bq.match("Is there a cat in this picture?", 1, 0, lab=lab, policy=pol)[3])
+        self.assertNotIn(nas_model, bq.match("Prove that the sum of two odd numbers is even.", 0, 0, lab=lab, policy=pol,
+                                       task="reasoning")[3])
+        # chat: only Lemonade is fast enough to fit, but the Ollama box (chat_ok: same weights passed HumanEval) is a fallback
+        fb, gain = bq.strata_fallback("chat", None, {"lemonade-gpt-oss-20b-Q4_K_M-nothink": False}, pol, lab=lab)
+        self.assertIn(nas_model, fb)
+        loaded = ["gemma4:e4b"]
+        self.assertEqual(bq.runnable_on_ollama({"fits": {nas_model: False}}, loaded, pol), "gemma4:e4b")
+        self.assertIsNone(bq.runnable_on_ollama({"fits": {nas_model: False}}, ["qwen3:14b"], pol))   # never another model
+        self.assertIsNone(bq.runnable_on_ollama({"fits": {nas_model: False}, "think": True}, loaded, pol))
+        self.assertIsNone(bq.runnable_on_ollama({"fits": {"iq3s": True}}, loaded, pol))
+        self.assertIsNone(bq.runnable_on_ollama({"fits": {"x": False}, "fallback": {nas_model: False}}, loaded, pol))
+        self.assertEqual(bq.runnable_on_ollama({"fits": {"x": False}, "fallback": {nas_model: False}}, loaded, pol, fallback=True),
+                         "gemma4:e4b")
+        self.assertEqual(bq.runnable_on_ollama({"fits": None}, loaded, pol), "gemma4:e4b")
+        # running it: thinking off the Ollama way, and a re-check of what is loaded right before sending
+        STATE["ollama"] = "gemma4:e4b"
+        answer, used = bq.run_ollama(self.job(prompt="Say hi"), "gemma4:e4b")
+        self.assertTrue(answer.startswith("ollama:gemma4:e4b"))
+        body = [b for k, b in SEEN if k == "ollama"][-1]
+        self.assertEqual(body["reasoning_effort"], "none")
+        self.assertNotIn("chat_template_kwargs", body)
+        STATE["ollama"] = "qwen3:14b"
+        n = len(SEEN)
+        with self.assertRaises(bq.Retry):
+            bq.run_ollama(self.job(prompt="Say hi"), "gemma4:e4b")
+        self.assertEqual(len(SEEN), n)
+        # a pause file keeps jobs off it
+        open(os.path.join(os.path.dirname(bq.jobs_dir()), "ollama-paused"), "w").close()
+        self.assertTrue(bq.ollama_settings(pol)["paused"])
+        self.assertFalse(bq.ollama_settings(pol)["enabled"])        # the tests' off switch wins over the policy
+        STATE["ollama"] = None
 
     def test_named_chat_task_waits_for_lemonade_and_says_how(self):
         bq = self.bq

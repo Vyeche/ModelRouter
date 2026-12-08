@@ -121,6 +121,23 @@ chats (Claude Code, OMP, OpenCode) that use the queue:
   `~/.local/state/model-router/batch/` (`MODEL_ROUTER_BATCH_DIR`). Jobs with a handoff note or in a chain are kept
   7 days.
 
+### The Ollama box (2026-12-08)
+The Ollama box runs Ollama on its own RTX 3060 (`http://100.64.0.1:30068`), so it works beside Strata, with no
+switching. AI Model Lab tested two models there:
+- **gemma4:e4b**: vision 15/16, chat 76 tok/s, reasoning 6/12. It is the Ollama box's resident model.
+- **nemotron-3-nano:4b**: fast but weak.
+
+The queue sends a job there only when all of these hold:
+- the model the Ollama box **already has loaded** fits the job, or is its fallback. The queue never asks for another
+  model, because that would swap the Ollama box's resident model under its other users;
+- the job doesn't ask for thinking. Thinking is turned off with `reasoning_effort: "none"`;
+- nothing else from the queue is running there (one job at a time);
+- Strata is busy, or someone else holds strata-gate. A job then goes to the Ollama box instead of waiting in line, if it fits there.
+
+To keep jobs off it (for example while AI Model Lab tests it), create `~/.local/state/model-router/ollama-paused`.
+Turn it off for good with `"enabled": false` in policy.json's `ollama` section. The tests set `MODEL_ROUTER_OLLAMA=off`,
+so they never reach the real Ollama box. qwen3:14b is left out on purpose: it spills to the CPU on the 3060 (5.4 tok/s).
+
 ### Handoff notes and follow-up jobs
 (details: wiki [Handoff Notes and Chains](https://github.com/Vyeche/ModelRouter/wiki/Handoff-Notes-and-Chains))
 

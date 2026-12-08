@@ -289,7 +289,7 @@ def strata_fallback(task, ctx, fits, policy, lab=None):
         return {}, None
     lab = lab or mr.load_json(mr.LAB)
     cands = mr.candidates(lab, policy, task, ctx)
-    strata = [(k, r, sc) for k, (r, sc) in cands if policy["models"].get(k, {}).get("server") == "strata"]
+    strata = [(k, r, sc) for k, (r, sc) in cands if policy["models"].get(k, {}).get("server") in ("strata", "ollama")]
     if not strata:
         return {}, None
     lemon = [sc[0] for k, (r, sc) in cands if k in fits]
@@ -325,6 +325,31 @@ def runnable_here(job, state, policy, fallback=False):  # noqa: D401
     return None
 
 
+def ollama_settings(policy):
+    o = dict(policy.get("ollama") or {})
+    o.setdefault("url", mr.OLLAMA)
+    o.setdefault("enabled", False)
+    if os.environ.get("MODEL_ROUTER_OLLAMA") == "off":     # the tests set this: never send to the real Ollama box
+        o["enabled"] = False
+    o["paused"] = os.path.exists(os.path.join(os.path.dirname(jobs_dir()), "ollama-paused"))
+    return o
+
+
+def runnable_on_ollama(job, loaded, policy, fallback=False):
+    """(model name) if the Ollama box's loaded model can run this job, else None. Never another model: asking
+    Ollama for a name it hasn't loaded makes it swap, under whoever else uses the Ollama box."""
+    if not loaded or job.get("think"):
+        return None
+    fits = job.get("fits")
+    for name in loaded:
+        key = mr.loaded_key(name, policy)
+        if not key or policy["models"].get(key, {}).get("server") != "ollama":
+            continue
+        if fits is None or key in fits or (fallback and (key in (job.get("fallback") or {}) or job.get("guessed_chat"))):
+            return name
+    return None
+
+
 def cloud_models(task, policy):
     c = policy.get("cloud") or {}
     return list(c.get(task or "default") or c.get("default") or DEFAULT_CLOUD)
@@ -338,11 +363,14 @@ def waiting_for(job, policy):
         what = "nothing local fits"
     else:
         # Lemonade only runs when Strata has no model (one model on the machine at a time), so say so
-        strata = sorted(k for k in fits if not k.startswith("lemonade-"))
-        lemon = sorted(k for k in fits if k.startswith("lemonade-"))
+        srv = lambda k: policy["models"].get(k, {}).get("server") or ("lemonade" if k.startswith("lemonade-") else "strata")
+        strata = sorted(k for k in fits if srv(k) == "strata")
+        lemon = sorted(k for k in fits if srv(k) == "lemonade")
+        nas = sorted((policy["models"][k].get("health_ids") or [k])[0] for k in fits if srv(k) == "ollama")
         parts = []
-        if strata:
-            parts.append("one of: " + ", ".join(strata[:4]) + (" …" if len(strata) > 4 else ""))
+        if strata or nas:
+            parts.append("one of: " + ", ".join(strata[:4]) + (" …" if len(strata) > 4 else "")
+                         + (", " if strata and nas else "") + ", ".join(n + " (Ollama box)" for n in nas))
         if lemon:
             parts.append(("or " if strata else "") + f"{len(lemon)} Lemonade model" + ("s" if len(lemon) > 1 else "")
                          + " (only while Strata has no model)")
@@ -469,12 +497,15 @@ def _spawn(job_id, where, model_id="", think=False):
 
 
 def dispatch():
-    """One per machine. Runs local jobs one at a time, FIFO among those that fit the loaded model; cloud jobs
-    (cloud_ok only) up to CLOUD_PARALLEL at once. Exits when nothing waits or runs."""
+    """One per machine. Three lanes, each FIFO among the jobs that fit it:
+    - this PC (Strata or Lemonade): one job at a time, through strata-gate (the PC's GPU is shared with other callers);
+    - the Ollama box: one job at a time, beside the PC lane (its own GPU, so no gate: strata-gate guards the PC only);
+    - the cloud (cloud_ok only): up to CLOUD_PARALLEL at once.
+    Exits when nothing waits or runs."""
     lock = _lock("dispatcher.lock")
     if lock is None:
         return 0
-    local, cloud = None, []
+    local, cloud, nas = None, [], None
     idle_since = None
     while True:
         cleanup()
@@ -485,13 +516,19 @@ def dispatch():
         if local is not None and local.poll() is not None:
             local = None
         cloud = [c for c in cloud if c.poll() is None]
-        if not waiting and local is None and not cloud:
+        if nas is not None and nas.poll() is not None:
+            nas = None
+        if not waiting and local is None and not cloud and nas is None:
             return 0
         busy_local = local is not None or any(
             j.get("status") == "running" and (j.get("ran_on") or {}).get("server") in ("strata", "lemonade")
             for j in jobs)
         state = mr.live_state(timeout=3) if waiting else {}
         now = time.time()
+        osets = ollama_settings(policy)
+        busy_nas = nas is not None or any(j.get("status") == "running" and (j.get("ran_on") or {}).get("server") == "ollama"
+                                          for j in jobs)
+        nas_loaded = mr.ollama_loaded() if (waiting and not busy_nas and osets["enabled"] and not osets["paused"]) else None
         try:
             gate_busy = bool(gate().status().get("gate"))
         except Exception:
@@ -512,6 +549,21 @@ def dispatch():
                 if hold != "failed" and hold != job.get("waiting_for"):
                     update(job["id"], waiting_for=hold)
                 continue
+            def to_nas():
+                # The Ollama box runs beside Strata: a job Strata can't take right now goes there if its loaded model fits.
+                nonlocal nas, busy_nas
+                if busy_nas or not nas_loaded or job.get("not_before", 0) > now:
+                    return False
+                waited = now - job.get("created", now)
+                hold = (state.get("server") == "strata" and not job.get("lemonade_skipped") and waited < t["collect_s"]
+                        and now - (last_turn().get("ended") or 0) >= t["min_gap_s"])
+                name = runnable_on_ollama(job, nas_loaded, policy, fallback=not hold)
+                if not name:
+                    return False
+                nas, busy_nas = _spawn(job["id"], "ollama", name, False), True
+                return True
+            if gate_busy and to_nas():       # someone else has Strata: don't queue behind them if the Ollama box can do it
+                continue
             if not busy_local and job.get("not_before", 0) <= now:
                 # A job that prefers Lemonade runs on Strata unless a Lemonade turn is planned (lemonade_plan).
                 # Hold a Lemonade-preferring job up to collect_s for a batch to form, but only while a turn could
@@ -525,6 +577,8 @@ def dispatch():
                     local = _spawn(job["id"], here[0], here[1], here[2])
                     busy_local = True
                     continue
+            if to_nas():
+                continue
             if job.get("cloud_ok") and not job.get("images") and len(cloud) < CLOUD_PARALLEL \
                     and job.get("cloud_not_before", 0) <= now and (
                     job.get("fits") == {} or now - job.get("created", now) >= CLOUD_AFTER_S):
@@ -614,6 +668,8 @@ def write_note(job, answer, where, model_id, ran_on=None, inside_turn=None):
             note, used = run_strata(ask, model_id, False)
         elif where == "lemonade":
             note, used = run_lemonade(ask, model_id, False, inside_turn)
+        elif where == "ollama":
+            note, used = run_ollama(ask, model_id)
         else:
             note, used, _ = run_cloud(ask)
         if note and note.strip():
@@ -680,6 +736,40 @@ def lemonade_loaded():
         return None
     names = [m.get("model_name") for m in (h.get("all_models_loaded") or []) if m.get("model_name")]
     return (names[0] if names else None) or h.get("model_loaded")
+
+
+def run_ollama(job, model_id):
+    """One job on the Ollama box, thinking off. Checks the model is still the loaded one just before sending."""
+    o = ollama_settings(_policy())
+    g = gate()
+    text = body_text(job, g)
+    content = [{"type": "text", "text": text}]
+    for p in job["images"]:
+        mime = mimetypes.guess_type(p)[0] or "image/png"
+        data = base64.b64encode(g._read(p, g.MAX_IMAGE_BYTES)).decode()
+        content.append({"type": "image_url", "image_url": {"url": f"data:{mime};base64,{data}"}})
+    try:
+        loaded = [m.get("name") or m.get("model") for m in (mr._get(o["url"] + "/api/ps", 5).get("models") or [])]
+    except Exception as e:
+        raise Retry(f"the Ollama box is not answering ({e})") from None
+    if model_id not in loaded:
+        raise Retry(f"the Ollama box now has {', '.join(loaded) or 'nothing'} loaded, not {model_id}")
+    # reasoning_effort "none" is how Ollama turns thinking off (enable_thinking is ignored; AI Model Lab, 2026-12-08)
+    body = {"model": model_id, "temperature": 0.2, "reasoning_effort": "none",
+            "max_tokens": job["max_tokens"] or (600 if job["yesno"] else 4000),
+            "messages": [{"role": "user", "content": content if job["images"] else text}]}
+    req = urllib.request.Request(o["url"] + "/v1/chat/completions", data=json.dumps(body).encode(),
+                                 headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=900) as r:
+            out = json.load(r)
+    except urllib.error.HTTPError as e:
+        if e.code == 400:               # e.g. a model that refuses the thinking field: answer without it next time
+            raise RuntimeError(f"the Ollama box answered HTTP 400: {e.read()[:200]!r}") from None
+        raise Retry(f"the Ollama box answered HTTP {e.code}") from None
+    except (urllib.error.URLError, TimeoutError) as e:
+        raise Retry(f"the Ollama box is not answering ({getattr(e, 'reason', e)})") from None
+    return clean((out.get("choices") or [{}])[0].get("message", {}).get("content")), model_id
 
 
 def run_lemonade(job, model_id, think, inside_turn=None):
@@ -842,6 +932,8 @@ def _run(job_id, where, model_id, think, inside_turn=None):
             answer, used = run_strata(job, model_id, think)
         elif where == "lemonade":
             answer, used = run_lemonade(job, model_id, think, inside_turn)
+        elif where == "ollama":
+            answer, used = run_ollama(job, model_id)
         else:
             answer, used, notes = run_cloud(job)
         if not answer:
