@@ -23,6 +23,7 @@ settings batch_queue.py and model_router.py read.
 """
 import argparse
 import json
+import time
 import os
 import sys
 
@@ -118,7 +119,9 @@ TOOLS = [
          "continue_from": {"type": "string", "pattern": "^[0-9a-f]{12}$",
                            "description": ("Carry on from this earlier job: it waits until that job is done, then gets "
                                            "its handoff note and answer before your prompt. Your prompt says what to "
-                                           "do next. cloud_ok only if that job had it too.")}},
+                                           "do next. cloud_ok only if that job had it too. Submit the earlier job "
+                                           "first and use the id it returns: never send a follow-up in the same "
+                                           "set of parallel tool calls as the job it continues.")}},
          "required": ["prompt", "description"], "additionalProperties": False},
      "fn": tool_submit},
     {"name": "result",
@@ -146,7 +149,8 @@ INSTRUCTIONS = (
     "Model advice and a batch queue for side jobs. `advise` says which local model suits a task. `submit` hands a "
     "side job over and returns a job id at once; collect the answer later with `result`; `queue` lists jobs; "
     "`cancel` stops one. A finished job carries a handoff note; pass its id as "
-    "`continue_from` in a new `submit` to have another model carry the work on. Jobs run on a suitable loaded local model and never switch models. Set cloud_ok only when "
+    "`continue_from` in a new `submit` to have another model carry the work on. For a chain, submit the first "
+    "job, wait for its id, then submit the follow-up: never both in one set of parallel calls. Jobs run on a suitable loaded local model and never switch models. Set cloud_ok only when "
     "the prompt and files may leave this PC.\n\n"
     "If your client presents MCP tools as xd:// devices instead of callable functions (OMP does), never emit a "
     "function call for a device name: call the write tool with path xd://<name as listed> and one JSON argument "
@@ -173,10 +177,38 @@ def unwrap(args):
     return args if isinstance(args, dict) else {}
 
 
+def log_call(name, args, error=None):
+    """One line per tool call in the batch folder (mcp-calls.log): when, who, tool and the argument NAMES only,
+    never their values, so a client that sends a field under the wrong name can be traced."""
+    try:
+        path = os.path.join(bq.jobs_dir(), "mcp-calls.log")
+        line = json.dumps({"t": round(time.time()), "who": who(), "tool": name,
+                           "keys": sorted(args) if isinstance(args, dict) else type(args).__name__,
+                           **({"error": str(error)[:200]} if error else {})})
+        with open(path, "a") as f:
+            f.write(line + "\n")
+        if os.path.getsize(path) > 512 * 1024:          # keep it small: the last ~1000 calls
+            with open(path) as f:
+                keep = f.readlines()[-1000:]
+            with open(path, "w") as f:
+                f.writelines(keep)
+    except Exception:
+        pass
+
+
 def call_tool(name, args):
     args = unwrap(args)
     for spec in TOOLS:
         if spec["name"] == name:
+            allowed = set(spec["inputSchema"].get("properties", {}))
+            unknown = sorted(set(args or {}) - allowed)
+            if unknown:
+                # Refuse instead of dropping them: a misspelt continue_from once ran a follow-up with no context.
+                msg = (f"unknown argument(s) {', '.join(unknown)}; {name} takes: {', '.join(sorted(allowed))}. "
+                       "Call it again with those names exactly.")
+                log_call(name, args, msg)
+                return {"content": [{"type": "text", "text": f"Error: {msg}"}], "isError": True}
+            log_call(name, args)
             try:
                 return {"content": [{"type": "text", "text": spec["fn"](args or {})}], "isError": False}
             except Exception as e:  # report to the model, don't crash the server
