@@ -51,6 +51,9 @@ def tool_advise(args):
 
 
 def tool_submit(args):
+    if not str(args.get("description") or "").strip():
+        raise ValueError("add a description: one line in your own words saying what this job is for (for example "
+                         "'Summarise the nightly backup log for failed datasets'), then call submit again")
     job = bq.submit(str(args.get("prompt") or ""), who(), think=bool(args.get("think")),
                     yesno=bool(args.get("yesno")), files=[str(p) for p in (args.get("file_paths") or [])],
                     images=[str(p) for p in (args.get("image_paths") or [])], max_tokens=args.get("max_tokens"),

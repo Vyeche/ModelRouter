@@ -258,6 +258,9 @@ class BatchE2E(unittest.TestCase):
         import mcp_server
         spec = next(t for t in mcp_server.TOOLS if t["name"] == "submit")
         self.assertEqual(spec["inputSchema"]["required"], ["prompt", "description"])
+        r = mcp_server.call_tool("submit", {"prompt": "Draft a note"})
+        self.assertTrue(r["isError"])
+        self.assertIn("add a description", r["content"][0]["text"])
         msgs = "\n".join(json.dumps(m) for m in (
             {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}},
             {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "queue", "arguments": {}}})) + "\n"
