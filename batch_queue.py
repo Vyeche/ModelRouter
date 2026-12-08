@@ -503,7 +503,8 @@ def dispatch():
             if plan:
                 local = subprocess.Popen([sys.executable, "-I", os.path.realpath(__file__), "_lemonade_turn", plan["model"]],
                                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                         start_new_session=True, env=dict(os.environ))
+                                         start_new_session=True,
+                                         env=dict(os.environ, MR_TURN_WHY=plan.get("why") or ""))
                 busy_local = True
         for job in waiting:
             hold = parent_hold(job)
@@ -1227,6 +1228,7 @@ def lemonade_turn(key):
                                               text=True, timeout=timeout)
     pm = policy["models"].get(key) or {}
     load_name = (pm.get("health_ids") or [key])[0]
+    rec["load_name"] = load_name
     try:
         with g.Turn("switch", t["who"], f"a batch on {load_name}", t["gate_wait_s"], "model-router lemonade turn"):
             begun = time.time()
@@ -1240,7 +1242,8 @@ def lemonade_turn(key):
             else:
                 with open(_marker_path(), "w") as f:
                     json.dump({"pid": os.getpid(), "model": key, "restore": restore, "started": begun}, f)
-                rec["why"] = f"Strata had {st.get('model_id')}"
+                rec["why"] = os.environ.get("MR_TURN_WHY") or "started by hand"   # the plan's reason, from the dispatcher
+                rec["strata_had"] = st.get("model_id")
                 try:
                     r = sh(["strata-model", "stop"], 180)
                     if r.returncode:
@@ -1280,7 +1283,9 @@ def lemonade_turn(key):
                     if not isinstance(e, Exception):
                         stopped = e         # SIGTERM or Ctrl-C: put Strata back and log first, then stop
                 finally:
+                    r0 = time.time()
                     _restore(rec, restore, env)
+                    rec["restore_s"] = round(time.time() - r0)     # Strata off the gate again after this long
                     rec["held_s"] = round(time.time() - begun)
     except g.Busy as e:
         rec["outcome"] = f"no gate turn: {e}"

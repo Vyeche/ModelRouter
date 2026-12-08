@@ -167,6 +167,8 @@ MCP server `mcp_server.py` (name `model-router`): `advise`, `submit` (with optio
 - **Buttons per job:** waiting jobs have **Run next**, **Up**, **Down** and **Cancel** (the dispatcher takes waiting
   jobs in this order, among those the loaded model can run); running jobs have **Cancel**; finished jobs have
   **Run again** (submits a copy). It never switches models.
+- **Answers** are shown formatted (a safe Markdown subset: headings, lists, tables, code, quotes; HTML is never run).
+  **Show as plain text** gives the exact answer for copying.
 - **Live progress:** a job running on Strata shows what Strata is doing right now (reading the prompt, thinking,
   or writing the answer, with tokens and speed).
 - **Request checks:** the Host header must be one of this PC's own names; cancel also needs a matching Origin and
