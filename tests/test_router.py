@@ -164,6 +164,24 @@ class Router(unittest.TestCase):
         self.assertEqual(mr.hint(self.adv("code")), "")
         self.assertIn("Vye", mr.hint(self.adv("chat")))
 
+    def test_classify(self):
+        self.assertEqual(mr.classify("what is this?", images=1)[0], "vision")
+        self.assertEqual(mr.classify("x" * 300000)[0], "long")
+        self.assertEqual(mr.classify("Please review this diff for bugs")[0], "review")
+        self.assertEqual(mr.classify("Prove that the sum is even")[0], "reasoning")
+        self.assertEqual(mr.classify("Refactor this python function")[0], "code")
+        self.assertIsNone(mr.classify("hi, how are you?")[0])
+        self.assertIsNone(mr.classify("what's the weather like")[0])
+
+    def test_suggest_quiet_when_fine_loud_when_it_matters(self):
+        st = dict(IQ3S)
+        sug = lambda p, **k: mr.suggest(p, state=st, log=False, lab=LAB, policy=POLICY, **k)
+        self.assertEqual(sug("Refactor this python function"), "")             # iq3s is fine for code
+        self.assertIn("weak at review", sug("Can you review this change?"))
+        self.assertIn("--think", sug("Prove that the sum is even", thinking=False))
+        self.assertEqual(sug("hello there"), "")
+        self.assertIn("more than any local model", sug("x" * 800000))
+
     def test_v1_never_runs_commands(self):
         with open(os.path.join(ROOT, "model_router.py")) as f:
             src = f.read()

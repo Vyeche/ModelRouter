@@ -19,6 +19,7 @@ Standard library only.
 import argparse
 import json
 import os
+import re
 import sys
 import time
 import urllib.request
@@ -406,12 +407,59 @@ def render(res):
     return "\n".join(out)
 
 
+# ---------- automatic task guess (no model involved) ----------
+
+_REVIEW = re.compile(r"\b(code review|review (this|the|my)\b|audit|find (the |any )?bugs?|security review|look for bugs)", re.I)
+_REASON = re.compile(r"\b(prove|proof|derive|derivation|probability|theorem|equation|explain why|why does|why is|"
+                     r"logic puzzle|step by step|calculate|solve for)\b", re.I)
+_CODE = re.compile(r"```|\b(refactor|stack ?trace|traceback|compile|implement|function|regex|unit tests?|"
+                   r"script|bug|exception|python|typescript|rust|bash)\b", re.I)
+LONG_TOKENS = 64000
+
+
+def classify(prompt, images=0, extra_chars=0):
+    """Guess the task from the prompt with plain rules: (task, context_tokens, why), or (None, ..) if unclear.
+    Order matters: images, then size, then review, reasoning, code. Short chat is never guessed (speed-only
+    advice would nag on every question)."""
+    tokens = (len(prompt or "") + extra_chars) // 4
+    if images:
+        return "vision", tokens or None, f"{images} image(s) attached"
+    if tokens >= LONG_TOKENS:
+        return "long", tokens, f"about {tokens // 1000}K tokens of input"
+    if _REVIEW.search(prompt or ""):
+        return "review", tokens or None, "asks for a review"
+    if _REASON.search(prompt or ""):
+        return "reasoning", tokens or None, "looks like reasoning or maths"
+    if _CODE.search(prompt or ""):
+        return "code", tokens or None, "looks like code work"
+    return None, tokens or None, "no clear task"
+
+
+def suggest(prompt, images=0, extra_chars=0, thinking=None, state=None, caller=None, log=True, lab=None, policy=None):
+    """One line worth showing before a job starts, or ''. Quiet unless it matters: a refused task (review), a
+    thinking change, or a model that clearly does better (not speed alone)."""
+    task, ctx, why = classify(prompt, images, extra_chars)
+    if not task:
+        return ""
+    res = advise(task, ctx, lab=lab, policy=policy,
+                 state=state if state is not None else live_state(timeout=2), thinking=thinking)
+    res["auto"] = why
+    if log:
+        log_decision(res, caller=caller)
+    h = hint(res)
+    return f"{h} (guessed: {why})" if h else ""
+
+
 def hint(res):
     """One line when a clearly better model exists, else ''. Used by strata-ask (stderr)."""
     if res["advice"] == "refuse":
-        return "model-router: local models are weak at " + res["task"] + "; check every claim."
+        return ("model-router: local models are weak at " + res["task"] + " (best found 3 of 10 real bugs); "
+                "use Claude for it, or check every claim.")
+    if res["advice"] == "none" and res["task"] == "long":
+        return (f"model-router: about {(res['context'] or 0) // 1000}K tokens is more than any local model was "
+                "tested with (128K max); expect missed details, or split the input.")
     if res["advice"] == "think":
-        return (f"model-router: for {res['task']}, add --think ({res['loaded']} scores {res['think_score']} with "
+        return (f"model-router: for {res['task']}, turn thinking on (--think) ({res['loaded']} scores {res['think_score']} with "
                 f"thinking on, {res.get('loaded_score')} without).")
     if res["advice"] == "switch" and res.get("switch"):
         sw = res["switch"]
@@ -433,10 +481,24 @@ def main(argv=None):
         p.add_argument("--think", dest="thinking", action="store_true", default=None,
                        help="the job runs with thinking on")
         p.add_argument("--no-think", dest="thinking", action="store_false", help="the job runs with thinking off")
+    sg = sub.add_parser("suggest", help="guess the task from a prompt on stdin; print one line or nothing")
+    sg.add_argument("--images", type=int, default=0)
+    sg.add_argument("--extra-chars", type=int, default=0, help="size of attached files, in characters")
+    sg.add_argument("--think", dest="thinking", action="store_true", default=None)
+    sg.add_argument("--no-think", dest="thinking", action="store_false")
+    sg.add_argument("--no-log", action="store_true")
     t = sub.add_parser("table")
     t.add_argument("--context", type=int, default=None)
     sub.add_parser("status").add_argument("--json", action="store_true")
     a = ap.parse_args(argv)
+    if a.cmd == "suggest":
+        try:
+            line = suggest(sys.stdin.read(), a.images, a.extra_chars, a.thinking, log=not a.no_log)
+        except Exception:
+            return 0            # never get in the caller's way
+        if line:
+            print(line)
+        return 0
     if a.cmd != "hint":
         for path, what in ((LAB, "AI Model Lab scores (MODEL_ROUTER_LAB)"), (POLICY, "policy (MODEL_ROUTER_POLICY)")):
             if not os.path.isfile(path):
