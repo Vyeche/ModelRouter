@@ -998,12 +998,22 @@ def _turns_path():
     return os.path.join(jobs_dir(), "lemonade-turns.jsonl")
 
 
+_last_turn_cache = {}
+
+
 def last_turn():
-    """The last Lemonade turn's line from lemonade-turns.jsonl, or {}."""
+    """The last Lemonade turn's line from lemonade-turns.jsonl, or {} (read again only when the file changes;
+    only its tail is read, so the file can grow)."""
+    path = _turns_path()
     try:
-        with open(_turns_path()) as f:
-            lines = f.read().strip().splitlines()
-        return json.loads(lines[-1]) if lines else {}
+        st = os.stat(path)
+        key = (path, st.st_mtime_ns, st.st_size)
+        if _last_turn_cache.get("key") != key:
+            with open(path, "rb") as f:
+                f.seek(max(0, st.st_size - 65536))
+                lines = f.read().decode("utf-8", "replace").strip().splitlines()
+            _last_turn_cache.update(key=key, rec=json.loads(lines[-1]) if lines else {})
+        return dict(_last_turn_cache["rec"])
     except (OSError, ValueError):
         return {}
 
@@ -1113,7 +1123,10 @@ def _restore(rec, restore, env):
     step("unload", lambda: _post(mr.LEMONADE + "/api/v1/unload", {}, 60))
     step("stop lemond", lambda: run(["systemctl", "--user", "stop", "lemond"], 120))
     out = {}
-    step("start Strata", lambda: out.update(r=run(_strata_scope(restore.split()), 700)))
+    already = {}
+    step("is Strata back", lambda: already.update(mr.live_state(timeout=5)))
+    if already.get("server") != "strata":       # never start a second copy (a finisher may run after a turn's own restore)
+        step("start Strata", lambda: out.update(r=run(_strata_scope(restore.split()), 700)))
     back = {}
     step("check", lambda: back.update(mr.live_state(timeout=5)))
     rec["restored"] = back.get("server") == "strata"
