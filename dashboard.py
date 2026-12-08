@@ -114,11 +114,30 @@ def _median(xs):
     return xs[m] if len(xs) % 2 else (xs[m - 1] + xs[m]) / 2
 
 
+_stats_cache = {"key": None, "value": None}
+
+
 def stats(now=None):
+    """stats_for() for the page's 4 s refresh: reused for 10 s, or until a job finishes or the ledger changes.
+    A year of jobs (36K ledger lines) takes about 0.2 s to count, which is too much for every refresh."""
+    live = now is None
+    now = now or time.time()
+    recs = bq.stats_records() if hasattr(bq, "stats_records") else []
+    key = (getattr(bq, "_ledger_cache", {}).get("key"), len(recs),
+           max((r.get("finished") or 0 for r in recs if isinstance(r, dict) and isinstance(r.get("finished"), (int, float))), default=0),
+           int(now // 10))
+    if live and _stats_cache["key"] == key:
+        return _stats_cache["value"]
+    value = stats_for(recs, now)
+    if live:
+        _stats_cache.update(key=key, value=value)
+    return value
+
+
+def stats_for(recs, now):
     """'How it's working': counts and medians over finished jobs, for the last 24 h, 7 days and all time.
     Refused jobs (code reviews and the like) are the policy working, so they aren't counted as failures."""
-    now = now or time.time()
-    recs = [_clean(r) for r in (bq.stats_records() if hasattr(bq, "stats_records") else []) if isinstance(r, dict)]
+    recs = [_clean(r) for r in recs if isinstance(r, dict)]
     out = {"since": min((r.get("created") or now for r in recs), default=None)}
     for name, span in (("day", 86400), ("week", 7 * 86400), ("all", None)):
         rs = [r for r in recs if span is None or (r.get("finished") or r.get("created") or 0) > now - span]
@@ -247,7 +266,7 @@ def state():
         })
     return {
         "now": time.time(),
-        "server": st.get("server"), "model_id": st.get("model_id"),
+        "server": st.get("server"), "model_id": st.get("model_id"), "lemonade": st.get("lemonade"),
         "loaded_key": mr.loaded_key(st.get("model_id"), policy),
         "strata": strata_detail() if st.get("server") in (None, "strata") else None,
         "detail": st.get("detail"),
@@ -688,6 +707,7 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
 .st-grid { display: grid; grid-template-columns: minmax(0, 1.7fr) minmax(0, 1fr); gap: 16px; margin-top: 16px; align-items: start; }
 .box-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
 .chart { display: grid; grid-template-columns: 34px minmax(0, 1fr); gap: 0 8px; margin-top: 8px; }
+.right .long { color: var(--accent-text); }
 .busy-line { margin: 10px 0 0; } .busy-line b { color: var(--text); font-weight: 500; }
 .chart .y { display: flex; flex-direction: column; justify-content: space-between; height: 170px; font-size: .72rem;
   color: var(--muted); text-align: right; font-variant-numeric: tabular-nums; }
@@ -888,6 +908,7 @@ function until(t) {
 }
 
 let lastStrataState = null;
+const LEMON_STATE = {idle: "idle, no model loaded", down: "not running", "not checked": "off while Strata has a model"};
 function renderServers() {
   const box = $("servers"); box.replaceChildren();
   const strataOn = data.server === "strata", lemonOn = data.server === "lemonade";
@@ -917,7 +938,7 @@ function renderServers() {
     strataOn ? el("span", {class: "sep m"}) : null, strataOn ? el("b", {class: "m", text: data.model_id}) : null));
   box.append(el("div", {class: "srv lemon" + (lemonOn ? " on" : ""),
       title: "Lemonade: the second local model server, used when the job's best model is one it can load."}, el("span", {class: "dot"}),
-    "Lemonade", lemonOn ? el("b", {text: data.model_id}) : el("span", {class: "c", text: "idle, no model loaded"})));
+    "Lemonade", lemonOn ? el("b", {text: data.model_id}) : el("span", {class: "c", text: LEMON_STATE[data.lemonade] || "no model loaded"})));
   if (data.model_id && !data.loaded_key)
     box.append(el("div", {class: "srv"}, "Not in the lab data: only jobs with an unclear task run"));
 }
@@ -1048,8 +1069,11 @@ function jobRow(j) {
   const toggle = () => { isOpen ? openIds.delete(j.id) : openIds.add(j.id); render(true); };
   // a finished job shows its run time; time spent in line is in the tooltip (it can be much longer)
   const ran = j.started && j.finished ? dur(j.started, j.finished) : "", waited = j.started ? dur(j.created, j.started) : "";
-  const time = OPEN.has(j.status) ? ago(j.created) : !j.finished ? "" : ran ? "ran " + ran + " · " + ago(j.finished) : ago(j.finished);
-  const timeTip = OPEN.has(j.status) ? "Submitted " + ago(j.created) : ran ? "Waited " + waited + " in line, then ran " + ran + "." : "";
+  const runFor = j.status === "running" && j.started ? serverNow() - j.started : 0, long = runFor > 1800;
+  const time = j.status === "running" && j.started ? "running " + secs(runFor) : OPEN.has(j.status) ? "waiting " + secs(serverNow() - j.created)
+    : !j.finished ? "" : ran ? "ran " + ran + " · " + ago(j.finished) : ago(j.finished);
+  const timeTip = long ? "Running far longer than jobs usually take; it may be stuck. Cancel it and run it again if this doesn't change."
+    : OPEN.has(j.status) ? "Submitted " + ago(j.created) : ran ? "Waited " + waited + " in line, then ran " + ran + "." : "";
   const row = el("div", {class: "row", onclick: (e) => { if (!e.target.closest("button, a") && !getSelection().toString()) toggle(); }},
     el("div", {}, el("span", {class: "pill s-" + j.status, text: j.status}),
       j.place ? el("div", {class: "place", text: j.place === 1 ? "next in line" : "#" + j.place + " in line"}) : null),
@@ -1068,7 +1092,7 @@ function jobRow(j) {
         j.continued_by.length ? el("span", {class: "chain"}, el("span", {class: "k"}, "continued by "),
           j.continued_by.flatMap((id, i) => [i ? ", " : "", jumpLink(id, (data.jobs.find(x => x.id === id) || {}).description || id, true)])) : null),
       progress(j)),
-    el("div", {class: "right"}, el("span", {text: time, title: timeTip}), actions(j)));
+    el("div", {class: "right"}, el("span", {text: time, title: timeTip, class: long ? "long" : ""}), actions(j)));
   const box = el("div", {class: "job" + (isOpen ? " open" : "") + (flashId === j.id ? " flash" : ""), id: "job-" + j.id}, row);
   if (isOpen) {
     const parts = [];
@@ -1360,7 +1384,7 @@ function renderToday() {
   const w = (data.stats || {}).day;
   if (!w || !w.total) { $("today").replaceChildren(); return; }
   $("today").replaceChildren("Last 24 h: ", el("b", {text: String(w.done)}), " done, ", el("b", {text: pct(w.success)}), " success, ",
-    el("b", {text: dur2(w.handed_off)}), " of work handed off. ", el("a", {href: "#stats", text: "See stats"}));
+    el("b", {text: dur2(w.handed_off)}), el("span", {title: "Model time spent on done jobs while the chats that sent them kept working. Not a measured saving."}, " of work handed off. "), el("a", {href: "#stats", text: "See stats"}));
 }
 
 // ---------------------------------------------------------------- help

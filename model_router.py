@@ -182,8 +182,9 @@ def strata_base():
 
 
 def live_state(timeout=3):
-    """{'server': 'strata'|'lemonade'|None, 'model_id': str|None, 'busy': bool|None, 'detail': str}"""
-    st = {"server": None, "model_id": None, "busy": None, "detail": ""}
+    """{'server': 'strata'|'lemonade'|None, 'model_id': str|None, 'busy': bool|None, 'detail': str,
+    'lemonade': 'loaded'|'idle'|'down'|'not checked'} (Lemonade isn't asked while Strata has a model: they take turns)"""
+    st = {"server": None, "model_id": None, "busy": None, "detail": "", "lemonade": "not checked"}
     base = strata_base()
     if base:
         try:
@@ -198,14 +199,15 @@ def live_state(timeout=3):
     if st["server"] is None:
         try:
             h = _get(LEMONADE + "/api/v1/health", timeout)
+            st["lemonade"] = "idle"
             if "error" not in h:   # {"error": {"type": "lemonade_down"}} means nothing is loaded
                 # lemond lists loaded models in all_models_loaded[].model_name (AI Model Lab's lemon_round.sh)
                 loaded = [m.get("model_name") for m in (h.get("all_models_loaded") or []) if m.get("model_name")]
                 mid = (loaded[0] if loaded else None) or h.get("model_loaded")
                 if mid:
-                    st.update(server="lemonade", model_id=mid, detail=f"Lemonade at {LEMONADE}")
+                    st.update(server="lemonade", model_id=mid, detail=f"Lemonade at {LEMONADE}", lemonade="loaded")
         except Exception:
-            pass
+            st["lemonade"] = "down"
     if st["server"] is None and not st["detail"]:
         st["detail"] = "no model loaded on Strata or Lemonade"
     return st
