@@ -5,8 +5,9 @@ It can also tell you on its own, before a prompt runs, when the job would clearl
 and it runs a **batch queue** for side jobs: an agent hands a job over, keeps working, and collects the answer
 later, while the job waits for a model that suits it.
 
-**It never switches, stops or starts a model**; switching stays with Vye. The advice part only reads files and
-sends GET requests. The batch queue sends jobs only to the model that is already loaded.
+**It never switches models for you**; switching stays with Vye. The advice part only reads files and sends GET
+requests. The batch queue sends jobs to the model that is loaded, with one exception Vye chose: a short, batched
+Lemonade turn (see Batch queue).
 
 ## Documentation
 

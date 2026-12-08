@@ -97,7 +97,8 @@ TOOLS = [
     {"name": "submit",
      "description": ("Hand a side job to the batch queue and keep working: returns a job id at once. It runs on a "
                      "local model (Strata or Lemonade) that scores well enough for it, when that model is loaded, "
-                     "one job at a time through the shared queue; it never switches models. Good for drafts, "
+                     "one job at a time through the shared queue. It never switches Strata's model, except for a "
+                     "short batched Lemonade turn when several jobs do best there. Good for drafts, "
                      "summarising a long log or file, filtering many small items, and narrow yes/no image checks. "
                      "Code reviews are refused (local models are weak at them); check what comes back. Set "
                      "cloud_ok only when the prompt and files may leave this PC: then NVIDIA (or OpenRouter's free "
@@ -117,11 +118,10 @@ TOOLS = [
          "max_tokens": {"type": "integer", "minimum": 1, "maximum": 32000, "description": "Answer length cap."},
          "cloud_ok": {"type": "boolean", "description": "Allow NVIDIA/OpenRouter (the prompt and files leave this PC). Default false."},
          "task": {"type": "string", "enum": list(bq.TASKS_YOU_CAN_NAME),
-                  "description": ("Only when the automatic guess would be wrong. 'chat' = a quick everyday answer "
-                                  "(rewording, a short explanation, a list): it suits Lemonade's models better than "
-                                  "Strata's, so it waits until Vye switches Strata off and Lemonade on (the queue "
-                                  "never switches), or goes to NVIDIA after 5 minutes with cloud_ok. Leave it out "
-                                  "for anything you need soon.")},
+                  "description": ("Only when the automatic guess would be wrong (short prompts with no files are "
+                                  "already guessed as chat). 'chat' = a quick everyday answer (rewording, a short "
+                                  "explanation, a list): Lemonade's models do it best, so it may wait up to 90 s for "
+                                  "a batched Lemonade turn, else Strata answers it.")},
          "continue_from": {"type": "string", "pattern": "^[0-9a-f]{12}$",
                            "description": ("Carry on from this earlier job: it waits until that job is done, then gets "
                                            "its handoff note and answer before your prompt. Your prompt says what to "
@@ -156,7 +156,7 @@ INSTRUCTIONS = (
     "side job over and returns a job id at once; collect the answer later with `result`; `queue` lists jobs; "
     "`cancel` stops one. A finished job carries a handoff note; pass its id as "
     "`continue_from` in a new `submit` to have another model carry the work on. For a chain, submit the first "
-    "job, wait for its id, then submit the follow-up: never both in one set of parallel calls. Jobs run on a suitable loaded local model and never switch models. Set cloud_ok only when "
+    "job, wait for its id, then submit the follow-up: never both in one set of parallel calls. Jobs run on a suitable loaded local model; the only switch is the queue's own short, batched Lemonade turn. Set cloud_ok only when "
     "the prompt and files may leave this PC.\n\n"
     "If your client presents MCP tools as xd:// devices instead of callable functions (OMP does), never emit a "
     "function call for a device name: call the write tool with path xd://<name as listed> and one JSON argument "

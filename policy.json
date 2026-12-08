@@ -172,9 +172,11 @@
                 "nvidia/nvidia/nemotron-3-nano-omni-30b-a3b-reasoning", "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free"]
   },
   "lemonade_turn": {
-    "_about": "Vye, 2026-12-08: the batch queue may take a Lemonade turn itself. It holds a strata-gate switch (AI Git Bot and other Strata callers wait), stops Strata's model, starts lemond with the Lemonade model most waiting jobs score best on, runs them, then always unloads and starts Strata's model again with its 'switch' command. It goes only when the time saved (median Strata run x (1 - 1/gain) per job) beats the swap cost (strata_switch_s + 2 x server_swap_s + load_s), or a job only Lemonade can do has waited lonely_wait_s. Leftovers run on Strata (or NVIDIA with cloud_ok).",
+    "_about": "Vye, 2026-12-08: the batch queue may take a Lemonade turn itself. It holds a strata-gate switch (AI Git Bot and other Strata callers wait), stops Strata's model, starts lemond with the Lemonade model most waiting jobs score best on, runs them, then always unloads and starts Strata's model again with its 'switch' command. When it goes: see _batch below; also when a job only Lemonade can do has waited lonely_wait_s. Leftovers run on Strata (or NVIDIA with cloud_ok).",
     "who": "model-router (Lemonade turn)",
     "max_s": 600, "restore_s": 150, "lonely_wait_s": 1800, "min_gap_s": 1800, "gate_wait_s": 900,
-    "chat_guess_max_chars": 1500, "run_s_default": 30
+    "chat_guess_max_chars": 1500, "run_s_default": 30,
+    "batch_min": 4, "collect_s": 90, "idle_s": 45,
+    "_batch": "Vye chose 'batch of N, when idle' (2026-12-08): a turn when batch_min jobs that score best on one Lemonade model wait and Strata has been idle idle_s. Such jobs wait up to collect_s for a batch to form (only while a turn is possible), then run on Strata. A strictly time-saving rule needed ~38 quick jobs at once (median Strata run 4.9 s, swap ~101 s)."
   }
 }

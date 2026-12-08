@@ -19,7 +19,7 @@ CLI = os.path.join(ROOT, "model_router.py")
 MCP = os.path.join(ROOT, "mcp_server.py")
 GATE = os.environ.get("STRATA_GATE") or shutil.which("strata-gate")
 
-STATE = {"strata": None, "lemonade": None, "lemonade_503": False}
+STATE = {"strata": None, "lemonade": None, "lemonade_503": False, "lemonade_up": False, "load_fails": False}
 SEEN = []   # (server, body) of every chat request
 
 
@@ -49,6 +49,8 @@ class Stub(BaseHTTPRequestHandler):
         else:
             m = STATE["lemonade"]
             if self.path == "/api/v1/health":
+                if not m and STATE["lemonade_up"]:
+                    return self._json(200, {"status": "ok", "all_models_loaded": []})
                 if not m:
                     return self._json(200, {"error": {"type": "lemonade_down"}})
                 return self._json(200, {"status": "ok", "all_models_loaded": [{"model_name": m}]})
@@ -56,6 +58,17 @@ class Stub(BaseHTTPRequestHandler):
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])) or b"{}")
+        if self.path == "/_ctl":                       # the stub strata-model / systemctl in turn tests
+            STATE.update(body)
+            return self._json(200, {})
+        if self.server_kind == "lemonade" and self.path.endswith("/api/v1/load"):
+            if STATE["load_fails"] or not STATE["lemonade_up"]:
+                return self._json(500, {"error": "load failed"})
+            STATE["lemonade"] = body["model_name"]
+            return self._json(200, {})
+        if self.server_kind == "lemonade" and self.path.endswith("/api/v1/unload"):
+            STATE["lemonade"] = None
+            return self._json(200, {})
         if self.server_kind == "lemonade" and STATE["lemonade_503"]:
             return self._json(503, {"error": "Strata has a model"})
         loaded = STATE[self.server_kind]
@@ -494,7 +507,7 @@ class BatchUnits(unittest.TestCase):
         finally:
             bq.ensure_dispatcher = old
 
-    def test_lemonade_turn_only_when_it_pays(self):
+    def test_lemonade_turn_rule_batch_when_idle(self):
         bq = self.bq
         pol = {"models": {"iq3s": {"server": "strata", "switch": "strata-model qwen", "health_ids": ["q"]},
                           "run": {"server": "strata", "switch": "run script (x)", "health_ids": ["r"]},
@@ -508,9 +521,10 @@ class BatchUnits(unittest.TestCase):
         lk = self.mr.loaded_key
         self.mr.loaded_key = lambda mid, p: {"q": "iq3s", "r": "run"}.get(mid)
         try:
-            # swap costs 30 + 40 + 30 = 100 s; each job saves 60 x (1 - 1/2.2) = 33 s
-            self.assertIsNone(bq.lemonade_plan([job("a"), job("b")], st, pol, now))
-            plan = bq.lemonade_plan([job(c) for c in "abcd"], st, pol, now)
+            four = [job(c) for c in "abcd"]
+            self.assertIsNone(bq.lemonade_plan(four[:3], st, pol, now, idle_for=120))   # fewer than batch_min
+            self.assertIsNone(bq.lemonade_plan(four, st, pol, now, idle_for=10))        # Strata not idle long enough
+            plan = bq.lemonade_plan(four, st, pol, now, idle_for=61)
             self.assertEqual((plan["model"], plan["load_name"], len(plan["jobs"])), ("lem", "Lem-GGUF", 4))
             self.assertEqual(plan["restore"], "strata-model qwen")
             # a job Strata can't do at all goes after lonely_wait_s
@@ -518,13 +532,95 @@ class BatchUnits(unittest.TestCase):
             self.assertIsNotNone(bq.lemonade_plan([lonely], st, pol, now))
             self.assertIsNone(bq.lemonade_plan([dict(lonely, created=now - 60)], st, pol, now))
             # never when Strata's model can't be put back by command
-            self.assertIsNone(bq.lemonade_plan([job(c) for c in "abcd"], {"server": "strata", "model_id": "r"}, pol, now))
+            self.assertIsNone(bq.lemonade_plan(four, {"server": "strata", "model_id": "r"}, pol, now, idle_for=61))
             # and not again within min_gap_s of the last turn
             with open(bq._turns_path(), "w") as f:
                 f.write(json.dumps({"ended": now - 60}) + "\n")
-            self.assertIsNone(bq.lemonade_plan([job(c) for c in "abcd"], st, pol, now))
+            self.assertIsNone(bq.lemonade_plan(four, st, pol, now, idle_for=61))
         finally:
             self.mr.loaded_key = lk
+
+    def _turn_rig(self):
+        """Stub strata-model, systemctl and systemd-run on PATH that drive the fake servers; never the real ones."""
+        strata = serve("strata")
+        self.addCleanup(strata.shutdown)
+        os.environ["STRATA_URL"] = f"http://127.0.0.1:{strata.server_port}"
+        bin_dir = os.path.join(self.tmp, "bin")
+        os.makedirs(bin_dir)
+        log = os.path.join(self.tmp, "cmds.log")
+        ctl = (f"import json,os,sys,urllib.request\n"
+               f"open({log!r},'a').write(os.path.basename(sys.argv[0])+' '+' '.join(sys.argv[1:])+' '+os.environ.get('STRATA_GATE_INSIDE','-')+'\\n')\n"
+               f"def ctl(**k): urllib.request.urlopen(urllib.request.Request({os.environ['STRATA_URL'] + '/_ctl'!r}, data=json.dumps(k).encode(), headers={{'Content-Type':'application/json'}}))\n")
+        scripts = {
+            "strata-model": "a=sys.argv[1]\nif a=='stop': ctl(strata=None)\nelif a=='qwen': ctl(strata='qwen3.8-flash-next-iq3_s')\n",
+            "systemctl": "a=sys.argv[1:]\nif 'start' in a and 'lemond' in a: ctl(lemonade_up=True)\n"
+                         "if 'stop' in a and 'lemond' in a: ctl(lemonade_up=False, lemonade=None)\n",
+            "systemd-run": "a=sys.argv[1:]\nwhile a and a[0].startswith('-'):\n    a=a[2:] if a[0]=='--unit' else a[1:]\nos.execvp(a[0], a)\n",
+        }
+        for name, body in scripts.items():
+            path = os.path.join(bin_dir, name)
+            with open(path, "w") as f:
+                f.write("#!" + sys.executable + "\n" + ctl + body)
+            os.chmod(path, 0o755)
+        os.environ["PATH"] = bin_dir + os.pathsep + os.environ["PATH"]
+        STATE.update(strata="qwen3.8-flash-next-iq3_s", lemonade=None, lemonade_up=False, load_fails=False)
+        return log
+
+    def _chat_jobs(self, n):
+        bq = self.bq
+        old = bq.ensure_dispatcher
+        bq.ensure_dispatcher = lambda: None
+        try:
+            return [bq.submit(f"Reword sentence {i} so it is friendlier.", f"unit{i}", task="chat", yesno=True)
+                    for i in range(n)]
+        finally:
+            bq.ensure_dispatcher = old
+
+    def test_lemonade_turn_runs_the_batch_and_puts_strata_back(self):
+        bq = self.bq
+        log = self._turn_rig()
+        jobs = self._chat_jobs(2)
+        key = next(iter(jobs[0]["fits"]))
+        bq.lemonade_turn(key)
+        load_name = (bq._policy()["models"][key]["health_ids"])[0]
+        for j in jobs:
+            j = bq.load(j["id"])
+            self.assertEqual(j["status"], "done", j.get("error"))
+            self.assertEqual(j["ran_on"]["server"], "lemonade")
+            self.assertTrue(j["answer"].startswith("lemonade:" + load_name))
+        self.assertEqual(STATE["strata"], "qwen3.8-flash-next-iq3_s")      # Strata is back
+        self.assertIsNone(STATE["lemonade"])                               # and Lemonade unloaded
+        self.assertFalse(os.path.exists(bq._marker_path()))
+        turn = bq.last_turn()
+        self.assertTrue(turn["restored"])
+        self.assertEqual(len(turn["ran"]), 2)
+        cmds = open(log).read().splitlines()
+        self.assertEqual(cmds[0], "strata-model stop switch")               # inside the gate switch, not a new one
+        self.assertTrue(cmds[-1].startswith("strata-model qwen"))
+
+    def test_lemonade_turn_failure_still_puts_strata_back(self):
+        bq = self.bq
+        self._turn_rig()
+        STATE["load_fails"] = True
+        jobs = self._chat_jobs(1)
+        bq.lemonade_turn(next(iter(jobs[0]["fits"])))
+        turn = bq.last_turn()
+        self.assertTrue(turn["outcome"].startswith("failed"))
+        self.assertTrue(turn["restored"])
+        self.assertEqual(STATE["strata"], "qwen3.8-flash-next-iq3_s")
+        j = bq.load(jobs[0]["id"])
+        self.assertEqual(j["status"], "waiting")
+        self.assertTrue(j["lemonade_skipped"])                             # goes to Strata now, not another turn
+
+    def test_dead_turn_is_finished_by_the_dispatcher(self):
+        bq = self.bq
+        self._turn_rig()
+        STATE.update(strata=None, lemonade_up=True, lemonade="x")           # a turn died mid-way
+        with open(bq._marker_path(), "w") as f:
+            json.dump({"pid": 999999, "model": "k", "restore": "strata-model qwen", "started": time.time()}, f)
+        bq.finish_dead_turn()
+        self.assertEqual(STATE["strata"], "qwen3.8-flash-next-iq3_s")
+        self.assertFalse(os.path.exists(bq._marker_path()))
 
     def test_strata_activity_is_shown(self):
         bq = self.bq
