@@ -169,10 +169,12 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
-        self.send_header("Referrer-Policy", "no-referrer")
+        # same-origin, not no-referrer: with no-referrer, Chrome sends "Origin: null" on our own form and
+        # fetch POSTs, and the Origin check below would refuse them. Other sites still get no referrer.
+        self.send_header("Referrer-Policy", "same-origin")
         self.send_header("Content-Security-Policy",
                          "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
-                         "connect-src 'self'; img-src data:; base-uri 'none'; form-action 'none'; "
+                         "connect-src 'self'; img-src data:; base-uri 'none'; form-action 'self'; "
                          "frame-ancestors 'none'")
         self.end_headers()
         self.wfile.write(data)
