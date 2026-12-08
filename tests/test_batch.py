@@ -164,6 +164,14 @@ class BatchE2E(unittest.TestCase):
         self.assertIn("strata:qwen3.8-flash-next-iq3_s:Draft a haiku", out)
         self.assertNotIn("<think>", out)
 
+        out = self.cli("list")[0]
+        self.assertIn("Draft a haiku about queues", out)          # no --desc: the prompt start is the description
+        dj, _ = self.submit("Draft a limerick", "--desc", "Limerick for the team chat")
+        self.assertIn("Limerick for the team chat", self.result(dj))
+        rj2 = self.cli("retry", dj)[0].splitlines()[0]
+        self.assertNotEqual(rj2, dj)
+        self.assertIn("Limerick for the team chat", self.result(rj2))
+
         # 2. Review refused, nothing sent.
         n = len(SEEN)
         out, rc = self.submit("Please review this diff for bugs")
@@ -246,6 +254,10 @@ class BatchE2E(unittest.TestCase):
         # 9. The MCP server lists its tools and answers queue.
         p = subprocess.run([sys.executable, "-I", MCP, "--list-tools"], capture_output=True, text=True, env=self.env)
         self.assertEqual([l.split()[0] for l in p.stdout.splitlines()], ["advise", "submit", "result", "queue", "cancel"])
+        sys.path.insert(0, ROOT)
+        import mcp_server
+        spec = next(t for t in mcp_server.TOOLS if t["name"] == "submit")
+        self.assertEqual(spec["inputSchema"]["required"], ["prompt", "description"])
         msgs = "\n".join(json.dumps(m) for m in (
             {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}},
             {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "queue", "arguments": {}}})) + "\n"
@@ -310,6 +322,30 @@ class BatchUnits(unittest.TestCase):
         with self.assertRaises(self.bq.Retry):
             self.bq.run_lemonade(self.job(), "Gemma-4-12B-it-GGUF", False)
         self.assertEqual(len(SEEN), n)
+
+    def test_description_move_and_retry(self):
+        bq = self.bq
+        mk = lambda n, **kw: dict(self.job(id=f"{n:012x}", status="waiting", created=time.time() + n, order=1000 + n, **kw))
+        for n in (1, 2, 3):
+            mk(n)
+        line = lambda: [j["id"][-1] for j in sorted((j for j in bq.all_jobs() if j["status"] == "waiting"), key=bq.order_of)]
+        self.assertEqual(line(), ["1", "2", "3"])
+        bq.move(f"{3:012x}", "top")
+        self.assertEqual(line(), ["3", "1", "2"])
+        bq.move(f"{1:012x}", "down")
+        self.assertEqual(line(), ["3", "2", "1"])
+        bq.move(f"{1:012x}", "up")
+        self.assertEqual(line(), ["3", "1", "2"])
+        bq.move(f"{3:012x}", "bottom")
+        self.assertEqual(line(), ["1", "2", "3"])
+        bq.move(f"{1:012x}", "up")            # already first: no change
+        self.assertEqual(line(), ["1", "2", "3"])
+        self.job(id="d" * 12, status="done", described_by="submitter", description="Check the log")
+        with self.assertRaises(ValueError):
+            bq.move("d" * 12, "top")              # only waiting jobs move
+        self.assertEqual(bq.short_description("  Two\nlines  ", "p"), "Two lines")
+        self.assertTrue(bq.short_description(None, "x" * 200).endswith("…"))
+        self.assertEqual(bq.short_description(None, "short prompt"), "short prompt")
 
     def test_waiting_job_expires(self):
         j = self.job(status="waiting", created=time.time() - self.bq.MAX_WAIT_S - 5, waiting_for="one of: iq3s")
@@ -390,3 +426,8 @@ class Dashboard(unittest.TestCase):
         ok = dict(jar, **{"X-Batch-Dashboard": "1", "Origin": f"http://127.0.0.1:{self.port}"})
         self.assertEqual(self.req("POST", "/api/cancel", body, ok)[0], 400)                  # passes checks; no such job
         self.assertEqual(self.req("POST", "/api/cancel", body, {"X-Batch-Dashboard": "1"})[0], 403)  # not signed in
+        act = '{"id": "aaaaaaaaaaaa", "action": "explode"}'
+        self.assertEqual(self.req("POST", "/api/job", act, ok)[0], 400)                     # unknown action
+        self.assertEqual(self.req("POST", "/api/job", act, jar)[0], 403)                    # no custom header
+        state = json.loads(self.req("GET", "/api/state", headers=jar)[3])
+        self.assertIn("waiting_count", state)

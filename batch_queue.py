@@ -224,7 +224,17 @@ def waiting_for(job, policy):
 
 # ---------------------------------------------------------------- submit ----
 
-def submit(prompt, who, think=False, yesno=False, files=(), images=(), max_tokens=None, cloud_ok=False):
+def short_description(text, prompt):
+    """One line saying what the job is for: the submitter's own words, else the start of the prompt."""
+    d = " ".join(str(text or "").split())
+    if not d:
+        d = " ".join(str(prompt or "").split())
+        d = d[:90] + ("…" if len(d) > 90 else "")
+    return d[:140]
+
+
+def submit(prompt, who, think=False, yesno=False, files=(), images=(), max_tokens=None, cloud_ok=False,
+           description=None):
     prompt = str(prompt or "").strip()
     if not prompt:
         raise ValueError("prompt is required")
@@ -239,7 +249,9 @@ def submit(prompt, who, think=False, yesno=False, files=(), images=(), max_token
            "images": [os.path.abspath(p) for p in images], "think": bool(think), "yesno": bool(yesno),
            "max_tokens": int(max_tokens) if max_tokens else None, "cloud_ok": bool(cloud_ok),
            "status": "waiting", "created": time.time(), "tries": 0, "answer": None, "error": None,
-           "ran_on": None, "task": None, "fits": None}
+           "ran_on": None, "task": None, "fits": None, "description": short_description(description, prompt),
+           "described_by": "submitter" if str(description or "").strip() else "prompt"}
+    job["order"] = job["created"]
     policy = _policy()
     extra = sum(os.path.getsize(p) for p in files)
     try:
@@ -310,7 +322,7 @@ def dispatch():
         cleanup()
         policy = _policy()
         jobs = all_jobs()
-        waiting = [j for j in jobs if j.get("status") == "waiting"]
+        waiting = sorted((j for j in jobs if j.get("status") == "waiting"), key=order_of)
         if local is not None and local.poll() is not None:
             local = None
         cloud = [c for c in cloud if c.poll() is None]
@@ -579,6 +591,52 @@ def result(job_id, wait=0):
         time.sleep(1)
 
 
+def order_of(job):
+    return job.get("order", job.get("created", 0))
+
+
+def move(job_id, where):
+    """Reorder waiting jobs: where is top, up, down or bottom. The dispatcher runs waiting jobs in this order
+    (among those the loaded model can take)."""
+    if where not in ("top", "up", "down", "bottom"):
+        raise ValueError("where must be top, up, down or bottom")
+    lock = open(os.path.join(jobs_dir(), "order.lock"), "a")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        job = _settle(load(job_id))
+        if job.get("status") != "waiting":
+            raise ValueError(f"only waiting jobs can move; this one is {job.get('status')}")
+        line = sorted((j for j in all_jobs() if j.get("status") == "waiting"), key=order_of)
+        i = next(n for n, j in enumerate(line) if j["id"] == job_id)
+        if where == "top" and i > 0:
+            update(job_id, order=order_of(line[0]) - 1)
+        elif where == "bottom" and i < len(line) - 1:
+            update(job_id, order=order_of(line[-1]) + 1)
+        elif where in ("up", "down"):
+            k = i - 1 if where == "up" else i + 1
+            if 0 <= k < len(line):
+                a, b = order_of(line[i]), order_of(line[k])
+                if a == b:
+                    b += -0.001 if where == "up" else 0.001
+                update(job_id, order=b)
+                update(line[k]["id"], order=a)
+        return load(job_id)
+    finally:
+        lock.close()
+
+
+def retry(job_id):
+    """Submit a finished job again (failed, expired, cancelled or done) as a new job."""
+    old = load(job_id)
+    if old.get("status") in OPEN:
+        raise ValueError("this job hasn't finished")
+    if old.get("status") == "refused":
+        raise ValueError("a refused job would be refused again")
+    return submit(old["prompt"], old["who"], think=old.get("think"), yesno=old.get("yesno"), files=old.get("files") or [],
+                  images=old.get("images") or [], max_tokens=old.get("max_tokens"), cloud_ok=old.get("cloud_ok"),
+                  description=old.get("description") if old.get("described_by") == "submitter" else None)
+
+
 def cancel(job_id):
     job = _settle(load(job_id))
     if job.get("status") not in OPEN:
@@ -598,6 +656,8 @@ def describe(job):
     if job.get("finished") and job.get("created"):
         took = f" after {job['finished'] - job['created']:.0f} s"
     head = f"job {job['id']} ({job.get('who')}): {job.get('status')}{took}"
+    if job.get("description"):
+        head += f"\n{job['description']}"
     ro = job.get("ran_on") or {}
     if job.get("status") == "done" and ro:
         head += f", answered by {ro.get('model')} on {ro.get('server')}"
@@ -625,14 +685,15 @@ def queue_text(who=None):
     if not jobs:
         return "No batch jobs."
     out = []
-    for j in jobs[-30:]:
+    for j in sorted(jobs, key=lambda j: (j.get("status") != "waiting", order_of(j)))[-30:]:
         extra = ""
         if j.get("status") == "waiting":
             extra = f" -> waiting for {j.get('waiting_for')}"
         elif j.get("status") == "running":
             ro = j.get("ran_on") or {}
             extra = f" -> on {ro.get('server')} {ro.get('model') or ''}".rstrip()
-        out.append(f"{j['id']}  {j.get('status'):9} {j.get('who')}: {j.get('prompt', '')[:50]!r}{extra}")
+        out.append(f"{j['id']}  {j.get('status'):9} {j.get('who')}: {(j.get('description') or j.get('prompt', ''))[:60]!r}"
+                   f"{extra}")
     groups = {}
     for j in jobs:
         if j.get("status") == "waiting" and j.get("fits"):
@@ -642,6 +703,21 @@ def queue_text(who=None):
         out.append("Waiting jobs per model that would run them: "
                    + ", ".join(f"{k} {n}" for k, n in sorted(groups.items(), key=lambda kv: -kv[1])))
     return "\n".join(out)
+
+
+SERVICE = "model-router-dashboard"
+
+
+def service(action):
+    """Thin wrapper over systemctl --user for the dashboard (see README: Dashboard)."""
+    if action == "logs":
+        return subprocess.call(["journalctl", "--user", "-u", SERVICE, "-n", "50", "--no-pager"])
+    if action in ("enable", "disable"):
+        return subprocess.call(["systemctl", "--user", action, "--now", SERVICE])
+    rc = subprocess.call(["systemctl", "--user", action, SERVICE])
+    if action != "status":
+        subprocess.call(["systemctl", "--user", "--no-pager", "status", SERVICE, "-n", "0"])
+    return rc
 
 
 def main(argv=None):
@@ -657,11 +733,18 @@ def main(argv=None):
     s.add_argument("--image", action="append", default=[])
     s.add_argument("--max-tokens", type=int)
     s.add_argument("--cloud-ok", action="store_true", help="NVIDIA may take it (the prompt and files leave this PC)")
+    s.add_argument("--desc", help="one line: what this job is for (shown in the queue and dashboard)")
     r = sub.add_parser("result")
     r.add_argument("id")
     r.add_argument("--wait", type=int, default=0, help="seconds to wait for it to finish (at most 600)")
     sub.add_parser("list").add_argument("--who")
     sub.add_parser("cancel").add_argument("id")
+    mv = sub.add_parser("move", help="reorder a waiting job")
+    mv.add_argument("id")
+    mv.add_argument("where", choices=("top", "up", "down", "bottom"))
+    sub.add_parser("retry", help="submit a finished job again").add_argument("id")
+    sv = sub.add_parser("service", help="the dashboard's user service: start, stop, restart, status, logs")
+    sv.add_argument("action", choices=("start", "stop", "restart", "status", "logs", "enable", "disable"))
     sub.add_parser("_dispatch")
     rr = sub.add_parser("_run")
     for n in ("id", "where", "model", "think"):
@@ -673,7 +756,7 @@ def main(argv=None):
         if a.cmd == "_run":
             return _run(a.id, a.where, a.model, a.think == "1")
         if a.cmd == "submit":
-            job = submit(a.prompt, a.who, a.think, a.yesno, a.file, a.image, a.max_tokens, a.cloud_ok)
+            job = submit(a.prompt, a.who, a.think, a.yesno, a.file, a.image, a.max_tokens, a.cloud_ok, a.desc)
             if job["status"] in OPEN:
                 print(job["id"])
                 print(f"waiting for {job.get('waiting_for')}", file=sys.stderr)
@@ -684,6 +767,16 @@ def main(argv=None):
             job = result(a.id, a.wait)
             print(describe(job))
             return {"done": 0, "waiting": 2, "running": 2}.get(job["status"], 1)
+        if a.cmd == "move":
+            job = move(a.id, a.where)
+            print(queue_text())
+            return 0
+        if a.cmd == "retry":
+            job = retry(a.id)
+            print(job["id"] if job["status"] in OPEN else describe(job))
+            return 0 if job["status"] in OPEN else 3
+        if a.cmd == "service":
+            return service(a.action)
         if a.cmd == "cancel":
             print(describe(cancel(a.id)))
             return 0
