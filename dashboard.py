@@ -114,11 +114,30 @@ def _median(xs):
     return xs[m] if len(xs) % 2 else (xs[m - 1] + xs[m]) / 2
 
 
+_stats_cache = {"key": None, "value": None}
+
+
 def stats(now=None):
+    """stats_for() for the page's 4 s refresh: reused for 10 s, or until a job finishes or the ledger changes.
+    A year of jobs (36K ledger lines) takes about 0.2 s to count, which is too much for every refresh."""
+    live = now is None
+    now = now or time.time()
+    recs = bq.stats_records() if hasattr(bq, "stats_records") else []
+    key = (getattr(bq, "_ledger_cache", {}).get("key"), len(recs),
+           max((r.get("finished") or 0 for r in recs if isinstance(r, dict) and isinstance(r.get("finished"), (int, float))), default=0),
+           int(now // 10))
+    if live and _stats_cache["key"] == key:
+        return _stats_cache["value"]
+    value = stats_for(recs, now)
+    if live:
+        _stats_cache.update(key=key, value=value)
+    return value
+
+
+def stats_for(recs, now):
     """'How it's working': counts and medians over finished jobs, for the last 24 h, 7 days and all time.
     Refused jobs (code reviews and the like) are the policy working, so they aren't counted as failures."""
-    now = now or time.time()
-    recs = [_clean(r) for r in (bq.stats_records() if hasattr(bq, "stats_records") else []) if isinstance(r, dict)]
+    recs = [_clean(r) for r in recs if isinstance(r, dict)]
     out = {"since": min((r.get("created") or now for r in recs), default=None)}
     for name, span in (("day", 86400), ("week", 7 * 86400), ("all", None)):
         rs = [r for r in recs if span is None or (r.get("finished") or r.get("created") or 0) > now - span]
@@ -247,7 +266,9 @@ def state():
         })
     return {
         "now": time.time(),
-        "server": st.get("server"), "model_id": st.get("model_id"),
+        "server": st.get("server"), "model_id": st.get("model_id"), "lemonade": st.get("lemonade"),
+        "lemonade_ready": bq.lemonade_ready(jobs, policy) if hasattr(bq, "lemonade_ready") else None,
+        "lemonade_turn": bq.last_turn() if hasattr(bq, "last_turn") else {},
         "loaded_key": mr.loaded_key(st.get("model_id"), policy),
         "strata": strata_detail() if st.get("server") in (None, "strata") else None,
         "detail": st.get("detail"),
@@ -656,6 +677,11 @@ pre .nh.first { margin-top: 0; }
 main.single { display: block; max-width: 1240px; }
 main[hidden] { display: none; }
 h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing: -.01em; }
+.lemon-ready { margin: 0 0 14px; }
+.lemon-ready h2 { margin: 0 0 4px; font-size: .95rem; }
+.lemon-ready p { margin: 0 0 8px; color: var(--muted); font-size: .86rem; max-width: 75ch; }
+.lemon-ready ol { margin: 0; padding-left: 1.3em; font-size: .84rem; color: var(--muted); }
+.lemon-ready li { margin: 3px 0; } .lemon-ready code { color: var(--text); }
 .today { margin: 0 0 14px; font-size: .86rem; color: var(--muted); }
 .today b { color: var(--text); font-weight: 500; font-variant-numeric: tabular-nums; }
 .today a { color: var(--accent-text); text-underline-offset: 3px; text-decoration-color: rgba(255,165,61,.35); }
@@ -688,6 +714,7 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
 .st-grid { display: grid; grid-template-columns: minmax(0, 1.7fr) minmax(0, 1fr); gap: 16px; margin-top: 16px; align-items: start; }
 .box-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
 .chart { display: grid; grid-template-columns: 34px minmax(0, 1fr); gap: 0 8px; margin-top: 8px; }
+.right .long { color: var(--accent-text); }
 .busy-line { margin: 10px 0 0; } .busy-line b { color: var(--text); font-weight: 500; }
 .chart .y { display: flex; flex-direction: column; justify-content: space-between; height: 170px; font-size: .72rem;
   color: var(--muted); text-align: right; font-variant-numeric: tabular-nums; }
@@ -761,6 +788,7 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
   <section aria-labelledby="jobs-h">
     <h2 id="jobs-h" hidden>Jobs</h2>
     <p class="today" id="today"></p>
+    <section class="box lemon-ready" id="lemon-ready" hidden aria-live="polite"></section>
     <div class="tabs" role="tablist" id="tabs"></div>
     <div class="jobs" id="jobs" role="tabpanel"><div class="empty">Loading jobs…</div></div>
   </section>
@@ -776,7 +804,7 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
       <ul class="list" id="gate-recent"></ul>
     </div>
     <div class="box">
-      <h2>Waiting per model <button class="info" type="button" data-tip="Waiting jobs that need a model other than the loaded one. The queue never switches models by itself; if enough are waiting, a chat can switch Strata with strata-pilot's switch_model." aria-label="About Waiting per model: Waiting jobs that need a model other than the loaded one. The queue never switches models by itself; if enough are waiting, a chat can switch Strata with strata-pilot's switch_model."><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M8 7.2v4M8 4.9v.1"/></svg></button></h2>
+      <h2>Waiting per model <button class="info" type="button" data-tip="Waiting jobs that need a model other than the loaded one. The queue switches only for its own batched Lemonade turn; for another Strata model, a chat can switch with strata-pilot's switch_model." aria-label="About Waiting per model: Waiting jobs that need a model other than the loaded one. The queue switches only for its own batched Lemonade turn; for another Strata model, a chat can switch with strata-pilot's switch_model."><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M8 7.2v4M8 4.9v.1"/></svg></button></h2>
       <p class="sub" id="rule"></p>
       <div class="bars" id="bars"></div>
     </div>
@@ -888,6 +916,7 @@ function until(t) {
 }
 
 let lastStrataState = null;
+const LEMON_STATE = {idle: "idle, no model loaded", down: "not running", "not checked": "off while Strata has a model"};
 function renderServers() {
   const box = $("servers"); box.replaceChildren();
   const strataOn = data.server === "strata", lemonOn = data.server === "lemonade";
@@ -917,7 +946,7 @@ function renderServers() {
     strataOn ? el("span", {class: "sep m"}) : null, strataOn ? el("b", {class: "m", text: data.model_id}) : null));
   box.append(el("div", {class: "srv lemon" + (lemonOn ? " on" : ""),
       title: "Lemonade: the second local model server, used when the job's best model is one it can load."}, el("span", {class: "dot"}),
-    "Lemonade", lemonOn ? el("b", {text: data.model_id}) : el("span", {class: "c", text: "idle, no model loaded"})));
+    "Lemonade", lemonOn ? el("b", {text: data.model_id}) : el("span", {class: "c", text: LEMON_STATE[data.lemonade] || "no model loaded"})));
   if (data.model_id && !data.loaded_key)
     box.append(el("div", {class: "srv"}, "Not in the lab data: only jobs with an unclear task run"));
 }
@@ -1048,8 +1077,11 @@ function jobRow(j) {
   const toggle = () => { isOpen ? openIds.delete(j.id) : openIds.add(j.id); render(true); };
   // a finished job shows its run time; time spent in line is in the tooltip (it can be much longer)
   const ran = j.started && j.finished ? dur(j.started, j.finished) : "", waited = j.started ? dur(j.created, j.started) : "";
-  const time = OPEN.has(j.status) ? ago(j.created) : !j.finished ? "" : ran ? "ran " + ran + " · " + ago(j.finished) : ago(j.finished);
-  const timeTip = OPEN.has(j.status) ? "Submitted " + ago(j.created) : ran ? "Waited " + waited + " in line, then ran " + ran + "." : "";
+  const runFor = j.status === "running" && j.started ? serverNow() - j.started : 0, long = runFor > 1800;
+  const time = j.status === "running" && j.started ? "running " + secs(runFor) : OPEN.has(j.status) ? "waiting " + secs(serverNow() - j.created)
+    : !j.finished ? "" : ran ? "ran " + ran + " · " + ago(j.finished) : ago(j.finished);
+  const timeTip = long ? "Running far longer than jobs usually take; it may be stuck. Cancel it and run it again if this doesn't change."
+    : OPEN.has(j.status) ? "Submitted " + ago(j.created) : ran ? "Waited " + waited + " in line, then ran " + ran + "." : "";
   const row = el("div", {class: "row", onclick: (e) => { if (!e.target.closest("button, a") && !getSelection().toString()) toggle(); }},
     el("div", {}, el("span", {class: "pill s-" + j.status, text: j.status}),
       j.place ? el("div", {class: "place", text: j.place === 1 ? "next in line" : "#" + j.place + " in line"}) : null),
@@ -1068,7 +1100,7 @@ function jobRow(j) {
         j.continued_by.length ? el("span", {class: "chain"}, el("span", {class: "k"}, "continued by "),
           j.continued_by.flatMap((id, i) => [i ? ", " : "", jumpLink(id, (data.jobs.find(x => x.id === id) || {}).description || id, true)])) : null),
       progress(j)),
-    el("div", {class: "right"}, el("span", {text: time, title: timeTip}), actions(j)));
+    el("div", {class: "right"}, el("span", {text: time, title: timeTip, class: long ? "long" : ""}), actions(j)));
   const box = el("div", {class: "job" + (isOpen ? " open" : "") + (flashId === j.id ? " flash" : ""), id: "job-" + j.id}, row);
   if (isOpen) {
     const parts = [];
@@ -1251,7 +1283,7 @@ function render(force) {
     if (a.dataset.view === view) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
   renderServers();
   if (tipFor && !tipFor.isConnected) hideTip();   // its element was redrawn
-  if (view === "queue") { renderToday(); renderTabs(); renderJobs(force); renderSide(); }
+  if (view === "queue") { renderLemonReady(); renderToday(); renderTabs(); renderJobs(force); renderSide(); }
   else if (view === "stats") renderStats();
   else renderHelp();
 }
@@ -1356,17 +1388,33 @@ function busiest(rows, b) {
     " (" + r[0] + " done" + (r[1] ? ", " + r[1] + " failed" : "") + (r[2] ? ", " + r[2] + " refused" : "") + ").");
 }
 function setRange(k) { range = k; localStorage.setItem("mr-range", k); if (data) renderStats(); }
+function renderLemonReady() {
+  const lr = data.lemonade_ready, lt = data.lemonade_turn || {}, box = $("lemon-ready");
+  const failed = lt.restored === false;
+  box.hidden = !lr && !failed;
+  if (box.hidden) { box.replaceChildren(); return; }
+  const parts = [];
+  if (failed) parts.push(el("h2", {text: "Strata did not come back after a Lemonade turn"}),
+    el("p", {text: "Start it again in a terminal (strata-model qwen) and check strata-model status. " + (lt.restore_error || "")}));
+  if (lr) parts.push(el("h2", {text: lr.count + (lr.count === 1 ? " job does" : " jobs do") + " best on Lemonade"}),
+    el("p", {text: "AI Model Lab scores " + lr.load_name + " highest for " + (lr.count === 1 ? "it" : "them") + ". Only one model runs at a time, " +
+      "so the queue takes a Lemonade turn when the time saved beats the swap (about 2 min both ways); Strata and AI Git Bot wait at most 10 min. " +
+      (lr.strata_can ? "Otherwise Strata runs " + (lr.strata_can === lr.count ? "them" : lr.strata_can + " of them") + "." : "")}));
+  if (lt.model && !failed) parts.push(el("p", {class: "side", text: "Last Lemonade turn: " + lt.model.replace(/^lemonade-/, "") + ", " +
+    (lt.ran || []).length + " job(s), " + (lt.outcome || "") + (lt.ended ? ", " + ago(lt.ended) : "") + "."}));
+  box.replaceChildren(...parts);
+}
 function renderToday() {
   const w = (data.stats || {}).day;
   if (!w || !w.total) { $("today").replaceChildren(); return; }
   $("today").replaceChildren("Last 24 h: ", el("b", {text: String(w.done)}), " done, ", el("b", {text: pct(w.success)}), " success, ",
-    el("b", {text: dur2(w.handed_off)}), " of work handed off. ", el("a", {href: "#stats", text: "See stats"}));
+    el("b", {text: dur2(w.handed_off)}), el("span", {title: "Model time spent on done jobs while the chats that sent them kept working. Not a measured saving."}, " of work handed off. "), el("a", {href: "#stats", text: "See stats"}));
 }
 
 // ---------------------------------------------------------------- help
 const FAQ = [
   ["How do I send a job to the queue?", "From a chat (Claude Code, OMP, OpenCode), with the model-router MCP tool submit, then result to read the answer. From a terminal: model-router batch submit \"…\"."],
-  ["Where does my job run?", "On Strata, the shared local model server, or on Lemonade, a second local server, whichever has a model good enough for the task. The queue never switches models by itself."],
+  ["Where does my job run?", "On Strata, the shared local model server, or on Lemonade, a second local server, whichever has a model good enough for the task. Lemonade runs only while Strata has no model, so when several jobs do best on a Lemonade model, the queue takes a short turn: Strata and AI Git Bot wait (at most 10 min), then Strata comes back."],
   ["Why is my job waiting?", "Strata answers one request at a time and everyone takes turns: batch jobs, AI Git Bot reviews, a CI runner and model switches. The header shows who is using it; a job may also wait for a model that isn't loaded."],
   ["When does a job go to the cloud?", "Only if it was submitted with cloud_ok, and no local model fits it or it has waited 5 minutes. Its prompt and files then leave this PC (NVIDIA first, then OpenRouter)."],
   ["Why was my job refused?", "Some tasks are turned away on purpose. Code reviews are refused because local models found at most 3 of 10 real bugs in testing; ask Claude for reviews."],

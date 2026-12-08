@@ -14,7 +14,8 @@ one after another, each taking a turn in strata-gate so it never overlaps a swit
     model-router batch cancel ID                             -> stop a job (only that job's worker)
 
 Rules:
-- It never loads, unloads or switches a model. Strata jobs go to the model Strata has loaded; Lemonade jobs name
+- It never switches models, except for its own batched Lemonade turn (lemonade_turn, Vye 2026-12-08). Strata jobs
+  go to the model Strata has loaded; Lemonade jobs name
   the exact model Lemonade reports as loaded (any other name would make Lemonade load it) and go through the
   lemonade-strata-proxy port, which refuses while Strata has a model.
 - Code reviews are refused (local models found at most 3 of 10 real bugs). Use Claude.
@@ -72,6 +73,9 @@ CLOUD_AFTER_S = int(os.environ.get("MODEL_ROUTER_CLOUD_AFTER") or 300)
 POLL_S = float(os.environ.get("MODEL_ROUTER_BATCH_POLL") or 5)
 GATE_WAIT = 600            # one try at a gate turn; on timeout the job goes back to waiting
 MAX_TRIES = 6              # worker deaths (logout, reboot) before a job fails
+TURN_DEFAULTS = {"who": "model-router (Lemonade turn)", "max_s": 600, "restore_s": 150, "lonely_wait_s": 1800,
+                 "min_gap_s": 1800, "gate_wait_s": 900, "chat_guess_max_chars": 1500, "run_s_default": 30,
+                 "batch_min": 4, "collect_s": 90, "idle_s": 45}
 RETRY_S = float(os.environ.get("MODEL_ROUTER_RETRY_S") or 30)   # first back-off after "not now"; doubles, max 10 min
 CLOUD_TIMEOUT = int(os.environ.get("MODEL_ROUTER_CLOUD_TIMEOUT") or 300)
 CLOUD_PARALLEL = 2
@@ -239,11 +243,31 @@ def _policy():
     return mr.load_json(mr.POLICY)
 
 
-def match(prompt, images, extra_chars, lab=None, policy=None):
+TASKS_YOU_CAN_NAME = tuple(t for t in mr.TASKS if t != "review")
+
+
+def match(prompt, images, extra_chars, lab=None, policy=None, task=None):
     """(task, context, why, fits) where fits is {lab_key: thinking_on} of good-enough local models, or None for
-    'any loaded model' (task unclear). Raises ValueError('refused: ...') for refused tasks."""
+    'any loaded model' (task unclear). Raises ValueError('refused: ...') for refused tasks. A task named by the
+    caller replaces the guess (the guess never says 'chat', the one task only Lemonade's models do well)."""
     policy = policy or _policy()
-    task, ctx, why = mr.classify(prompt, images, extra_chars)
+    guess, ctx, why = mr.classify(prompt, images, extra_chars)
+    if guess in policy.get("refuse_tasks", {}):          # naming another task can't get round a refusal
+        raise ValueError("refused: " + policy["refuse_tasks"][guess])
+    if task and task not in TASKS_YOU_CAN_NAME:
+        raise ValueError(f"task must be one of {', '.join(TASKS_YOU_CAN_NAME)}, not {task!r}")
+    if task and guess in ("vision", "long") and task != guess:
+        why += f" (the caller said {task}, but images and long input need a model tested for them)"
+        task = guess
+    elif task:
+        why = "task named by the caller" + (f" (the guess was {guess})" if guess and guess != task else "")
+    elif guess is None and not images and not extra_chars \
+            and len(prompt or "") <= turn_settings(policy)["chat_guess_max_chars"]:
+        # The lab's 'chat' is a quick, self-contained answer, scored on speed. mr.classify leaves it unguessed on
+        # purpose (its hints would nag every short question); the queue guesses it, and Strata stays a fallback.
+        task, why = "chat", "a short self-contained question (the lab's chat task)"
+    else:
+        task = guess
     if task is None:
         return None, ctx, why, None
     if task in policy.get("refuse_tasks", {}):
@@ -257,7 +281,32 @@ def match(prompt, images, extra_chars, lab=None, policy=None):
     return task, ctx, why, fits
 
 
-def runnable_here(job, state, policy):  # noqa: D401
+def strata_fallback(task, ctx, fits, policy, lab=None):
+    """For a job only Lemonade models fit: the Strata models that can still do it (they scored, just lower), and
+    how much faster or better the best Lemonade model is ({key: think}, gain), else ({}, None). The queue runs such
+    a job on Strata unless a Lemonade turn is worth taking (lemonade_plan)."""
+    if not fits or any(policy["models"].get(k, {}).get("server") != "lemonade" for k in fits):
+        return {}, None
+    lab = lab or mr.load_json(mr.LAB)
+    cands = mr.candidates(lab, policy, task, ctx)
+    strata = [(k, r, sc) for k, (r, sc) in cands if policy["models"].get(k, {}).get("server") == "strata"]
+    if not strata:
+        return {}, None
+    lemon = [sc[0] for k, (r, sc) in cands if k in fits]
+    if not lemon:
+        return {}, None
+    best_lemon = max(lemon)
+    gain = best_lemon / strata[0][2][0] if strata[0][2][0] else None
+    return {k: mr.thinking_on(r) for k, r, sc in strata}, gain
+
+
+def turn_settings(policy):
+    t = dict(TURN_DEFAULTS)
+    t.update({k: v for k, v in (policy.get("lemonade_turn") or {}).items() if not k.startswith("_")})
+    return t
+
+
+def runnable_here(job, state, policy, fallback=False):  # noqa: D401
     """Which local server can run this job now: ('strata'|'lemonade', model_id, think) or None."""
     server, model_id = state.get("server"), state.get("model_id")
     if not server or not model_id:
@@ -269,6 +318,10 @@ def runnable_here(job, state, policy):  # noqa: D401
     if key in fits:
         think = bool(job.get("think")) or (server == "strata" and bool(fits[key]))
         return server, model_id, think
+    if fallback and key in (job.get("fallback") or {}):
+        return server, model_id, bool(job.get("think")) or bool(job["fallback"][key])
+    if fallback and job.get("guessed_chat"):
+        return server, model_id, bool(job.get("think"))    # a guess never makes a job wait longer than before
     return None
 
 
@@ -284,8 +337,16 @@ def waiting_for(job, policy):
     elif not fits:
         what = "nothing local fits"
     else:
-        names = sorted(fits)
-        what = "one of: " + ", ".join(names[:5]) + (" …" if len(names) > 5 else "")
+        # Lemonade only runs when Strata has no model (one model on the machine at a time), so say so
+        strata = sorted(k for k in fits if not k.startswith("lemonade-"))
+        lemon = sorted(k for k in fits if k.startswith("lemonade-"))
+        parts = []
+        if strata:
+            parts.append("one of: " + ", ".join(strata[:4]) + (" …" if len(strata) > 4 else ""))
+        if lemon:
+            parts.append(("or " if strata else "") + f"{len(lemon)} Lemonade model" + ("s" if len(lemon) > 1 else "")
+                         + " (only while Strata has no model)")
+        what = " ".join(parts)
     if job.get("cloud_ok") and not job.get("images"):
         what += f"; NVIDIA after {CLOUD_AFTER_S // 60} min"
     return what
@@ -306,7 +367,7 @@ ENDED_BADLY = ("failed", "expired", "cancelled", "refused")
 
 
 def submit(prompt, who, think=False, yesno=False, files=(), images=(), max_tokens=None, cloud_ok=False,
-           description=None, continue_from=None):
+           description=None, continue_from=None, task=None):
     prompt = str(prompt or "").strip()
     if not prompt:
         raise ValueError("prompt is required")
@@ -345,14 +406,19 @@ def submit(prompt, who, think=False, yesno=False, files=(), images=(), max_token
     extra = sum(os.path.getsize(p) for p in files)
     if parent:   # room for the note and the earlier answer that go before the prompt
         extra += min(len(parent.get("answer") or "") or CHAIN_ANSWER_CHARS, CHAIN_ANSWER_CHARS) + 4000
+    if task and str(task) not in TASKS_YOU_CAN_NAME:
+        raise ValueError(f"task must be one of {', '.join(TASKS_YOU_CAN_NAME)}, not {task!r}")
     try:
-        task, ctx, why, fits = match(prompt, len(images), extra, policy=policy)
+        task, ctx, why, fits = match(prompt, len(images), extra, policy=policy, task=task or None)
     except ValueError as e:
         job.update(status="refused", finished=time.time(), error=str(e).replace("refused: ", "not run: ", 1)
                    + " Do it with Claude.")
         save(job)
         return job
-    job.update(task=task, context=ctx, why=why, fits=fits)
+    job.update(task=task, context=ctx, why=why, fits=fits, guessed_chat=task == "chat" and "(the lab's chat task)" in why)
+    fb, gain = strata_fallback(task, ctx, fits, policy)
+    if fb:
+        job.update(fallback=fb, lemonade_gain=round(gain, 2) if gain else None)
     if fits == {} and not (cloud_ok and not images):
         job.update(status="failed", finished=time.time(),
                    error=f"no lab-tested local model fits this {task} job" + (f" ({ctx} tokens)" if ctx else "")
@@ -409,8 +475,10 @@ def dispatch():
     if lock is None:
         return 0
     local, cloud = None, []
+    idle_since = None
     while True:
         cleanup()
+        finish_dead_turn()
         policy = _policy()
         jobs = all_jobs()
         waiting = sorted((j for j in jobs if j.get("status") == "waiting"), key=order_of)
@@ -424,6 +492,19 @@ def dispatch():
             for j in jobs)
         state = mr.live_state(timeout=3) if waiting else {}
         now = time.time()
+        try:
+            gate_busy = bool(gate().status().get("gate"))
+        except Exception:
+            gate_busy = True
+        idle_since = None if (busy_local or gate_busy) else (idle_since or now)
+        t = turn_settings(policy)
+        if not busy_local and waiting:
+            plan = lemonade_plan(jobs, state, policy, now, idle_for=now - idle_since if idle_since else 0)
+            if plan:
+                local = subprocess.Popen([sys.executable, "-I", os.path.realpath(__file__), "_lemonade_turn", plan["model"]],
+                                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                         start_new_session=True, env=dict(os.environ))
+                busy_local = True
         for job in waiting:
             hold = parent_hold(job)
             if hold:
@@ -431,7 +512,14 @@ def dispatch():
                     update(job["id"], waiting_for=hold)
                 continue
             if not busy_local and job.get("not_before", 0) <= now:
-                here = runnable_here(job, state, policy)
+                # A job that prefers Lemonade runs on Strata unless a Lemonade turn is planned (lemonade_plan).
+                # Hold a Lemonade-preferring job up to collect_s for a batch to form, but only while a turn could
+                # happen at all (Strata has the model and no turn is on its way out); otherwise run it now.
+                waited = now - job.get("created", now)
+                hold_for_turn = (state.get("server") == "strata" and not job.get("lemonade_skipped")
+                                 and waited < t["collect_s"]
+                                 and now - (last_turn().get("ended") or 0) >= t["min_gap_s"])
+                here = runnable_here(job, state, policy, fallback=not hold_for_turn)
                 if here:
                     local = _spawn(job["id"], here[0], here[1], here[2])
                     busy_local = True
@@ -516,7 +604,7 @@ def plain_note(job, answer, ran_on=None, why=None):
             "auto": True, "why": why, "written": time.time()}
 
 
-def write_note(job, answer, where, model_id, ran_on=None):
+def write_note(job, answer, where, model_id, ran_on=None, inside_turn=None):
     """Ask the model that answered for a handoff note; a plain one, saying why, if it can't."""
     ask = dict(job, prompt=note_prompt(job, answer), files=[], images=[], yesno=False, think=False,
                max_tokens=NOTE_TOKENS)
@@ -524,7 +612,7 @@ def write_note(job, answer, where, model_id, ran_on=None):
         if where == "strata":
             note, used = run_strata(ask, model_id, False)
         elif where == "lemonade":
-            note, used = run_lemonade(ask, model_id, False)
+            note, used = run_lemonade(ask, model_id, False, inside_turn)
         else:
             note, used, _ = run_cloud(ask)
         if note and note.strip():
@@ -593,7 +681,8 @@ def lemonade_loaded():
     return (names[0] if names else None) or h.get("model_loaded")
 
 
-def run_lemonade(job, model_id, think):
+def run_lemonade(job, model_id, think, inside_turn=None):
+    """inside_turn: the end time of the Lemonade turn this runs in (no gate turn of its own), else None."""
     g = gate()
     text = body_text(job, g)
     content = [{"type": "text", "text": text}]
@@ -601,6 +690,8 @@ def run_lemonade(job, model_id, think):
         mime = mimetypes.guess_type(p)[0] or "image/png"
         data = base64.b64encode(g._read(p, g.MAX_IMAGE_BYTES)).decode()
         content.append({"type": "image_url", "image_url": {"url": f"data:{mime};base64,{data}"}})
+    if inside_turn:
+        return _ask_lemonade(job, model_id, think, text, content, max(30, inside_turn - time.time())), model_id
     try:
         with g.Turn("job", job["who"] + " (batch)", "lemonade", GATE_WAIT, job["prompt"][:80]) as turn:
             deadline = time.time() + GATE_WAIT
@@ -609,36 +700,41 @@ def run_lemonade(job, model_id, think):
             if serial is None:
                 raise Retry("another question is being answered")
             try:
-                # Re-read just before sending: a name Lemonade hasn't loaded would make it load that model.
-                try:
-                    now = lemonade_loaded()
-                except Exception as e:
-                    raise Retry(f"Lemonade is not answering ({e})") from None
-                if now != model_id:
-                    raise Retry(f"Lemonade now has {now or 'nothing'} loaded, not {model_id}")
-                body = {"model": model_id, "temperature": 0.2,
-                        # yes/no gets room for models that always think a little (gpt-oss can't turn it off)
-                        "max_tokens": job["max_tokens"] or (24000 if think else 600 if job["yesno"] else 4000),
-                        "messages": [{"role": "user", "content": content if job["images"] else text}],
-                        "reasoning_effort": "medium" if think else "low"}
-                if not think:
-                    body["chat_template_kwargs"] = {"enable_thinking": False}
-                req = urllib.request.Request(mr.LEMONADE + "/api/v1/chat/completions", data=json.dumps(body).encode(),
-                                             headers={"Content-Type": "application/json"})
-                try:
-                    with urllib.request.urlopen(req, timeout=1500) as r:
-                        out = json.load(r)
-                except urllib.error.HTTPError as e:
-                    if e.code == 503:
-                        raise Retry("the Lemonade guard refused (Strata has a model)") from None
-                    raise RuntimeError(f"Lemonade answered HTTP {e.code}") from None
-                except urllib.error.URLError as e:
-                    raise Retry(f"Lemonade is not answering ({e.reason})") from None
+                answer = _ask_lemonade(job, model_id, think, text, content, 1500)
             finally:
                 serial.close()
     except g.Busy as e:
         raise Retry(str(e)) from None
-    return clean((out.get("choices") or [{}])[0].get("message", {}).get("content")), model_id
+    return answer, model_id
+
+
+def _ask_lemonade(job, model_id, think, text, content, timeout):
+    # Re-read just before sending: a name Lemonade hasn't loaded would make it load that model.
+    try:
+        now = lemonade_loaded()
+    except Exception as e:
+        raise Retry(f"Lemonade is not answering ({e})") from None
+    if now != model_id:
+        raise Retry(f"Lemonade now has {now or 'nothing'} loaded, not {model_id}")
+    body = {"model": model_id, "temperature": 0.2,
+            # yes/no gets room for models that always think a little (gpt-oss can't turn it off)
+            "max_tokens": job["max_tokens"] or (24000 if think else 600 if job["yesno"] else 4000),
+            "messages": [{"role": "user", "content": content if job["images"] else text}],
+            "reasoning_effort": "medium" if think else "low"}
+    if not think:
+        body["chat_template_kwargs"] = {"enable_thinking": False}
+    req = urllib.request.Request(mr.LEMONADE + "/api/v1/chat/completions", data=json.dumps(body).encode(),
+                                 headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            out = json.load(r)
+    except urllib.error.HTTPError as e:
+        if e.code == 503:
+            raise Retry("the Lemonade guard refused (Strata has a model)") from None
+        raise RuntimeError(f"Lemonade answered HTTP {e.code}") from None
+    except (urllib.error.URLError, TimeoutError) as e:
+        raise Retry(f"Lemonade is not answering ({getattr(e, 'reason', e)})") from None
+    return clean((out.get("choices") or [{}])[0].get("message", {}).get("content"))
 
 
 def _skips_path():
@@ -731,8 +827,8 @@ def run_cloud(job):
         shutil.rmtree(workdir, ignore_errors=True)
 
 
-def _run(job_id, where, model_id, think):
-    """One job in its own process (so cancel can stop just it)."""
+def _run(job_id, where, model_id, think, inside_turn=None):
+    """One job in its own process (so cancel can stop just it), or inside a Lemonade turn's process."""
     job = load(job_id)
     if job.get("status") != "running":
         return 0
@@ -744,7 +840,7 @@ def _run(job_id, where, model_id, think):
         if where == "strata":
             answer, used = run_strata(job, model_id, think)
         elif where == "lemonade":
-            answer, used = run_lemonade(job, model_id, think)
+            answer, used = run_lemonade(job, model_id, think, inside_turn)
         else:
             answer, used, notes = run_cloud(job)
         if not answer:
@@ -754,7 +850,7 @@ def _run(job_id, where, model_id, think):
         update(job_id, status="done", answer=answer, finished=time.time(), ran_on=ran_on, handoff_pending=want_note)
         if want_note:
             # From the prompt as run (with the earlier note), so the note carries the whole chain forward.
-            note = write_note(job, answer, where, used if where != "nvidia" else "", ran_on)
+            note = write_note(job, answer, where, used if where != "nvidia" else "", ran_on, inside_turn)
             update(job_id, handoff=note, handoff_pending=False)
         return 0
     except CloudBusy as e:
@@ -829,7 +925,8 @@ def retry(job_id):
     return submit(old["prompt"], old["who"], think=old.get("think"), yesno=old.get("yesno"), files=old.get("files") or [],
                   images=old.get("images") or [], max_tokens=old.get("max_tokens"), cloud_ok=old.get("cloud_ok"),
                   description=old.get("description") if old.get("described_by") == "submitter" else None,
-                  continue_from=old.get("continue_from"))
+                  continue_from=old.get("continue_from"),
+                  task=old.get("task") if "task named by the caller" in str(old.get("why") or "") else None)
 
 
 def cancel(job_id):
@@ -837,8 +934,9 @@ def cancel(job_id):
     if job.get("status") not in OPEN:
         return job
     pid = job.get("pid")
-    job = update(job_id, status="cancelled", finished=time.time())
-    if pid and _alive(pid):
+    in_turn = job.get("in_turn")
+    job = update(job_id, status="cancelled", finished=time.time(), in_turn=False)
+    if pid and _alive(pid) and not in_turn:    # a Lemonade turn's process must finish its restore
         try:
             os.killpg(int(pid), signal.SIGTERM)   # the worker leads its own session: it and its children only
         except OSError:
@@ -896,6 +994,322 @@ def strata_now():
             + (f"; in line: {', '.join(waiting)}" if waiting else "") + ". Jobs here wait their turn.")
 
 
+def _turns_path():
+    return os.path.join(jobs_dir(), "lemonade-turns.jsonl")
+
+
+_last_turn_cache = {}
+
+
+def last_turn():
+    """The last Lemonade turn's line from lemonade-turns.jsonl, or {} (read again only when the file changes;
+    only its tail is read, so the file can grow)."""
+    path = _turns_path()
+    try:
+        st = os.stat(path)
+        key = (path, st.st_mtime_ns, st.st_size)
+        if _last_turn_cache.get("key") != key:
+            with open(path, "rb") as f:
+                f.seek(max(0, st.st_size - 65536))
+                lines = f.read().decode("utf-8", "replace").strip().splitlines()
+            _last_turn_cache.update(key=key, rec=json.loads(lines[-1]) if lines else {})
+        return dict(_last_turn_cache["rec"])
+    except (OSError, ValueError):
+        return {}
+
+
+def _median_run_s(default):
+    runs = [r["finished"] - r["started"] for r in stats_records()
+            if r.get("status") == "done" and r.get("server") == "strata"
+            and isinstance(r.get("started"), (int, float)) and isinstance(r.get("finished"), (int, float))
+            and r["finished"] >= r["started"]]
+    runs.sort()
+    return runs[len(runs) // 2] if runs else default
+
+
+def lemonade_plan(jobs, state, policy, now=None, idle_for=0):
+    """Whether to take a Lemonade turn now, from the lab scores and the queue's own stats, or None.
+    Jobs that only Lemonade models fit vote for their best one. Go when either
+      - batch_min of them wait and Strata has had nothing else to do for idle_s (Vye's choice, 2026-12-08: a pure
+        time-saving rule would need about 38 quick jobs at once, so Lemonade would never run), or
+      - a job nothing on Strata can do has waited lonely_wait_s.
+    The time saved against the swap cost is still worked out and logged with each turn.
+    Never within min_gap_s of the last turn, and only when Strata's model can be put back with strata-model.
+    {"model", "load_name", "jobs", "why", "restore"}."""
+    if os.path.exists(_marker_path()):
+        return None             # a turn hasn't put Strata back yet; never start another
+    now = now or time.time()
+    t = turn_settings(policy)
+    if state.get("server") != "strata":
+        return None
+    lk = mr.loaded_key(state.get("model_id"), policy)
+    restore = (policy["models"].get(lk) or {}).get("switch") or ""
+    if not restore.startswith("strata-model "):
+        return None                               # can't bring this model back by command: leave it alone
+    if now - (last_turn().get("ended") or 0) < t["min_gap_s"]:
+        return None
+    lemon = [j for j in jobs if j.get("status") == "waiting" and j.get("fits") and not parent_hold(j)
+             and not j.get("lemonade_skipped")
+             and all(policy["models"].get(k, {}).get("server") == "lemonade" for k in j["fits"])]
+    if not lemon:
+        return None
+    votes = {}
+    for j in lemon:
+        best = next(iter(j["fits"]))
+        votes[best] = votes.get(best, 0) + 1
+    key = max(votes, key=votes.get)
+    mine = [j for j in lemon if key in j["fits"]]
+    pm = policy["models"].get(key) or {}
+    sw = policy.get("strata_switch_s") or {}
+    cost = (sw.get("measured", {}).get(lk) or sw.get("default", 75)) + 2 * policy.get("server_swap_s", 20) + pm.get("load_s", 30)
+    run_s = _median_run_s(t["run_s_default"])
+    saved = sum(run_s * (1 - 1 / j["lemonade_gain"]) for j in mine
+                if (j.get("fallback") or j.get("guessed_chat")) and (j.get("lemonade_gain") or 0) > 1)
+    lonely = [j for j in mine if not j.get("fallback") and not j.get("guessed_chat")
+              and now - j.get("created", now) >= t["lonely_wait_s"]]
+    if len(mine) >= t["batch_min"] and idle_for >= t["idle_s"]:
+        why = (f"{len(mine)} jobs score best on {key} and Strata is idle (they save about {saved:.0f} s there; "
+               f"the swap costs about {cost:.0f} s)")
+    elif lonely:
+        why = f"{len(lonely)} job(s) only a Lemonade model can do have waited {t['lonely_wait_s'] // 60}+ min"
+    else:
+        return None
+    return {"model": key, "load_name": (pm.get("health_ids") or [key])[0], "jobs": [j["id"] for j in mine],
+            "why": why, "restore": restore, "cost_s": round(cost), "saved_s": round(saved)}
+
+
+def _post(url, body, timeout):
+    req = urllib.request.Request(url, data=json.dumps(body).encode(), headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return r.read()
+
+
+def _marker_path():
+    return os.path.join(jobs_dir(), "lemonade-turn.json")
+
+
+def _turn_lock(block):
+    """An exclusive lock a Lemonade turn holds for its whole life (the kernel drops it if the process dies).
+    Returns the open file, or None if someone else holds it and block is False."""
+    f = open(os.path.join(jobs_dir(), "lemonade-turn.lock"), "a")
+    try:
+        fcntl.flock(f, fcntl.LOCK_EX | (0 if block else fcntl.LOCK_NB))
+        return f
+    except OSError:
+        f.close()
+        return None
+
+
+DEAD_TURN_TRIES = 3
+
+
+def _strata_scope(cmd):
+    """Start Strata's model in its own systemd scope, so it outlives the dispatcher (and whatever started it)."""
+    run = shutil.which("systemd-run")
+    return ([run, "--user", "--scope", "--collect", "--quiet", "--unit", f"strata-model-{int(time.time())}"] + cmd
+            if run else cmd)
+
+
+def _restore(rec, restore, env):
+    """Put Strata back: unload Lemonade, stop lemond, start Strata's model. Each step on its own, so one failing
+    can't skip the rest; the marker file goes only once Strata answers with a model."""
+    def step(name, fn):
+        try:
+            fn()
+        except Exception as e:
+            rec.setdefault("restore_steps", []).append(f"{name}: {type(e).__name__}: {e}"[:200])
+    run = lambda cmd, timeout: subprocess.run(cmd, env=env, stdin=subprocess.DEVNULL, capture_output=True,
+                                               text=True, timeout=timeout)
+    step("unload", lambda: _post(mr.LEMONADE + "/api/v1/unload", {}, 60))
+    step("stop lemond", lambda: run(["systemctl", "--user", "stop", "lemond"], 120))
+    out = {}
+    already = {}
+    step("is Strata back", lambda: already.update(mr.live_state(timeout=5)))
+    if already.get("server") != "strata":       # never start a second copy (a finisher may run after a turn's own restore)
+        step("start Strata", lambda: out.update(r=run(_strata_scope(restore.split()), 700)))
+    back = {}
+    step("check", lambda: back.update(mr.live_state(timeout=5)))
+    rec["restored"] = back.get("server") == "strata"
+    if rec["restored"]:
+        try:
+            os.remove(_marker_path())
+        except OSError:
+            pass
+    else:
+        try:
+            m = json.load(open(_marker_path()))
+            m.update(tries=m.get("tries", 0) + 1, next_try=time.time() + 300)
+            with open(_marker_path(), "w") as f:
+                json.dump(m, f)
+        except (OSError, ValueError):
+            pass
+        r = out.get("r")
+        rec["restore_error"] = (((r.stderr or "") + (r.stdout or ""))[-400:] if r else "") or "; ".join(rec.get("restore_steps", []))
+
+
+def finish_dead_turn():
+    """If a Lemonade turn's process died before putting Strata back (its marker is still there), do it now,
+    in a gate switch of its own. Called by the dispatcher."""
+    try:
+        m = json.load(open(_marker_path()))
+    except (OSError, ValueError):
+        return
+    if m.get("tries", 0) >= DEAD_TURN_TRIES or time.time() < m.get("next_try", 0):
+        return                      # given up (the queue and dashboard say so), or waiting before trying again
+    lock = _turn_lock(block=False)
+    if lock is None:
+        return                      # the turn (or another dispatcher finishing it) is still running
+    try:
+        _finish_dead_turn(m)
+    finally:
+        lock.close()
+
+
+def _finish_dead_turn(m):
+    t = turn_settings(_policy())
+    rec = {"model": m.get("model"), "started": m.get("started"), "ran": [], "left": [], "outcome": "finished a dead turn"}
+    env = dict(os.environ, STRATA_GATE_INSIDE="switch", STRATA_GATE_WHO=t["who"])
+    try:
+        with gate().Turn("switch", t["who"], "putting Strata back after a turn that died", t["gate_wait_s"]):
+            _restore(rec, m["restore"], env)
+    except Exception as e:
+        rec["restore_error"] = f"{type(e).__name__}: {e}"[:300]
+        rec["restored"] = False
+    rec["ended"] = time.time()
+    if not rec.get("restored"):
+        try:
+            tries = json.load(open(_marker_path())).get("tries", 0)
+        except (OSError, ValueError):
+            tries = m.get("tries", 0) + 1
+            m.update(tries=tries, next_try=time.time() + 300)
+            with open(_marker_path(), "w") as f:
+                json.dump(m, f)
+        rec["outcome"] += f" (try {tries} of {DEAD_TURN_TRIES})"
+    _turn_log(rec)
+
+
+def lemonade_turn(key):
+    """One Lemonade turn, in its own process (the dispatcher waits for it like a local job). Vye's rule
+    (2026-12-08): the queue may batch Lemonade work; AI Git Bot and other Strata callers wait on the gate meanwhile.
+    Holds one strata-gate switch: stops Strata's model, starts lemond and loads the model, runs the jobs one at a
+    time until max_s - restore_s, then always unloads, stops lemond and starts Strata's model again (in its own
+    systemd scope). Before stopping Strata it writes lemonade-turn.json with the restore command, so if this
+    process dies the dispatcher finishes the restore (finish_dead_turn). Leftovers go back to Strata or NVIDIA."""
+    policy = _policy()
+    t = turn_settings(policy)
+    rec = {"model": key, "started": time.time(), "ran": [], "left": [], "outcome": None}
+    lock = _turn_lock(block=True)       # kept open until this process exits; see finish_dead_turn
+    stopped = None
+    def on_term(*_):
+        raise SystemExit("stopped by SIGTERM")         # so the finally below still puts Strata back
+    signal.signal(signal.SIGTERM, on_term)
+    g = gate()
+    env = dict(os.environ, STRATA_GATE_INSIDE="switch", STRATA_GATE_WHO=t["who"])
+    sh = lambda cmd, timeout: subprocess.run(cmd, env=env, stdin=subprocess.DEVNULL, capture_output=True,
+                                              text=True, timeout=timeout)
+    pm = policy["models"].get(key) or {}
+    load_name = (pm.get("health_ids") or [key])[0]
+    try:
+        with g.Turn("switch", t["who"], f"a batch on {load_name}", t["gate_wait_s"], "model-router lemonade turn"):
+            begun = time.time()
+            stop_at = begun + t["max_s"] - t["restore_s"]
+            # Re-read now: the gate wait may have been long, and someone may have switched Strata meanwhile.
+            st = mr.live_state(timeout=5)
+            lk = mr.loaded_key(st.get("model_id"), policy) if st.get("server") == "strata" else None
+            restore = (policy["models"].get(lk) or {}).get("switch") or ""
+            if not restore.startswith("strata-model "):
+                rec["outcome"] = f"skipped: Strata has {st.get('model_id') or 'no model'}, which strata-model can't restart"
+            else:
+                with open(_marker_path(), "w") as f:
+                    json.dump({"pid": os.getpid(), "model": key, "restore": restore, "started": begun}, f)
+                rec["why"] = f"Strata had {st.get('model_id')}"
+                try:
+                    r = sh(["strata-model", "stop"], 180)
+                    if r.returncode:
+                        raise RuntimeError("strata-model stop: " + ((r.stderr or "") + (r.stdout or ""))[-300:])
+                    sh(["systemctl", "--user", "start", "lemond"], 120)
+                    for _ in range(60):
+                        try:
+                            if "error" not in mr._get(mr.LEMONADE + "/api/v1/health", 3):
+                                break
+                        except Exception:
+                            pass
+                        time.sleep(1)
+                    _post(mr.LEMONADE + "/api/v1/load", {"model_name": load_name}, 600)
+                    if lemonade_loaded() != load_name:
+                        raise RuntimeError(f"Lemonade did not load {load_name}")
+                    rec["ready_after_s"] = round(time.time() - begun)
+                    tried = set()
+                    while time.time() < stop_at:
+                        now = time.time()
+                        nxt = [j for j in sorted(all_jobs(), key=order_of) if j.get("status") == "waiting"
+                               and key in (j.get("fits") or {}) and j["id"] not in tried
+                               and j.get("not_before", 0) <= now and not parent_hold(j)]
+                        if not nxt:
+                            break
+                        j = nxt[0]
+                        tried.add(j["id"])
+                        update(j["id"], status="running", pid=os.getpid(), in_turn=True, started=now,
+                               ran_on={"server": "lemonade", "model": load_name})
+                        _run(j["id"], "lemonade", load_name,
+                             bool(j.get("think")) or bool((j.get("fits") or {}).get(key)), inside_turn=stop_at)
+                        update(j["id"], in_turn=False)
+                        if load(j["id"]).get("status") == "done":
+                            rec["ran"].append(j["id"])
+                    rec["outcome"] = "done" if time.time() < stop_at else "time limit"
+                except BaseException as e:
+                    rec["outcome"] = f"failed: {type(e).__name__}: {e}"[:300]
+                    if not isinstance(e, Exception):
+                        stopped = e         # SIGTERM or Ctrl-C: put Strata back and log first, then stop
+                finally:
+                    _restore(rec, restore, env)
+                    rec["held_s"] = round(time.time() - begun)
+    except g.Busy as e:
+        rec["outcome"] = f"no gate turn: {e}"
+    left = [j for j in all_jobs() if j.get("status") == "waiting" and key in (j.get("fits") or {})]
+    rec["left"] = [j["id"] for j in left]
+    for j in left:      # these now run on Strata (or NVIDIA) instead of waiting for another turn
+        try:
+            update(j["id"], lemonade_skipped=True)
+        except (OSError, ValueError):
+            pass
+    rec["ended"] = time.time()
+    _turn_log(rec)
+    if stopped:
+        raise stopped
+    return rec
+
+
+def _turn_log(rec):
+    try:
+        with open(_turns_path(), "a") as f:
+            fcntl.flock(f, fcntl.LOCK_EX)
+            f.write(json.dumps(rec) + "\n")
+    except OSError:
+        pass
+    return 0
+
+
+def lemonade_ready(jobs, policy=None):
+    """Waiting jobs that only a Lemonade model can run (none of Strata's models fits them), or None.
+    Lemonade runs only while Strata has no model; the dashboard and queue show these, and lemonade_plan decides:
+    {"count", "model", "load_name", "runs_on_it", "steps"} for the Lemonade model most of them want first."""
+    ready = [j for j in jobs if j.get("status") == "waiting" and j.get("fits")
+             and all(k.startswith("lemonade-") for k in j["fits"])]
+    if not ready:
+        return None
+    policy = policy or _policy()
+    votes = {}
+    for j in ready:
+        best = next(iter(j["fits"]))          # fits are best-first
+        votes[best] = votes.get(best, 0) + 1
+    key = max(votes, key=votes.get)
+    load_name = (policy["models"].get(key, {}).get("health_ids") or [key])[0]
+    return {"count": len(ready), "model": key, "load_name": load_name,
+            "runs_on_it": sum(1 for j in ready if key in j["fits"]),
+            "strata_can": sum(1 for j in ready if j.get("fallback")), "last_turn": last_turn()}
+
+
 def queue_text(who=None):
     cleanup()
     ensure_dispatcher()
@@ -923,6 +1337,15 @@ def queue_text(who=None):
     if groups:
         out.append("Waiting jobs per model that would run them: "
                    + ", ".join(f"{k} {n}" for k, n in sorted(groups.items(), key=lambda kv: -kv[1])))
+    lr = lemonade_ready(all_jobs())
+    if lr:
+        out.append(f"Lemonade: {lr['count']} waiting job(s) do best on a Lemonade model ({lr['runs_on_it']} on "
+                   f"{lr['load_name']}). The queue takes a Lemonade turn when it saves time (others wait on the "
+                   f"gate, at most {turn_settings(_policy())['max_s'] // 60} min); otherwise Strata runs them.")
+    lt = last_turn()
+    if lt:
+        out.append(f"Last Lemonade turn: {lt.get('model')}, {len(lt.get('ran') or [])} job(s), {lt.get('outcome')}"
+                   + ("" if lt.get("restored", True) else " — STRATA DID NOT COME BACK; tell Vye"))
     return "\n".join(out)
 
 
@@ -956,6 +1379,8 @@ def main(argv=None):
     s.add_argument("--cloud-ok", action="store_true", help="NVIDIA may take it (the prompt and files leave this PC)")
     s.add_argument("--desc", help="one line: what this job is for (shown in the queue and dashboard)")
     s.add_argument("--continue-from", metavar="ID", help="carry on from this job: its handoff note and answer go first")
+    s.add_argument("--task", choices=TASKS_YOU_CAN_NAME, help="what kind of job this is, when the guess would be wrong "
+                   "(chat: a quick everyday answer, which suits Lemonade's models)")
     r = sub.add_parser("result")
     r.add_argument("id")
     r.add_argument("--wait", type=int, default=0, help="seconds to wait for it to finish (at most 600)")
@@ -971,15 +1396,19 @@ def main(argv=None):
     rr = sub.add_parser("_run")
     for n in ("id", "where", "model", "think"):
         rr.add_argument(n)
+    sub.add_parser("_lemonade_turn").add_argument("model")
     a = ap.parse_args(argv)
     try:
         if a.cmd == "_dispatch":
             return dispatch()
         if a.cmd == "_run":
             return _run(a.id, a.where, a.model, a.think == "1")
+        if a.cmd == "_lemonade_turn":
+            lemonade_turn(a.model)
+            return 0
         if a.cmd == "submit":
             job = submit(a.prompt, a.who, a.think, a.yesno, a.file, a.image, a.max_tokens, a.cloud_ok, a.desc,
-                         a.continue_from)
+                         a.continue_from, a.task)
             if job["status"] in OPEN:
                 print(job["id"])
                 print(f"waiting for {job.get('waiting_for')}", file=sys.stderr)
