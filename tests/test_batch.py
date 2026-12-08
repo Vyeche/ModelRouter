@@ -6,6 +6,7 @@ Needs strata-gate on PATH (or STRATA_GATE); the gate's lock files go to a temp X
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -621,6 +622,64 @@ class BatchUnits(unittest.TestCase):
         bq.finish_dead_turn()
         self.assertEqual(STATE["strata"], "qwen3.8-flash-next-iq3_s")
         self.assertFalse(os.path.exists(bq._marker_path()))
+
+    def test_sigterm_mid_turn_still_puts_strata_back(self):
+        bq = self.bq
+        self._turn_rig()
+        jobs = self._chat_jobs(1)
+        old = bq._run
+        def killed(job_id, *a, **k):            # the turn gets SIGTERM while running a job
+            os.kill(os.getpid(), signal.SIGTERM)
+            time.sleep(1)
+        bq._run = killed
+        old_handler = signal.getsignal(signal.SIGTERM)
+        try:
+            with self.assertRaises(SystemExit):
+                bq.lemonade_turn(next(iter(jobs[0]["fits"])))
+        finally:
+            bq._run = old
+            signal.signal(signal.SIGTERM, old_handler)
+        self.assertEqual(STATE["strata"], "qwen3.8-flash-next-iq3_s")
+        self.assertFalse(os.path.exists(bq._marker_path()))
+
+    def test_failed_restore_backs_off_then_gives_up(self):
+        bq = self.bq
+        log = self._turn_rig()
+        STATE.update(strata=None, lemonade_up=True, lemonade="x")
+        with open(bq._marker_path(), "w") as f:
+            json.dump({"pid": 999999, "model": "k", "restore": "strata-model nothing", "started": time.time()}, f)
+        bq.finish_dead_turn()
+        bq.finish_dead_turn()                    # within 5 min: not tried again
+        self.assertEqual(sum(l.startswith("strata-model nothing") for l in open(log)), 1)
+        m = json.load(open(bq._marker_path()))
+        self.assertEqual(m["tries"], 1)
+        self.assertFalse(bq.last_turn()["restored"])
+        self.assertIsNone(bq.lemonade_plan([], {"server": "strata"}, bq._policy()))   # no new turn meanwhile
+        m.update(tries=bq.DEAD_TURN_TRIES, next_try=0)
+        with open(bq._marker_path(), "w") as f:
+            json.dump(m, f)
+        bq.finish_dead_turn()                    # given up: left for Vye
+        self.assertEqual(sum(l.startswith("strata-model nothing") for l in open(log)), 1)
+
+    def test_live_turn_lock_stops_the_dead_turn_finisher(self):
+        bq = self.bq
+        log = self._turn_rig()
+        with open(bq._marker_path(), "w") as f:
+            json.dump({"pid": 999999, "model": "k", "restore": "strata-model qwen", "started": time.time()}, f)
+        held = bq._turn_lock(block=True)
+        try:
+            bq.finish_dead_turn()
+        finally:
+            held.close()
+        self.assertFalse(os.path.exists(log))   # nothing ran: the turn still holds its lock
+
+    def test_cancel_in_turn_clears_flag_and_spares_the_turn(self):
+        bq = self.bq
+        j = self.job(status="running", pid=os.getpid(), in_turn=True)
+        bq.cancel(j["id"])                       # must not SIGTERM this (the turn's) process
+        j = bq.load(j["id"])
+        self.assertEqual(j["status"], "cancelled")
+        self.assertFalse(j["in_turn"])
 
     def test_strata_activity_is_shown(self):
         bq = self.bq

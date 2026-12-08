@@ -292,7 +292,10 @@ def strata_fallback(task, ctx, fits, policy, lab=None):
     strata = [(k, r, sc) for k, (r, sc) in cands if policy["models"].get(k, {}).get("server") == "strata"]
     if not strata:
         return {}, None
-    best_lemon = max(sc[0] for k, (r, sc) in cands if k in fits)
+    lemon = [sc[0] for k, (r, sc) in cands if k in fits]
+    if not lemon:
+        return {}, None
+    best_lemon = max(lemon)
     gain = best_lemon / strata[0][2][0] if strata[0][2][0] else None
     return {k: mr.thinking_on(r) for k, r, sc in strata}, gain
 
@@ -931,8 +934,9 @@ def cancel(job_id):
     if job.get("status") not in OPEN:
         return job
     pid = job.get("pid")
-    job = update(job_id, status="cancelled", finished=time.time())
-    if pid and _alive(pid) and not job.get("in_turn"):    # a Lemonade turn's process must finish its restore
+    in_turn = job.get("in_turn")
+    job = update(job_id, status="cancelled", finished=time.time(), in_turn=False)
+    if pid and _alive(pid) and not in_turn:    # a Lemonade turn's process must finish its restore
         try:
             os.killpg(int(pid), signal.SIGTERM)   # the worker leads its own session: it and its children only
         except OSError:
@@ -1022,6 +1026,8 @@ def lemonade_plan(jobs, state, policy, now=None, idle_for=0):
     The time saved against the swap cost is still worked out and logged with each turn.
     Never within min_gap_s of the last turn, and only when Strata's model can be put back with strata-model.
     {"model", "load_name", "jobs", "why", "restore"}."""
+    if os.path.exists(_marker_path()):
+        return None             # a turn hasn't put Strata back yet; never start another
     now = now or time.time()
     t = turn_settings(policy)
     if state.get("server") != "strata":
@@ -1072,6 +1078,21 @@ def _marker_path():
     return os.path.join(jobs_dir(), "lemonade-turn.json")
 
 
+def _turn_lock(block):
+    """An exclusive lock a Lemonade turn holds for its whole life (the kernel drops it if the process dies).
+    Returns the open file, or None if someone else holds it and block is False."""
+    f = open(os.path.join(jobs_dir(), "lemonade-turn.lock"), "a")
+    try:
+        fcntl.flock(f, fcntl.LOCK_EX | (0 if block else fcntl.LOCK_NB))
+        return f
+    except OSError:
+        f.close()
+        return None
+
+
+DEAD_TURN_TRIES = 3
+
+
 def _strata_scope(cmd):
     """Start Strata's model in its own systemd scope, so it outlives the dispatcher (and whatever started it)."""
     run = shutil.which("systemd-run")
@@ -1102,6 +1123,13 @@ def _restore(rec, restore, env):
         except OSError:
             pass
     else:
+        try:
+            m = json.load(open(_marker_path()))
+            m.update(tries=m.get("tries", 0) + 1, next_try=time.time() + 300)
+            with open(_marker_path(), "w") as f:
+                json.dump(m, f)
+        except (OSError, ValueError):
+            pass
         r = out.get("r")
         rec["restore_error"] = (((r.stderr or "") + (r.stdout or ""))[-400:] if r else "") or "; ".join(rec.get("restore_steps", []))
 
@@ -1113,8 +1141,18 @@ def finish_dead_turn():
         m = json.load(open(_marker_path()))
     except (OSError, ValueError):
         return
-    if _alive(m.get("pid")):
-        return
+    if m.get("tries", 0) >= DEAD_TURN_TRIES or time.time() < m.get("next_try", 0):
+        return                      # given up (the queue and dashboard say so), or waiting before trying again
+    lock = _turn_lock(block=False)
+    if lock is None:
+        return                      # the turn (or another dispatcher finishing it) is still running
+    try:
+        _finish_dead_turn(m)
+    finally:
+        lock.close()
+
+
+def _finish_dead_turn(m):
     t = turn_settings(_policy())
     rec = {"model": m.get("model"), "started": m.get("started"), "ran": [], "left": [], "outcome": "finished a dead turn"}
     env = dict(os.environ, STRATA_GATE_INSIDE="switch", STRATA_GATE_WHO=t["who"])
@@ -1125,6 +1163,15 @@ def finish_dead_turn():
         rec["restore_error"] = f"{type(e).__name__}: {e}"[:300]
         rec["restored"] = False
     rec["ended"] = time.time()
+    if not rec.get("restored"):
+        try:
+            tries = json.load(open(_marker_path())).get("tries", 0)
+        except (OSError, ValueError):
+            tries = m.get("tries", 0) + 1
+            m.update(tries=tries, next_try=time.time() + 300)
+            with open(_marker_path(), "w") as f:
+                json.dump(m, f)
+        rec["outcome"] += f" (try {tries} of {DEAD_TURN_TRIES})"
     _turn_log(rec)
 
 
@@ -1138,6 +1185,8 @@ def lemonade_turn(key):
     policy = _policy()
     t = turn_settings(policy)
     rec = {"model": key, "started": time.time(), "ran": [], "left": [], "outcome": None}
+    lock = _turn_lock(block=True)       # kept open until this process exits; see finish_dead_turn
+    stopped = None
     def on_term(*_):
         raise SystemExit("stopped by SIGTERM")         # so the finally below still puts Strata back
     signal.signal(signal.SIGTERM, on_term)
@@ -1197,6 +1246,8 @@ def lemonade_turn(key):
                     rec["outcome"] = "done" if time.time() < stop_at else "time limit"
                 except BaseException as e:
                     rec["outcome"] = f"failed: {type(e).__name__}: {e}"[:300]
+                    if not isinstance(e, Exception):
+                        stopped = e         # SIGTERM or Ctrl-C: put Strata back and log first, then stop
                 finally:
                     _restore(rec, restore, env)
                     rec["held_s"] = round(time.time() - begun)
@@ -1210,7 +1261,10 @@ def lemonade_turn(key):
         except (OSError, ValueError):
             pass
     rec["ended"] = time.time()
-    return _turn_log(rec)
+    _turn_log(rec)
+    if stopped:
+        raise stopped
+    return rec
 
 
 def _turn_log(rec):
@@ -1337,7 +1391,8 @@ def main(argv=None):
         if a.cmd == "_run":
             return _run(a.id, a.where, a.model, a.think == "1")
         if a.cmd == "_lemonade_turn":
-            return lemonade_turn(a.model)
+            lemonade_turn(a.model)
+            return 0
         if a.cmd == "submit":
             job = submit(a.prompt, a.who, a.think, a.yesno, a.file, a.image, a.max_tokens, a.cloud_ok, a.desc,
                          a.continue_from, a.task)
