@@ -463,6 +463,18 @@ class BatchUnits(unittest.TestCase):
         self.assertTrue(j["handoff"]["auto"])
         self.assertIn("Task: Sum up the log", j["handoff"]["note"])
         self.assertIn("Done by: m on strata", j["handoff"]["note"])
+        self.assertIn("the worker stopped", j["handoff"]["by"])
+        # The model's note request fails: the plain note says why.
+        old = bq.run_strata
+        def boom(job, model_id, think):
+            raise bq.Retry("Strata now has nothing loaded")
+        bq.run_strata = boom
+        try:
+            n = bq.write_note({"prompt": "p", "description": "d"}, "ans", "strata", "m", {"server": "strata", "model": "m"})
+        finally:
+            bq.run_strata = old
+        self.assertTrue(n["auto"])
+        self.assertIn("Retry: Strata now has nothing loaded", n["by"])
         self.job(id="f" * 12, status="done", answer="x", finished=time.time() - 3 * 86400)
         bq.cleanup()
         ids = {j["id"] for j in bq.all_jobs()}

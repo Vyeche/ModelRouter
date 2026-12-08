@@ -160,7 +160,8 @@ def _settle(job):
                      error=None if tries < MAX_TRIES else "the worker stopped without an answer",
                      **({} if tries < MAX_TRIES else {"finished": now}))
     if job.get("status") == "done" and job.get("handoff_pending") and not _alive(job.get("pid")):
-        job = update(job["id"], handoff=plain_note(job, job.get("answer") or ""), handoff_pending=False)
+        job = update(job["id"], handoff=plain_note(job, job.get("answer") or "", why="the worker stopped"),
+                     handoff_pending=False)
     if job.get("status") == "waiting" and now - job.get("created", now) > MAX_WAIT_S:
         job = update(job["id"], status="expired", finished=now,
                      error=f"no suitable model was loaded within {MAX_WAIT_S // 3600} h ({job.get('waiting_for')})")
@@ -450,20 +451,20 @@ def note_prompt(job, answer):
             + f"\n\n## Your answer\n{_trim(answer, 6000)}")
 
 
-def plain_note(job, answer, ran_on=None):
-    """A note made from the job itself, when the model couldn't write one."""
+def plain_note(job, answer, ran_on=None, why=None):
+    """A note made from the job itself, when the model couldn't write one (why says what went wrong)."""
     ro = ran_on or job.get("ran_on") or {}
     lines = [f"Task: {job.get('description') or _trim(job.get('prompt'), 200)}",
              f"Done by: {ro.get('model') or '?'} on {ro.get('server') or '?'}"]
     if job.get("files"):
         lines.append("Files: " + ", ".join(job["files"]))
     lines.append("Answer starts: " + _trim(" ".join((answer or "").split()), 600))
-    return {"note": "\n".join(lines), "by": "plain (the model couldn't write one)", "auto": True,
-            "written": time.time()}
+    return {"note": "\n".join(lines), "by": "plain (the model couldn't write one" + (f": {why}" if why else "") + ")",
+            "auto": True, "why": why, "written": time.time()}
 
 
-def write_note(job, answer, where, model_id):
-    """Ask the model that answered for a handoff note; a plain one if it can't."""
+def write_note(job, answer, where, model_id, ran_on=None):
+    """Ask the model that answered for a handoff note; a plain one, saying why, if it can't."""
     ask = dict(job, prompt=note_prompt(job, answer), files=[], images=[], yesno=False, think=False,
                max_tokens=NOTE_TOKENS)
     try:
@@ -475,9 +476,10 @@ def write_note(job, answer, where, model_id):
             note, used, _ = run_cloud(ask)
         if note and note.strip():
             return {"note": note.strip()[:4000], "by": used, "auto": False, "written": time.time()}
-    except Exception:
-        pass
-    return plain_note(job, answer)
+        why = "empty answer"
+    except Exception as e:   # never fail a finished job over its note; keep the reason instead
+        why = f"{type(e).__name__}: {e}"[:200]
+    return plain_note(job, answer, ran_on, why)
 
 
 # ---------------------------------------------------------------- runners ----
@@ -698,9 +700,7 @@ def _run(job_id, where, model_id, think):
         update(job_id, status="done", answer=answer, finished=time.time(), ran_on=ran_on, handoff_pending=want_note)
         if want_note:
             # From the prompt as run (with the earlier note), so the note carries the whole chain forward.
-            note = write_note(job, answer, where, used if where != "nvidia" else "")
-            if note.get("auto"):
-                note = plain_note(asked, answer, ran_on)
+            note = write_note(job, answer, where, used if where != "nvidia" else "", ran_on)
             update(job_id, handoff=note, handoff_pending=False)
         return 0
     except CloudBusy as e:
