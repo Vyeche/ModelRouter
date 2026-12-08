@@ -13,7 +13,8 @@ a matching Origin and a custom request header (no cross-site requests).
 
 Shows: Strata's and Lemonade's loaded model and state; waiting jobs per model (to judge whether a switch is
 worth it); every job with what it waits for or where it ran, its prompt and answer; the cloud skip list.
-The only action is cancel. It never switches models. Standard library only.
+Actions: cancel, move a waiting job (run next, up, down) and run a finished job again. It never switches models.
+Standard library only.
 """
 import argparse
 import hmac
@@ -75,7 +76,9 @@ def gate_state():
     try:
         g = bq.gate()
         s = g.status()
-        recent = g.history(15) if hasattr(g, "history") else []
+        recent = g.history(200) if hasattr(g, "history") else []
+        hour = time.time() - 3600
+        recent = [r for i, r in enumerate(recent) if i < 15 or (r.get("ended") or 0) > hour]
     except Exception:
         return None
     keep = ("who", "kind", "reason", "cmd", "queued", "started", "ended", "outcome")
@@ -100,6 +103,84 @@ def strata_detail():
         return out
     except Exception:
         return None
+
+
+def _median(xs):
+    xs = sorted(x for x in xs if x is not None and x >= 0)
+    if not xs:
+        return None
+    m = len(xs) // 2
+    return xs[m] if len(xs) % 2 else (xs[m - 1] + xs[m]) / 2
+
+
+def stats(now=None):
+    """'How it's working': counts and medians over finished jobs, for the last 24 h, 7 days and all time.
+    Refused jobs (code reviews and the like) are the policy working, so they aren't counted as failures."""
+    now = now or time.time()
+    recs = bq.stats_records() if hasattr(bq, "stats_records") else []
+    out = {"since": min((r.get("created") or now for r in recs), default=None)}
+    for name, span in (("day", 86400), ("week", 7 * 86400), ("all", None)):
+        rs = [r for r in recs if span is None or (r.get("finished") or r.get("created") or 0) > now - span]
+        done = [r for r in rs if r.get("status") == "done"]
+        bad = [r for r in rs if r.get("status") in ("failed", "expired")]
+        ran = [r for r in rs if r.get("started")]
+        local = [r for r in done if r.get("server") in ("strata", "lemonade")]
+        runs = [r["finished"] - r["started"] for r in done if r.get("started") and r.get("finished")]
+        out[name] = {
+            "done": len(done), "failed": len(bad), "refused": sum(r.get("status") == "refused" for r in rs),
+            "cancelled": sum(r.get("status") == "cancelled" for r in rs), "total": len(rs),
+            "success": len(done) / (len(done) + len(bad)) if done or bad else None,
+            "local": len(local) / len(done) if done else None,
+            "cloud": len(done) - len(local),
+            "wait_median": _median([r["started"] - r["created"] for r in ran if r.get("created")]),
+            "run_median": _median(runs),
+            "retried": sum((r.get("tries") or 0) > 0 for r in done + bad) / len(done + bad) if done or bad else None,
+            "handed_off": sum(runs),
+            "local_tokens": round(sum(r.get("answer_chars") or 0 for r in local) / 4),
+            "chains": sum((r.get("step") or 0) >= 2 for r in rs),
+            "callers": len({r.get("who") for r in rs if r.get("who")}),
+            "by_who": _mix(rs, lambda r: (r.get("who") or "?").replace(" (batch)", "")),
+            "by_server": _mix(done, lambda r: r.get("server") or "?"),
+            "buckets": _buckets(rs, now, span, out["since"]),
+        }
+    return out
+
+
+def _mix(rs, key, top=6):
+    """[[name, count], ...] biggest first; the rest folded into 'others'."""
+    counts = {}
+    for r in rs:
+        counts[key(r)] = counts.get(key(r), 0) + 1
+    items = sorted(counts.items(), key=lambda kv: -kv[1])
+    if len(items) > top:
+        items = items[:top - 1] + [("others", sum(n for _, n in items[top - 1:]))]
+    return [list(kv) for kv in items]
+
+
+def _buckets(rs, now, span, since):
+    """Jobs per hour (24 h) or per day (longer), by outcome: {"step": seconds, "start": t, "rows": [[done, failed, refused, run_s], ...]}."""
+    if span == 86400:
+        step, n = 3600, 24
+    else:
+        step = 86400
+        n = 7 if span else max(1, min(60, int((now - (since or now)) // step) + 1))
+    start = (now // step + 1) * step - n * step if step == 3600 else now - n * step
+    rows = [[0, 0, 0, 0.0] for _ in range(n)]
+    for r in rs:
+        t = r.get("finished") or r.get("created")
+        if not t or t < start:
+            continue
+        i = min(n - 1, int((t - start) // step))
+        st = r.get("status")
+        if st == "done":
+            rows[i][0] += 1
+            if r.get("started") and r.get("finished"):
+                rows[i][3] += r["finished"] - r["started"]
+        elif st in ("failed", "expired"):
+            rows[i][1] += 1
+        elif st == "refused":
+            rows[i][2] += 1
+    return {"step": step, "start": start, "rows": rows}
 
 
 def state():
@@ -153,6 +234,7 @@ def state():
         "batch_rule": policy.get("batch_rule", ""),
         "jobs": out_jobs,
         "waiting_count": len(waiting),
+        "stats": stats(),
     }
 
 
@@ -203,7 +285,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Referrer-Policy", "same-origin")
         self.send_header("Content-Security-Policy",
                          "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
-                         "connect-src 'self'; img-src data:; base-uri 'none'; form-action 'self'; "
+                         "connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'self'; "
                          "frame-ancestors 'none'")
         self.end_headers()
         self.wfile.write(data)
@@ -213,6 +295,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(421, '{"error": "wrong host"}')
         if self.path == "/login":
             return self._send(200, LOGIN.replace("{msg}", ""), "text/html")
+        if self.path in ("/favicon.svg", "/favicon.ico"):    # no secrets in a logo: no sign-in needed
+            return self._send(200, LOGO_SVG, "image/svg+xml")
         if not self._authed():
             if self.path.startswith("/api/"):
                 return self._send(401, '{"error": "sign in again"}')
@@ -297,9 +381,17 @@ def main(argv=None):
     return serve(a.port, a.local_only)
 
 
+# The mark: three jobs in line, the first one (amber) taking its turn.
+LOGO_SVG = ("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'>"
+            "<rect width='32' height='32' rx='8' fill='#242424'/>"
+            "<rect x='7' y='8' width='18' height='4.5' rx='2.25' fill='#e67e00'/>"
+            "<rect x='7' y='14' width='13' height='4.5' rx='2.25' fill='#9fb4d6'/>"
+            "<rect x='7' y='20' width='8' height='4.5' rx='2.25' fill='#9fb4d6' fill-opacity='.55'/></svg>")
+
 LOGIN = r"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Batch queue: sign in</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <style>
 :root { color-scheme: dark; }
 body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #1b1b1b; color: #e8e8e8;
@@ -334,6 +426,7 @@ PAGE = r"""<!DOCTYPE html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Batch queue</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <style>
 :root {
   --bg: #1b1b1b; --panel: #242424; --panel-2: #2b2b2b; --line: #383838; --line-2: #464646;
@@ -342,6 +435,7 @@ PAGE = r"""<!DOCTYPE html>
   --ok: #6cc788; --ok-soft: rgba(108,199,136,.13);
   --bad: #f07a6e; --bad-soft: rgba(240,122,110,.13);
   --wait: #9fb4d6; --wait-soft: rgba(159,180,214,.12);
+  --relay: #c49be8; --switch: #e8c76a;
   --radius: 10px;
   --sans: "Fira Sans", "Open Sans", system-ui, sans-serif;
   --mono: "Fira Mono", ui-monospace, monospace;
@@ -369,8 +463,12 @@ h1 { margin: 0; font-size: 1.2rem; font-weight: 600; letter-spacing: -.01em; }
 .fresh.stale { color: var(--bad); }
 
 main { max-width: 1240px; margin: 0 auto; padding: 24px 24px 64px; display: grid; gap: 28px;
-  grid-template-columns: minmax(0, 1fr) 300px; align-items: start; }
-@media (max-width: 960px) { main { grid-template-columns: 1fr; } aside { order: -1; } }
+  grid-template-columns: minmax(0, 1fr) 340px; align-items: start; }
+@media (max-width: 960px) { main { grid-template-columns: minmax(0, 1fr); } aside { position: static; } }
+@media (max-width: 640px) {
+  .srv.strata .m { display: none; } .top-in { gap: 10px 16px; padding: 12px 16px; } main { padding: 16px 16px 48px; }
+  .servers { order: 3; flex-basis: 100%; } .fresh { margin-left: auto; }
+}
 
 h2 { margin: 0 0 10px; font-size: .95rem; font-weight: 600; color: var(--text); }
 .sub { margin: -6px 0 12px; font-size: .84rem; color: var(--muted); max-width: 60ch; }
@@ -397,15 +495,15 @@ h2 { margin: 0 0 10px; font-size: .95rem; font-weight: 600; color: var(--text); 
   font-variant-numeric: tabular-nums; white-space: nowrap; }
 
 .pill { display: inline-flex; align-items: center; gap: 6px; padding: 2px 9px; border-radius: 999px;
-  font-size: .78rem; font-weight: 500; width: fit-content; }
+  font-size: .78rem; font-weight: 500; width: fit-content; color: var(--muted); background: rgba(255,255,255,.06); }
 .pill::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
 .s-waiting { color: var(--wait); background: var(--wait-soft); }
 .s-running { color: var(--accent-text); background: var(--accent-soft); }
-.s-running::before { animation: pulse 1.4s ease-out infinite; }
+.s-running::before { animation: ring 1.4s ease-out infinite; }
 .s-done { color: var(--ok); background: var(--ok-soft); }
 .s-failed, .s-expired { color: var(--bad); background: var(--bad-soft); }
 .s-refused, .s-cancelled { color: var(--muted); background: rgba(255,255,255,.06); }
-@keyframes pulse { 0% { box-shadow: 0 0 0 0 rgba(255,165,61,.5); } 100% { box-shadow: 0 0 0 6px rgba(255,165,61,0); } }
+@keyframes ring { 0% { box-shadow: 0 0 0 0 rgba(255,165,61,.5); } 100% { box-shadow: 0 0 0 6px rgba(255,165,61,0); } }
 @media (prefers-reduced-motion: reduce) { .s-running::before { animation: none; } * { transition: none !important; } }
 
 .btn { background: transparent; border: 1px solid var(--line-2); border-radius: 7px; padding: 4px 10px;
@@ -418,6 +516,9 @@ h2 { margin: 0 0 10px; font-size: .95rem; font-weight: 600; color: var(--text); 
 .acts { display: flex; gap: 6px; }
 .place { font-size: .74rem; color: var(--faint); font-variant-numeric: tabular-nums; margin-top: 4px; }
 .title { font-weight: 500; }
+button.title { display: block; max-width: 100%; padding: 0; border: 0; background: none; text-align: left; cursor: pointer; font: inherit; font-weight: 500; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+h3.h { margin: 0 0 10px; font-size: .95rem; font-weight: 600; color: var(--text); }
 .title.from-prompt { font-weight: 400; color: var(--muted); }
 .meta .chain { color: var(--accent-text); }
 .live { margin-top: 6px; font-size: .8rem; color: var(--accent-text); font-variant-numeric: tabular-nums; }
@@ -425,18 +526,28 @@ h2 { margin: 0 0 10px; font-size: .95rem; font-weight: 600; color: var(--text); 
 .live .fill { background: var(--accent); }
 
 .detail { padding: 4px 16px 16px 134px; display: grid; gap: 12px; }
-@media (max-width: 640px) { .row { grid-template-columns: 1fr auto; } .row > .pill { grid-column: 1 / -1; } .detail { padding-left: 16px; } }
+@media (max-width: 640px) {
+  .row { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "s r" "m m"; gap: 8px 12px; padding: 12px 14px; }
+  .row > :nth-child(1) { grid-area: s; display: flex; align-items: center; gap: 8px; }
+  .row > :nth-child(1) .place { margin-top: 0; }
+  .row > :nth-child(2) { grid-area: m; }
+  .row > .right { grid-area: r; }
+  .detail { padding-left: 14px; padding-right: 14px; }
+}
 .detail h3 { margin: 0 0 4px; font-size: .78rem; font-weight: 600; color: var(--muted); }
 pre { margin: 0; padding: 12px 14px; background: var(--bg); border: 1px solid var(--line); border-radius: 8px;
-  font: .82rem/1.55 var(--mono); white-space: pre-wrap; word-break: break-word; max-height: 420px; overflow: auto;
+  font: .82rem/1.55 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; max-height: min(65vh, 640px); overflow: auto;
   scrollbar-color: var(--line-2) var(--bg); }
 .err { color: var(--bad); }
-.note { margin: 0; font-size: .84rem; color: var(--muted); }
+.note { margin: 0; font-size: .84rem; color: var(--muted); overflow-wrap: anywhere; }
+.meta > span, .banner { overflow-wrap: anywhere; min-width: 0; }
+.meta .clip { max-width: 32ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .empty { padding: 36px 24px; text-align: center; color: var(--muted); font-size: .9rem; }
+.empty code { white-space: nowrap; }
 .empty code, .side code { font-family: var(--mono); font-size: .8rem; background: var(--panel-2); padding: 1px 6px; border-radius: 5px; color: var(--text); }
 
-aside { display: grid; gap: 24px; position: sticky; top: 76px; }
+aside { display: grid; grid-template-columns: minmax(0, 1fr); gap: 24px; position: sticky; top: 76px; min-width: 0; }
 .box { border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); padding: 14px 16px; }
 .box h2 { margin-bottom: 8px; }
 .bars { display: grid; gap: 10px; }
@@ -448,67 +559,271 @@ aside { display: grid; gap: 24px; position: sticky; top: 76px; }
 .loaded .fill { background: var(--accent); }
 .tag { font-size: .72rem; color: var(--accent-text); margin-left: 6px; font-family: var(--sans); }
 .side { font-size: .84rem; color: var(--muted); margin: 0; }
-.list { margin: 0; padding: 0; list-style: none; display: grid; gap: 6px; font-size: .82rem; }
+.list { margin: 0; padding: 0; list-style: none; display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; font-size: .82rem; }
 .list li { display: flex; justify-content: space-between; gap: 8px; }
 .list .mono { color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .list .t { color: var(--faint); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .list .t.on { color: var(--accent-text); }
 .list .t.warn { color: var(--bad, #f07a6e); }
 .srv.busy { border-color: rgba(230,126,0,.55); }
-.srv.busy .dot { background: var(--accent); animation: pulse 1.6s ease-in-out infinite; }
-@keyframes pulse { 50% { opacity: .35; } }
-@media (prefers-reduced-motion: reduce) { .srv.busy .dot { animation: none; } }
-.banner { grid-column: 1 / -1; padding: 10px 14px; border: 1px solid rgba(240,122,110,.45); background: var(--bad-soft);
+.srv.busy { background: var(--accent-soft); color: var(--text); }
+.srv.busy .dot { background: var(--accent); animation: blink 1.6s ease-in-out infinite; }
+@keyframes blink { 50% { opacity: .35; } }
+@media (prefers-reduced-motion: reduce) { .srv.busy .dot, .tl b.live { animation: none; } }
+.srv.strata { color: var(--text); padding-right: 14px; }
+.srv { white-space: nowrap; min-width: 0; max-width: 100%; }
+.srv .state { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.srv .state { font-weight: 600; }
+.srv .c { color: var(--muted); font-variant-numeric: tabular-nums; }
+.srv .sep { width: 1px; height: 14px; background: var(--line-2); }
+.srv.free { border-color: rgba(108,199,136,.45); background: var(--ok-soft); }
+.srv.free .dot { background: var(--ok); }
+.srv.down { border-color: rgba(240,122,110,.45); }
+.srv.down .dot { background: var(--bad); }
+.srv.lemon.on { border-color: var(--line-2); background: var(--panel); }
+.srv.lemon.on .dot { background: var(--wait); box-shadow: none; }
+
+.tl-sum { margin: 0 0 8px; font-size: .84rem; color: var(--muted); }
+.tl-sum b { color: var(--text); font-weight: 500; font-variant-numeric: tabular-nums; }
+.tl { display: flex; align-items: flex-end; gap: 1px; height: 40px; padding: 4px 4px 0; border: 1px solid var(--line);
+  border-radius: 6px; overflow: hidden;
+  background: var(--bg) repeating-linear-gradient(to right, transparent 0 calc(100% / 6 - 1px), var(--line) calc(100% / 6 - 1px) calc(100% / 6)); }
+.tl b { flex: 1; min-width: 0; border-radius: 2px 2px 0 0; }
+.tl b.idle { height: 2px; background: var(--line); border-radius: 1px; }
+.tl b.live { animation: blink 1.6s ease-in-out infinite; }
+.tl-axis { display: flex; justify-content: space-between; margin-top: 4px; font-size: .72rem; color: var(--faint);
+  font-variant-numeric: tabular-nums; }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 8px 0 14px; padding: 0; list-style: none; font-size: .76rem; color: var(--muted); }
+.legend li { display: flex; align-items: center; gap: 6px; }
+.kd { width: 8px; height: 8px; border-radius: 2px; flex: none; }
+.k-batch { background: var(--wait); } .k-relay { background: var(--relay); } .k-switch { background: var(--switch); }
+.k-fail { background: var(--bad); } .k-live { background: var(--accent); }
+.list .who { display: flex; align-items: center; gap: 8px; min-width: 0; overflow: hidden; }
+.list .who .mono, .list li > .mono { min-width: 0; }
+.list .x { color: var(--faint); font-size: .74rem; font-variant-numeric: tabular-nums; }
+.list .t .ran { color: var(--faint); }
+.list .t .when { color: var(--muted); }
+
+.link { background: none; border: 0; padding: 0; font: inherit; color: var(--accent-text); cursor: pointer; text-align: left;
+  text-decoration: underline; text-underline-offset: 3px; text-decoration-color: rgba(255,165,61,.35);
+  transition: text-decoration-color .15s ease-out; }
+.link:hover { text-decoration-color: currentColor; }
+.job.flash > .row { animation: flash 1.4s cubic-bezier(.16,1,.3,1); }
+@keyframes flash { from { background: rgba(230,126,0,.28); } }
+pre .nh { display: inline-block; margin-top: 2px; color: var(--accent-text); font: 600 .8rem/1.55 var(--sans); }
+pre .nh.first { margin-top: 0; }
+.empty .last { margin: 14px 0 0; font-size: .84rem; color: var(--faint); }
+.empty .last .link { color: var(--muted); text-decoration-color: var(--line-2); }
+.banner { width: calc(100% - 48px); max-width: 1192px; margin: 16px auto 0; padding: 10px 14px; border: 1px solid rgba(240,122,110,.45); background: var(--bad-soft);
   border-radius: var(--radius); color: var(--text); font-size: .88rem; }
+
+/* ---- header: brand, views, live dot */
+.brand { display: flex; align-items: center; gap: 10px; color: inherit; text-decoration: none; }
+.brand img { display: block; border-radius: 7px; }
+.views { display: flex; gap: 2px; padding: 3px; border: 1px solid var(--line); border-radius: 9px; background: var(--panel); }
+.views a { padding: 4px 12px; border-radius: 6px; color: var(--muted); text-decoration: none; font-size: .88rem;
+  transition: background .15s ease-out, color .15s ease-out; }
+.views a:hover { color: var(--text); }
+.views a[aria-current="page"] { background: var(--panel-2); color: var(--text); box-shadow: inset 0 -2px 0 var(--accent); }
+.fresh::before { content: ""; display: inline-block; width: 7px; height: 7px; margin-right: 7px; border-radius: 50%;
+  background: var(--ok); vertical-align: 1px; }
+.fresh.stale::before { background: var(--bad); }
+
+main.single { display: block; max-width: 1240px; }
+main[hidden] { display: none; }
+h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing: -.01em; }
+.today { margin: 0 0 14px; font-size: .86rem; color: var(--muted); }
+.today b { color: var(--text); font-weight: 500; font-variant-numeric: tabular-nums; }
+.today a { color: var(--accent-text); text-underline-offset: 3px; text-decoration-color: rgba(255,165,61,.35); }
+.foot { margin: 18px 0 0; font-size: .82rem; color: var(--faint); max-width: 90ch; }
+.foot a, .help a { color: var(--accent-text); text-underline-offset: 3px; }
+
+/* ---- stats */
+.st-head { display: flex; justify-content: space-between; align-items: flex-end; gap: 16px; flex-wrap: wrap; margin-bottom: 18px; }
+.range { display: flex; gap: 2px; padding: 3px; border: 1px solid var(--line); border-radius: 9px; background: var(--panel); }
+.range button { border: 0; background: none; padding: 5px 12px; border-radius: 6px; color: var(--muted); cursor: pointer;
+  font-size: .86rem; font-variant-numeric: tabular-nums; transition: background .15s ease-out, color .15s ease-out; }
+.range button:hover { color: var(--text); }
+.range button[aria-pressed="true"] { background: var(--panel-2); color: var(--text); box-shadow: inset 0 -2px 0 var(--accent); }
+.kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border: 1px solid var(--line); border-radius: var(--radius);
+  background: var(--panel); overflow: hidden; }
+.kpi { padding: 14px 16px 12px; border-left: 1px solid var(--line); min-width: 0; }
+.kpi:first-child { border-left: 0; }
+.kpi .lbl, .mini .lbl { font-size: .8rem; color: var(--muted); display: flex; align-items: center; gap: 4px; }
+.kpi .val { margin-top: 4px; font-size: 1.6rem; font-weight: 600; letter-spacing: -.01em; font-variant-numeric: tabular-nums; line-height: 1.2; }
+.kpi .val.bad, .mini .val.bad { color: var(--bad); }
+.kpi .val.warn, .mini .val.warn { color: var(--switch); }
+.kpi .det { font-size: .78rem; color: var(--faint); margin-top: 2px; font-variant-numeric: tabular-nums; }
+.kpi svg.spark { display: block; width: 100%; height: 30px; margin-top: 8px; overflow: visible; }
+.spark path.area { fill: var(--accent-soft); } .spark path.line { fill: none; stroke: var(--accent); stroke-width: 1.5; vector-effect: non-scaling-stroke; }
+.minis { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); margin-top: 12px; border: 1px solid var(--line);
+  border-radius: var(--radius); background: var(--panel); overflow: hidden; }
+.mini { padding: 10px 14px; border-left: 1px solid var(--line); min-width: 0; }
+.mini:first-child { border-left: 0; }
+.mini .val { margin-top: 2px; font-size: 1.05rem; font-weight: 600; font-variant-numeric: tabular-nums; }
+.st-grid { display: grid; grid-template-columns: minmax(0, 1.7fr) minmax(0, 1fr); gap: 16px; margin-top: 16px; align-items: start; }
+.box-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
+.chart { display: grid; grid-template-columns: 34px minmax(0, 1fr); gap: 0 8px; margin-top: 8px; }
+.chart .y { display: flex; flex-direction: column; justify-content: space-between; height: 170px; font-size: .7rem;
+  color: var(--faint); text-align: right; font-variant-numeric: tabular-nums; }
+.chart .plot { position: relative; height: 170px; display: flex; align-items: flex-end; gap: 3px; border-bottom: 1px solid var(--line-2);
+  background: repeating-linear-gradient(to top, transparent 0 calc(25% - 1px), var(--line) calc(25% - 1px) 25%); }
+.chart .col { flex: 1; min-width: 0; height: 100%; display: flex; flex-direction: column-reverse; border-radius: 3px 3px 0 0; }
+.chart .col:hover { background: rgba(255,255,255,.04); }
+.chart .col i { display: block; width: 100%; min-height: 0; }
+.chart .col i.ok { background: var(--wait); } .chart .col i.fail { background: var(--bad); } .chart .col i.ref { background: var(--line-2); }
+.chart .col i:last-child { border-radius: 3px 3px 0 0; }
+.chart .x { grid-column: 2; display: flex; justify-content: space-between; margin-top: 4px; font-size: .7rem; color: var(--faint);
+  font-variant-numeric: tabular-nums; }
+.mixbar { display: flex; height: 8px; gap: 2px; border-radius: 4px; overflow: hidden; margin: 10px 0 10px; }
+.mixbar i { display: block; min-width: 3px; }
+.mixlist { margin: 0; padding: 0; list-style: none; display: grid; grid-template-columns: minmax(0, 1fr); gap: 5px; font-size: .84rem; }
+.mixlist li { display: grid; grid-template-columns: 10px minmax(0, 1fr) auto 3.2em; gap: 8px; align-items: center; }
+.mixlist .nm { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--mono); font-size: .8rem; }
+.mixlist .n, .mixlist .pc { color: var(--muted); text-align: right; font-variant-numeric: tabular-nums; }
+.c0 { background: var(--wait); } .c1 { background: var(--relay); } .c2 { background: var(--switch); }
+.c3 { background: var(--ok); } .c4 { background: var(--accent); } .c5 { background: var(--faint); }
+@media (max-width: 960px) { .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } .kpi:nth-child(3) { border-left: 0; }
+  .kpi:nth-child(n+3) { border-top: 1px solid var(--line); } .minis { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .mini:nth-child(4) { border-left: 0; } .mini:nth-child(n+4) { border-top: 1px solid var(--line); } .st-grid { grid-template-columns: minmax(0, 1fr); } }
+
+/* ---- help */
+.help .lead { max-width: 75ch; margin: 6px 0 18px; color: var(--muted); }
+.help .lead b { color: var(--text); font-weight: 500; }
+.help-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; align-items: start; }
+@media (max-width: 960px) { .help-grid { grid-template-columns: minmax(0, 1fr); } }
+.help pre { margin: 10px 0; }
+.help code, .help kbd, .today code { font-family: var(--mono); font-size: .8rem; background: var(--panel-2); padding: 1px 6px; border-radius: 5px; color: var(--text); }
+.help kbd { border: 1px solid var(--line-2); border-bottom-width: 2px; }
+.legend-dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 8px 12px; margin: 4px 0 12px; font-size: .86rem; align-items: center; }
+.legend-dl dd { margin: 0; color: var(--muted); }
+.faq { margin-top: 16px; }
+.faq details { border-top: 1px solid var(--line); }
+.faq details:first-of-type { border-top: 0; }
+.faq summary { cursor: pointer; padding: 10px 0; font-weight: 500; list-style: none; display: flex; justify-content: space-between; gap: 12px; }
+.faq summary::-webkit-details-marker { display: none; }
+.faq summary::after { content: "+"; color: var(--faint); font-weight: 400; transition: transform .2s cubic-bezier(.16,1,.3,1); }
+.faq details[open] summary::after { transform: rotate(45deg); }
+.faq details p { margin: 0 0 12px; color: var(--muted); max-width: 75ch; font-size: .9rem; }
+
+/* ---- tooltips and info buttons */
+.box h2 { display: flex; align-items: center; gap: 6px; }
+.info { display: inline-grid; place-items: center; width: 20px; height: 20px; padding: 0; border: 0; border-radius: 50%;
+  background: none; color: var(--faint); cursor: help; }
+.info:hover, .info:focus-visible { color: var(--text); }
+.info svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; }
+#tip { position: fixed; z-index: 10; max-width: 300px; padding: 7px 10px; border: 1px solid var(--line-2); border-radius: 7px;
+  background: #303030; color: var(--text); font-size: .8rem; line-height: 1.45; pointer-events: none;
+  box-shadow: 0 6px 20px rgba(0,0,0,.45); opacity: 0; transform: translateY(2px); transition: opacity .12s ease-out, transform .12s ease-out; }
+#tip.show { opacity: 1; transform: none; }
+@media (max-width: 640px) { .views a { padding: 4px 9px; } .kpi .val { font-size: 1.3rem; } }
 </style>
 </head>
 <body>
 <header class="top"><div class="top-in">
-  <h1>Batch queue</h1>
+  <a class="brand" href="#" aria-label="Batch queue: home"><img src="/favicon.svg" width="26" height="26" alt=""><h1>Batch queue</h1></a>
+  <nav class="views" aria-label="Views">
+    <a href="#" data-view="queue">Queue</a><a href="#stats" data-view="stats">Stats</a><a href="#help" data-view="help">Help</a>
+  </nav>
   <div class="servers" id="servers"></div>
-  <div class="fresh" id="fresh" aria-live="polite">Loading…</div>
+  <div class="fresh" id="fresh">Loading…</div>
+  <div id="sr" class="sr-only" aria-live="polite"></div>
 </div></header>
-<main>
-  <div id="banner" class="banner" hidden></div>
+<div id="banner" class="banner" role="alert" hidden></div>
+<main id="v-queue">
   <section aria-labelledby="jobs-h">
     <h2 id="jobs-h" hidden>Jobs</h2>
+    <p class="today" id="today"></p>
     <div class="tabs" role="tablist" id="tabs"></div>
-    <div class="jobs" id="jobs"><div class="empty">Loading jobs…</div></div>
+    <div class="jobs" id="jobs" role="tabpanel"><div class="empty">Loading jobs…</div></div>
   </section>
   <aside>
     <div class="box">
-      <h2>Strata activity</h2>
-      <p class="side" style="margin-bottom:10px">Every turn through strata-gate: batch jobs, AI Git Bot and other
-        callers through strata-relay, and model switches. One at a time; the rest wait.</p>
+      <h2>Strata activity <button class="info" type="button" data-tip="Every turn on Strata, from any caller. Strata answers one at a time, so this shows who had it and who waited." aria-label="About Strata activity: Every turn on Strata, from any caller. Strata answers one at a time, so this shows who had it and who waited."><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M8 7.2v4M8 4.9v.1"/></svg></button></h2>
+      <p class="side" style="margin-bottom:10px">Everything that used Strata: batch jobs, AI Git Bot reviews, a CI runner
+        runner and model switches. Strata answers one at a time; the rest wait their turn.</p>
       <ul class="list" id="gate-now"></ul>
-      <h2 style="margin-top:14px">Recent</h2>
+      <h3 class="h" style="margin-top:16px">Last hour</h3>
+      <div id="gate-tl"></div>
+      <h3 class="h">Recent turns</h3>
       <ul class="list" id="gate-recent"></ul>
     </div>
     <div class="box">
-      <h2>Waiting per model</h2>
+      <h2>Waiting per model <button class="info" type="button" data-tip="Waiting jobs that need a model other than the loaded one. Enough of them may be worth a model switch; the queue never switches by itself." aria-label="About Waiting per model: Waiting jobs that need a model other than the loaded one. Enough of them may be worth a model switch; the queue never switches by itself."><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M8 7.2v4M8 4.9v.1"/></svg></button></h2>
       <p class="sub" id="rule"></p>
       <div class="bars" id="bars"></div>
     </div>
     <div class="box">
-      <h2>Cloud</h2>
-      <p class="side" style="margin-bottom:10px">Only jobs submitted with <code>cloud_ok</code>. Tried in this order:</p>
+      <h2>Cloud <button class="info" type="button" data-tip="Cloud models, in the order they are tried, for jobs submitted with cloud_ok. A model that just failed sits out for a while under Skipped for now." aria-label="About Cloud: Cloud models, in the order they are tried, for jobs submitted with cloud_ok. A model that just failed sits out for a while under Skipped for now."><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M8 7.2v4M8 4.9v.1"/></svg></button></h2>
+      <p class="side" style="margin-bottom:10px">Only for jobs whose sender allowed the cloud (<code>cloud_ok</code>),
+        when no local model fits them or they have waited 5 minutes. Tried in this order:</p>
       <ol class="list" id="cloud"></ol>
-      <h2 style="margin-top:14px">Skipped for now</h2>
+      <h3 class="h" style="margin-top:14px">Skipped for now</h3>
       <ul class="list" id="skips"></ul>
     </div>
   </aside>
 </main>
+<main id="v-stats" class="single" hidden>
+  <div class="st-head">
+    <div><h2 class="page">How it's working</h2><p class="side" id="st-sub"></p></div>
+    <div class="range" role="group" aria-label="Time range" id="range"></div>
+  </div>
+  <div class="kpis" id="kpis"></div>
+  <div class="minis" id="minis"></div>
+  <div class="st-grid">
+    <section class="box"><div class="box-head"><h3 class="h">Activity</h3><p class="side" id="act-sub"></p></div>
+      <div id="act"></div></section>
+    <section class="box"><h3 class="h">By caller</h3><div id="mix-who"></div>
+      <h3 class="h" style="margin-top:18px">Where they ran</h3><div id="mix-srv"></div></section>
+  </div>
+  <p class="foot" id="st-foot"></p>
+</main>
+<main id="v-help" class="single help" hidden>
+  <h2 class="page">Help</h2>
+  <p class="lead">This page shows the <b>batch queue</b>: side jobs that chats (Claude Code, OMP, OpenCode) hand to the local
+    models on this PC so they can keep working. It also shows who is using <b>Strata</b>, the shared local model server,
+    which answers one request at a time.</p>
+  <div class="help-grid">
+    <section class="box"><h3 class="h">How jobs get here</h3>
+      <p class="side">From a chat, with the model-router MCP tools: <code>submit</code>, then <code>result</code>.
+        From a terminal:</p>
+      <pre>model-router batch submit "Summarise this log" --desc "Log summary"
+model-router batch list
+model-router batch result &lt;job id&gt;</pre>
+      <p class="side">To carry work on, submit a follow-up with <code>continue_from</code> set to the first job's id,
+        once that id has come back.</p></section>
+    <section class="box"><h3 class="h">Reading the queue</h3>
+      <dl class="legend-dl">
+        <dt><span class="pill s-waiting">waiting</span></dt><dd>In line for a model that fits the task.</dd>
+        <dt><span class="pill s-running">running</span></dt><dd>Has a model, or is next in line for Strata.</dd>
+        <dt><span class="pill s-done">done</span></dt><dd>Answered. A handoff note follows for the next step.</dd>
+        <dt><span class="pill s-failed">failed</span></dt><dd>Gave up after its retries. Run again tries anew.</dd>
+        <dt><span class="pill s-refused">refused</span></dt><dd>A task local models do badly, such as code review.</dd>
+        <dt><span class="pill s-expired">expired</span></dt><dd>Waited too long without a model.</dd>
+      </dl>
+      <p class="side">Keys: <kbd>?</kbd> help, <kbd>1</kbd>–<kbd>3</kbd> stats range, arrow keys move between tabs,
+        <kbd>Esc</kbd> back to the queue.</p></section>
+  </div>
+  <section class="box faq"><h3 class="h">Questions</h3><div id="faq"></div></section>
+  <p class="foot">Full documentation: the <a href="https://github.com/Vyeche/ModelRouter/wiki/Home">ModelRouter wiki</a>
+    (<a href="https://github.com/Vyeche/ModelRouter/wiki/Batch-Queue">Batch Queue</a>,
+    <a href="https://github.com/Vyeche/ModelRouter/wiki/Handoff-Notes-and-Chains">Handoff notes and chains</a>,
+    <a href="https://github.com/Vyeche/ModelRouter/wiki/Dashboard">Dashboard</a>,
+    <a href="https://github.com/Vyeche/ModelRouter/wiki/Troubleshooting">Troubleshooting</a>).</p>
+</main>
+<div id="tip" role="tooltip" hidden></div>
 <script>
 "use strict";
 const $ = (id) => document.getElementById(id);
 const OPEN = new Set(["waiting", "running"]);
-let data = null, tab = "active", openIds = new Set(), lastOk = 0, timer = null;
+let view = "queue", data = null, tab = "active", openIds = new Set(), lastOk = 0, timer = null;
 
 function el(tag, attrs, ...kids) {
   const n = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs || {})) {
     if (v == null || v === false) continue;
     if (k === "class") n.className = v; else if (k === "text") n.textContent = v;
+    else if (k === "title") { if (v) { n.dataset.tip = v; n.setAttribute("aria-description", v); } }
     else if (k.startsWith("on")) n.addEventListener(k.slice(2), v); else n.setAttribute(k, v === true ? "" : v);
   }
   for (const c of kids.flat()) if (c != null && c !== false) n.append(c.nodeType ? c : document.createTextNode(String(c)));
@@ -521,41 +836,60 @@ function ago(t) {
   if (s < 3600) return Math.round(s / 60) + " min ago";
   return (s / 3600).toFixed(s < 36000 ? 1 : 0) + " h ago";
 }
+function agoRange(newer, older) {
+  const a = ago(newer), b = ago(older);
+  if (a === b) return a;
+  const [an, au] = a.split(" "), [bn, bu] = b.split(" ");
+  return au === bu ? an + "–" + bn + " " + bu + " ago" : a.replace(" ago", "") + " – " + b;
+}
 function dur(a, b) {
   if (!a || !b) return "";
-  const s = Math.round(b - a);
+  const s = Math.max(0, Math.round(b - a));
   return s < 60 ? s + " s" : s < 3600 ? Math.round(s / 60) + " min" : (s / 3600).toFixed(1) + " h";
 }
 function secs(s) {
   s = Math.round(s || 0);
   return s < 60 ? s + " s" : s < 3600 ? Math.round(s / 60) + " min" : (s / 3600).toFixed(1) + " h";
 }
+function serverNow() {   // the server's clock, moved on by the time since the last refresh (browser clocks can be off)
+  return data.now + (lastOk ? (Date.now() - lastOk) / 1000 : 0);
+}
 function until(t) {
-  const s = Math.max(0, Math.round(t - Date.now() / 1000));
+  const s = Math.max(0, Math.round(t - serverNow()));
   return s < 3600 ? Math.ceil(s / 60) + " min" : (s / 3600).toFixed(1) + " h";
 }
 
+let lastStrataState = null;
 function renderServers() {
   const box = $("servers"); box.replaceChildren();
   const strataOn = data.server === "strata", lemonOn = data.server === "lemonade";
-  const st = data.strata;
-  box.append(
-    el("div", {class: "srv" + (strataOn ? " on" : ""), title: data.detail || ""}, el("span", {class: "dot"}),
-      "Strata", strataOn ? el("b", {text: data.model_id}) : " down",
-      strataOn && st ? " · " + (st.state || "?") + (st.queued ? ", " + st.queued + " queued" : "") : ""),
-    el("div", {class: "srv" + (lemonOn ? " on" : "")}, el("span", {class: "dot"}),
-      "Lemonade", lemonOn ? el("b", {text: data.model_id}) : " nothing loaded"));
-  const g = data.gate;
-  if (g && g.now.length) {
-    const using = g.now.filter(q => q.doing === "using"), waiting = g.now.length - using.length;
-    box.append(el("div", {class: "srv busy", title: "Turns in strata-gate. Everyone else waits for these."},
-      el("span", {class: "dot"}), using.length ? "In use by " : "Waiting: ",
-      el("b", {text: (using.length ? using : g.now).map(q => q.who).join(", ")}),
-      using.length ? " · " + secs(Math.max(...using.map(q => q.seconds || 0))) : "",
-      waiting && using.length ? " · " + waiting + " in line" : ""));
-  } else if (g && strataOn) {
-    box.append(el("div", {class: "srv"}, el("span", {class: "dot"}), "Free: nobody is using Strata"));
+  const st = data.strata, g = data.gate;
+  const now = g ? g.now : [], using = now.filter(q => q.doing === "using"), inLine = now.length - using.length;
+  let cls = "srv strata", state, extra = [];
+  if (using.length) {
+    cls += " busy"; state = "In use by " + using.map(q => shortWho(q.who)).join(", ");
+    extra.push(secs(Math.max(...using.map(q => q.seconds || 0))));
+    if (inLine) extra.push(inLine + " in line");
+  } else if (now.length) {
+    cls += " busy"; state = "Waiting: " + now.map(q => shortWho(q.who)).join(", ");
+  } else if (!strataOn) {
+    cls += " down"; state = "down";
+  } else if (g) {
+    cls += " free"; state = "Free";
+  } else {
+    cls += " on"; state = (st && st.state) || "up";
   }
+  if (strataOn && st && st.queued) extra.push(st.queued + " queued");
+  if (state !== lastStrataState) { if (lastStrataState !== null) $("sr").textContent = "Strata: " + state; lastStrataState = state; }
+  box.append(el("div", {class: cls,
+      title: "Strata: the shared local model server on this PC (one model, one answer at a time). " +
+        (g ? "Its turns go through strata-gate, so everyone else waits. " : "") + (data.detail || "")},
+    el("span", {class: "dot"}), "Strata", el("span", {class: "sep"}), el("span", {class: "state", text: state}),
+    extra.length ? el("span", {class: "c", text: extra.join(" · ")}) : null,
+    strataOn ? el("span", {class: "sep m"}) : null, strataOn ? el("b", {class: "m", text: data.model_id}) : null));
+  box.append(el("div", {class: "srv lemon" + (lemonOn ? " on" : ""),
+      title: "Lemonade: the second local model server, used when the job's best model is one it can load."}, el("span", {class: "dot"}),
+    "Lemonade", lemonOn ? el("b", {text: data.model_id}) : el("span", {class: "c", text: "nothing loaded"})));
   if (data.model_id && !data.loaded_key)
     box.append(el("div", {class: "srv"}, "Not in the lab data: only jobs with an unclear task run"));
 }
@@ -568,8 +902,16 @@ function counts() {
 function renderTabs() {
   const c = counts(), box = $("tabs"); box.replaceChildren();
   for (const [k, label] of [["active", "Waiting and running"], ["finished", "Finished"], ["all", "All"]])
-    box.append(el("button", {class: "tab", role: "tab", "aria-selected": String(tab === k),
-      onclick: () => { tab = k; render(); }}, label, el("span", {class: "n", text: c[k]})));
+    box.append(el("button", {class: "tab", role: "tab", id: "tab-" + k, "aria-controls": "jobs", "aria-selected": String(tab === k),
+      tabindex: tab === k ? "0" : "-1", "data-k": "tab:" + k,
+      onclick: () => { tab = k; render(true); },
+      onkeydown: (e) => {
+        const order = ["active", "finished", "all"], i = order.indexOf(k);
+        const next = {ArrowRight: order[(i + 1) % 3], ArrowLeft: order[(i + 2) % 3], Home: order[0], End: order[2]}[e.key];
+        if (!next) return;
+        e.preventDefault(); tab = next; render(true); $("tab-" + next).focus();
+      }}, label, el("span", {class: "n", text: c[k]})));
+  $("jobs").setAttribute("aria-labelledby", "tab-" + tab);
 }
 
 const VERB = {cancel: "cancel", top: "move", up: "move", down: "move", bottom: "move", retry: "run again"};
@@ -580,7 +922,7 @@ async function act(id, action, btn) {
       body: JSON.stringify({id, action})});
     if (r.status === 401 || r.status === 403) { location.href = "/login"; return; }
     if (!r.ok) throw new Error((await r.json()).error || r.status);
-  } catch (e) { btn.disabled = false; alertBanner("Couldn't " + VERB[action] + " job " + id + ": " + e.message); return; }
+  } catch (e) { btn.disabled = false; actionError("Couldn't " + VERB[action] + " job " + id + ": " + e.message); return; }
   refresh();
 }
 const SVG = {
@@ -591,7 +933,7 @@ function button(label, id, action, opts) {
   opts = opts || {};
   const b = el("button", {class: "btn" + (opts.danger ? " danger" : "") + (opts.icon ? " icon" : ""), type: "button",
     title: opts.title || label, "aria-label": opts.title || label, disabled: !!opts.disabled,
-    onclick: (e) => { e.stopPropagation(); act(id, action, e.currentTarget); }});
+    "data-k": action + ":" + id, onclick: (e) => { e.stopPropagation(); act(id, action, e.currentTarget); }});
   if (opts.icon) b.innerHTML = SVG[opts.icon]; else b.textContent = label;
   return b;
 }
@@ -607,6 +949,8 @@ function progress(j) {
       return el("div", {class: "live"}, users.length ? "In line for Strata, behind " + users.join(", ") : "Waiting for its turn on Strata");
   }
   if (!st || !st.phase) return null;
+  if (st.prompt_total == null && st.generated == null)   // numbers not in yet
+    return el("div", {class: "live", text: "Strata: " + st.phase});
   const n = (x) => (x == null ? "?" : Number(x).toLocaleString());
   let text, frac = null;
   const speed = st.tok_s ? " at " + Number(st.tok_s).toFixed(0) + " tok/s" : "";
@@ -628,8 +972,8 @@ function actions(j) {
     const first = j.place === 1, last = j.place === data.waiting_count;
     return el("div", {class: "acts"},
       button("Run next", j.id, "top", {title: first ? "Already next in line" : "Move to the front of the line", disabled: first}),
-      button("Up", j.id, "up", {icon: "up", title: "Move up one place", disabled: first}),
-      button("Down", j.id, "down", {icon: "down", title: "Move down one place", disabled: last}),
+      button("Up", j.id, "up", {icon: "up", title: "Move up", disabled: first}),
+      button("Down", j.id, "down", {icon: "down", title: "Move down", disabled: last}),
       button("Cancel", j.id, "cancel", {danger: true}));
   }
   if (j.status === "running") return el("div", {class: "acts"}, button("Cancel", j.id, "cancel", {danger: true}));
@@ -643,85 +987,196 @@ function where(j) {
     (j.ran_on.model || "") + " (" + j.ran_on.server + ")"];
   return null;
 }
+let flashId = null;
+function jumpLink(id, label, mono) {
+  const known = data.jobs.some(x => x.id === id);
+  if (!known) return el("span", {class: "k", text: label === id ? "an earlier job (no longer kept)" : label,
+    title: "Job " + id + " is no longer kept"});
+  return el("button", {class: "link" + (mono ? " mono" : ""), type: "button", title: "Show job " + id,
+    "data-k": "jump:" + id, onclick: (e) => { e.stopPropagation(); jumpTo(id); }}, label);
+}
+function jumpTo(id) {
+  const j = data.jobs.find(x => x.id === id);
+  if (!j) return;
+  if (tab !== "all" && (tab === "active") !== OPEN.has(j.status)) tab = OPEN.has(j.status) ? "active" : "finished";
+  openIds.add(id); flashId = id; render(true); flashId = null;
+  const n = $("job-" + id);
+  if (n) { n.scrollIntoView({block: "nearest", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth"});
+           n.querySelector("button.title").focus({preventScroll: true}); }
+}
+const NOTE_HEADS = /^(task|done|key results|files|left to do|open questions)\s*:?\s*$/i;
+function noteView(text, key) {
+  const pre = el("pre", {"data-k": key}); let first = true;
+  for (const line of text.split("\n")) {
+    if (NOTE_HEADS.test(line.trim())) { pre.append(el("span", {class: "nh" + (first ? " first" : ""), text: line.trim()}), "\n"); }
+    else pre.append(line + "\n");
+    if (line.trim()) first = false;
+  }
+  return pre;
+}
 function jobRow(j) {
   const isOpen = openIds.has(j.id);
   const w = where(j);
-  const toggle = () => { isOpen ? openIds.delete(j.id) : openIds.add(j.id); render(); };
+  const toggle = () => { isOpen ? openIds.delete(j.id) : openIds.add(j.id); render(true); };
   const time = OPEN.has(j.status) ? ago(j.created) : (j.finished ? "took " + dur(j.created, j.finished) + " · " + ago(j.finished) : "");
-  const row = el("div", {class: "row", role: "button", tabindex: "0", "aria-expanded": String(isOpen),
-      onclick: toggle, onkeydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggle(); } }},
+  const row = el("div", {class: "row", onclick: (e) => { if (!e.target.closest("button, a") && !getSelection().toString()) toggle(); }},
     el("div", {}, el("span", {class: "pill s-" + j.status, text: j.status}),
       j.place ? el("div", {class: "place", text: j.place === 1 ? "next in line" : "#" + j.place + " in line"}) : null),
     el("div", {},
-      el("div", {class: "prompt title" + (j.described_by === "prompt" ? " from-prompt" : ""), text: j.description,
+      el("button", {type: "button", class: "prompt title" + (j.described_by === "prompt" ? " from-prompt" : ""), text: j.description,
+        "aria-expanded": String(isOpen), "aria-controls": "detail-" + j.id, "data-k": "row:" + j.id, onclick: (e) => { e.stopPropagation(); toggle(); },
         title: j.described_by === "prompt" ? "No description was given; this is the start of the prompt" : "Description from " + j.who}),
       el("div", {class: "meta"},
-        el("span", {}, el("span", {class: "k"}, "by "), j.who),
-        j.task ? el("span", {}, el("span", {class: "k"}, "task "), j.task) : el("span", {class: "k", text: "any model"}),
+        el("span", {class: "clip", title: j.who}, el("span", {class: "k"}, "by "), j.who),
+        j.task ? el("span", {class: "clip", title: j.task}, el("span", {class: "k"}, "task "), j.task) : el("span", {class: "k", text: "any model"}),
         w ? el("span", {}, el("span", {class: "k"}, w[0] + " "), el("span", {class: "mono", text: w[1]})) : null,
         j.cloud_ok ? el("span", {class: "k", text: "cloud allowed"}) : null,
-        j.continue_from ? el("span", {class: "chain", title: "Continues job " + j.continue_from},
-          el("span", {class: "k"}, "step " + (j.step || 2) + " · continues "), j.parent_description || j.continue_from) : null,
+        j.continue_from ? el("span", {class: "chain"},
+          el("span", {class: "k"}, "step " + (j.step || 2) + " · continues "),
+          jumpLink(j.continue_from, j.parent_description || j.continue_from)) : null,
         j.continued_by.length ? el("span", {class: "chain"}, el("span", {class: "k"}, "continued by "),
-          el("span", {class: "mono", text: j.continued_by.join(", ")})) : null),
+          j.continued_by.flatMap((id, i) => [i ? ", " : "", jumpLink(id, id, true)])) : null),
       progress(j)),
     el("div", {class: "right"}, el("span", {text: time}), actions(j)));
-  const box = el("div", {class: "job" + (isOpen ? " open" : "")}, row);
+  const box = el("div", {class: "job" + (isOpen ? " open" : "") + (flashId === j.id ? " flash" : ""), id: "job-" + j.id}, row);
   if (isOpen) {
     const parts = [];
-    parts.push(el("div", {}, el("h3", {text: "Prompt"}), el("pre", {text: j.prompt})));
+    parts.push(el("div", {}, el("h3", {text: "Prompt"}), el("pre", {text: j.prompt, "data-k": "prompt:" + j.id})));
     const extra = [j.files.length ? "files: " + j.files.join(", ") : "", j.images.length ? "images: " + j.images.join(", ") : "",
       j.think ? "thinking on" : "", j.yesno ? "yes/no" : "", j.why ? "guess: " + j.why : "", "id " + j.id].filter(Boolean);
     parts.push(el("p", {class: "note", text: extra.join(" · ")}));
-    if (j.answer) parts.push(el("div", {}, el("h3", {text: "Answer"}), el("pre", {text: j.answer})));
+    if (j.answer) parts.push(el("div", {}, el("h3", {text: "Answer"}), el("pre", {text: j.answer, "data-k": "answer:" + j.id})));
     if (j.handoff && j.handoff.note) parts.push(el("div", {},
-      el("h3", {text: "Handoff note"}), el("pre", {text: j.handoff.note}),
+      el("h3", {text: "Handoff note"}), noteView(j.handoff.note, "note:" + j.id),
       el("p", {class: "note"}, "Written by " + (j.handoff.by || "?") + ". To carry this on, submit with ",
         el("code", {text: "continue_from " + j.id}), ".")));
     else if (j.handoff_pending) parts.push(el("p", {class: "note", text: "The handoff note is being written."}));
     if (j.error) parts.push(el("p", {class: "note err", text: j.error}));
     if (j.status === "waiting" && j.last_retry) parts.push(el("p", {class: "note", text: "Last try: " + j.last_retry}));
     if (j.ran_on && j.ran_on.notes && j.ran_on.notes.length) parts.push(el("p", {class: "note", text: j.ran_on.notes.join("; ")}));
-    box.append(el("div", {class: "detail"}, parts));
+    box.append(el("div", {class: "detail", id: "detail-" + j.id}, parts));
   }
   return box;
 }
 
-function renderJobs() {
-  const box = $("jobs"); box.replaceChildren();
+function lastFinished() {
+  const done = data.jobs.filter(j => !OPEN.has(j.status) && j.finished).sort((a, b) => b.finished - a.finished)[0];
+  return done ? el("p", {class: "last"}, "Last finished " + ago(done.finished) + ": ", jumpLink(done.id, done.description)) : null;
+}
+function selectingIn(box) {
+  const sel = getSelection();
+  return sel && !sel.isCollapsed && sel.anchorNode && box.contains(sel.anchorNode);
+}
+function renderJobs(force) {
+  const box = $("jobs");
+  // The list is rebuilt on every refresh: don't wipe a selection someone is copying, and keep scroll and focus.
+  if (!force && selectingIn(box)) return;
+  const scrolls = {};
+  for (const n of box.querySelectorAll("pre[data-k]")) if (n.scrollTop) scrolls[n.dataset.k] = n.scrollTop;
+  const focusKey = box.contains(document.activeElement) && document.activeElement.dataset ? document.activeElement.dataset.k : null;
+  fillJobs(box);
+  for (const [k, top] of Object.entries(scrolls)) { const n = box.querySelector('pre[data-k="' + k + '"]'); if (n) n.scrollTop = top; }
+  if (focusKey) { const n = box.querySelector('[data-k="' + focusKey + '"]'); if (n) n.focus({preventScroll: true}); }
+}
+function fillJobs(box) {
+  box.replaceChildren();
   const list = data.jobs.filter(j => tab === "all" || (tab === "active") === OPEN.has(j.status));
   if (!list.length) {
     box.append(tab === "active"
-      ? el("div", {class: "empty"}, "Nothing waiting or running. Hand a side job over with the ",
-          el("code", {text: "submit"}), " tool of the model-router MCP, or ", el("code", {text: "model-router batch submit \"…\""}), ".")
-      : el("div", {class: "empty", text: "No finished jobs. They are kept 24 hours, or 7 days with a handoff note."}));
+      ? el("div", {class: "empty"}, "Nothing waiting or running. Jobs arrive from chats (the model-router ",
+          el("code", {text: "submit"}), " tool) or from the command line: ", el("code", {text: "model-router batch submit \"…\""}), ".",
+          lastFinished())
+      : el("div", {class: "empty", text: (tab === "all" ? "No jobs are kept right now." : "No finished jobs.") +
+          " Finished jobs are kept 24 hours, or 7 days with a handoff note."}));
     return;
   }
   for (const j of list) box.append(jobRow(j));
 }
 
+const shortWho = (w) => (w || "").replace(/ \(batch\)$/, "");
+function kindOf(r) {
+  if (r.kind === "switch" || r.kind === "hold") return "switch";
+  return /\(batch\)$/.test(r.who || "") ? "batch" : "relay";
+}
+const KIND_NAME = {batch: "batch job", relay: "other caller (AI Git Bot, CI runner)", switch: "model switch"};
 function renderGate() {
-  const now = $("gate-now"), recent = $("gate-recent");
-  now.replaceChildren(); recent.replaceChildren();
+  const nowBox = $("gate-now"), tl = $("gate-tl"), recent = $("gate-recent");
+  nowBox.replaceChildren(); tl.replaceChildren(); recent.replaceChildren();
   const g = data.gate;
-  if (!g) { now.append(el("li", {class: "side", text: "strata-gate isn't installed here, so turns can't be shown."})); return; }
-  if (!g.now.length) now.append(el("li", {class: "side", text: "Nobody is using Strata right now."}));
+  if (!g) { nowBox.append(el("li", {class: "side", text: "strata-gate isn't installed here, so turns can't be shown."})); return; }
+  if (!g.now.length) nowBox.append(el("li", {class: "side", text: "Nobody is using Strata right now."}));
   for (const q of g.now)
-    now.append(el("li", {}, el("span", {class: "mono", text: q.who, title: q.kind + (q.reason ? " · " + q.reason : "")}),
+    nowBox.append(el("li", {}, el("span", {class: "who"}, el("span", {class: "kd " + (q.doing === "using" ? "k-live" : "k-" + kindOf(q))}),
+        el("span", {class: "mono", text: shortWho(q.who), title: q.who + " · " + q.kind + (q.reason ? " · " + q.reason : "")})),
       el("span", {class: q.doing === "using" ? "t on" : "t", text: q.doing + " · " + secs(q.seconds)})));
-  if (!g.recent.length) recent.append(el("li", {class: "side", text: "No turns since the last restart of this PC."}));
+
+  // Last hour: one mark per turn, placed by when it ran.
+  const SPAN = 3600, t0 = data.now - SPAN, pct = (t) => Math.max(0, Math.min(100, 100 * (t - t0) / SPAN));
+  const hour = g.recent.filter(r => r.ended && r.ended > t0);
+  const busy = hour.reduce((a, r) => a + Math.max(0, r.ended - Math.max(r.started || r.ended, t0)), 0)
+    + g.now.filter(q => q.doing === "using").reduce((a, q) => a + Math.min(q.seconds || 0, SPAN), 0);
+  tl.append(el("p", {class: "tl-sum"}, el("b", {text: String(hour.length)}), hour.length === 1 ? " turn" : " turns",
+    ", Strata busy ", el("b", {text: busy < 60 ? secs(busy) : Math.max(1, Math.round(100 * busy / SPAN)) + "%"}),
+    busy < 60 ? "" : " of the hour"));
+  // One bar per minute: how much of that minute Strata was busy, coloured by who used it most.
+  const bins = Array.from({length: 60}, () => ({busy: 0, by: {}, who: {}, live: false}));
+  const spread = (a, b, k, who, live) => {
+    for (let i = Math.max(0, Math.floor((a - t0) / 60)); i < 60 && t0 + 60 * i < b; i++) {
+      const lo = Math.max(a, t0 + 60 * i), hi = Math.min(b, t0 + 60 * (i + 1));
+      if (hi < lo) continue;
+      const sec = Math.max(hi - lo, 0.5), bin = bins[i];
+      bin.busy += sec; bin.by[k] = (bin.by[k] || 0) + sec; bin.who[who] = (bin.who[who] || 0) + 1; if (live) bin.live = true;
+    }
+  };
+  for (const r of hour) spread(r.started || r.ended, r.ended, r.outcome === "done" ? kindOf(r) : "fail", r.who, false);
+  for (const q of g.now.filter(q => q.doing === "using")) spread(data.now - (q.seconds || 0), data.now, "live", q.who, true);
+  const top = Math.max(1, ...bins.map(b => b.busy));
+  const strip = el("div", {class: "tl", role: "img",
+    "aria-label": hour.length + " Strata turns in the last hour, busy " + secs(busy)});
+  bins.forEach((b, i) => {
+    if (!b.busy) { strip.append(el("b", {class: "idle"})); return; }
+    const k = b.live ? "live" : (b.by.fail ? "fail" : Object.entries(b.by).sort((x, y) => y[1] - x[1])[0][0]);
+    const mins = 59 - i;
+    strip.append(el("b", {class: "k-" + k + (b.live ? " live" : ""),
+      style: "height:" + Math.max(18, Math.round(100 * Math.min(1, b.busy / top))) + "%",
+      title: (mins ? mins + " min ago" : "this minute") + " · busy " + secs(b.busy) + " · " +
+        Object.entries(b.who).map(([w, n]) => w + (n > 1 ? " ×" + n : "")).join(", ")}));
+  });
+  tl.append(strip, el("div", {class: "tl-axis"}, el("span", {text: "60 min ago"}), el("span", {text: "30"}), el("span", {text: "now"})));
+  const kinds = new Set(hour.map(r => r.outcome === "done" ? kindOf(r) : "fail"));
+  if (g.now.some(q => q.doing === "using")) kinds.add("live");
+  const LEG = [["batch", "batch job"], ["relay", "AI Git Bot, CI runner runner"], ["switch", "model switch"], ["live", "using now"], ["fail", "failed or gave up"]];
+  const leg = el("ul", {class: "legend"});
+  for (const [k, label] of LEG) if (kinds.has(k)) leg.append(el("li", {}, el("span", {class: "kd k-" + k}), label));
+  if (leg.children.length) tl.append(leg); else tl.append(el("div", {style: "height:14px"}));
+
+  // Recent turns, with back-to-back turns by the same caller folded into one line.
+  if (!g.recent.length) { recent.append(el("li", {class: "side", text: "No turns since the last restart of this PC."})); return; }
+  const groups = [];
   for (const r of g.recent) {
-    const ok = r.outcome === "done";
-    const took = r.started ? secs(r.ended - r.started) : "";
-    recent.append(el("li", {title: [r.kind, r.reason, r.cmd].filter(Boolean).join(" · ")},
-      el("span", {class: "mono", text: r.who}),
-      el("span", {class: ok ? "t" : "t warn", text: (ok ? took : (r.outcome || "").replace(/^gave up: .*/, "gave up waiting")) + " · " + ago(r.ended)})));
+    const last = groups[groups.length - 1], ok = r.outcome === "done";
+    if (last && last.who === r.who && last.ok && ok) { last.n++; last.oldest = r; last.total += r.ended - (r.started || r.ended); }
+    else groups.push({who: r.who, ok, n: 1, newest: r, oldest: r, total: r.ended - (r.started || r.ended), r});
+  }
+  for (const gr of groups.slice(0, 8)) {
+    const r = gr.r;
+    const when = ago(gr.newest.ended);   // the full span is in the tooltip
+    const what = gr.ok ? secs(gr.total)
+                       : (r.outcome || "").replace(/^gave up: .*/, "gave up waiting");
+    recent.append(el("li", {title: [r.who, gr.n > 1 ? gr.n + " turns in a row, " + secs(gr.total) + " in all, " + agoRange(gr.newest.ended, gr.oldest.ended) : "", r.kind, r.reason, r.cmd].filter(Boolean).join(" · ")},
+      el("span", {class: "who"}, el("span", {class: "kd k-" + (gr.ok ? kindOf(r) : "fail")}),
+        el("span", {class: "mono", text: shortWho(r.who)}), gr.n > 1 ? el("span", {class: "x", text: "×" + gr.n}) : null),
+      gr.ok ? el("span", {class: "t"}, el("span", {class: "ran", text: what + " busy"}), " · ", el("span", {class: "when", text: when}))
+            : el("span", {class: "t warn", text: what + " · " + when})));
   }
 }
 
 function renderSide() {
   renderGate();
-  $("rule").textContent = data.batch_rule || "";
+  const anyWaiting = Object.keys(data.per_model).length > 0;
+  $("rule").textContent = anyWaiting ? data.batch_rule || "" : "";
+  $("rule").hidden = !anyWaiting;
+  $("rule").closest(".box").title = anyWaiting ? "" : data.batch_rule || "";
   const bars = $("bars"); bars.replaceChildren();
   const entries = Object.entries(data.per_model).sort((a, b) => b[1] - a[1]);
   if (!entries.length) bars.append(el("p", {class: "side", text: "No job is waiting for a particular model."}));
@@ -741,8 +1196,177 @@ function renderSide() {
   for (const [m, t] of s) skips.append(el("li", {}, el("span", {class: "mono", text: m}), el("span", {class: "t", text: "back in " + until(t)})));
 }
 
-function alertBanner(msg) { const b = $("banner"); b.textContent = msg; b.hidden = !msg; }
-function render() { renderServers(); renderTabs(); renderJobs(); renderSide(); }
+// Two kinds of message share the banner: a failed refresh (cleared by the next good one) and a failed action
+// (kept for 10 s, or until dismissed, so a refresh can't wipe it before it's read).
+let fetchMsg = "", actMsg = "", actTimer = null;
+function showBanner() {
+  const b = $("banner"), msg = actMsg || fetchMsg;
+  b.replaceChildren(msg); b.hidden = !msg;
+  if (actMsg) b.append(" ", el("button", {class: "link", type: "button", text: "Dismiss",
+    onclick: () => { actMsg = ""; clearTimeout(actTimer); showBanner(); }}));
+}
+function alertBanner(msg) { fetchMsg = msg; showBanner(); }
+function actionError(msg) { actMsg = msg; clearTimeout(actTimer); actTimer = setTimeout(() => { actMsg = ""; showBanner(); }, 10000); showBanner(); }
+function fromHash() {
+  const h = location.hash.slice(1);
+  if (h === "stats" || h === "help") view = h;
+  else { view = "queue"; tab = (h === "finished" || h === "all") ? h : "active"; }
+}
+function render(force) {
+  const hash = view !== "queue" ? view : tab === "active" ? "" : tab;
+  if (location.hash.slice(1) !== hash) history.replaceState(null, "", hash ? "#" + hash : location.pathname + location.search);
+  for (const v of ["queue", "stats", "help"]) $("v-" + v).hidden = view !== v;
+  for (const a of document.querySelectorAll(".views a"))
+    if (a.dataset.view === view) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
+  renderServers();
+  if (view === "queue") { renderToday(); renderTabs(); renderJobs(force); renderSide(); }
+  else if (view === "stats") renderStats();
+  else renderHelp();
+}
+window.addEventListener("hashchange", () => { fromHash(); openIds.clear(); if (data) render(true); scrollTo(0, 0); });
+fromHash();
+
+// ---------------------------------------------------------------- stats
+const RANGES = [["day", "24 h"], ["week", "7 days"], ["all", "All time"]];
+let range = localStorage.getItem("mr-range") || "day";
+const pct = (x) => x == null ? "–" : (x >= 0.995 || x === 0 ? Math.round(x * 100) : (x * 100).toFixed(1)) + "%";
+const big = (n) => n >= 1e6 ? (n / 1e6).toFixed(1) + "M" : n >= 1e4 ? Math.round(n / 1e3) + "K" : n >= 1e3 ? (n / 1e3).toFixed(1) + "K" : String(n);
+function dur2(s) {
+  if (s == null) return "–";
+  if (s < 10) return s.toFixed(1) + " s";
+  if (s < 90) return Math.round(s) + " s";
+  if (s < 5400) return Math.round(s / 60) + " min";
+  return (s / 3600).toFixed(1) + " h";
+}
+function spark(vals) {
+  const n = vals.length, max = Math.max(1e-9, ...vals);
+  if (n < 2 || !vals.some(v => v > 0)) return null;
+  const pts = vals.map((v, i) => [100 * i / (n - 1), 28 - 26 * v / max]);
+  const line = pts.map((p, i) => (i ? "L" : "M") + p[0].toFixed(2) + " " + p[1].toFixed(2)).join(" ");
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("class", "spark"); svg.setAttribute("viewBox", "0 0 100 30"); svg.setAttribute("preserveAspectRatio", "none");
+  svg.setAttribute("aria-hidden", "true");
+  svg.innerHTML = '<path class="area" d="' + line + ' L100 30 L0 30 Z"/><path class="line" d="' + line + '"/>';
+  return svg;
+}
+function lbl(text, tip) { return el("div", {class: "lbl"}, text, el("button", {class: "info", type: "button", title: tip, "aria-label": "About " + text},
+  svgInfo())); }
+function svgInfo() { const t = document.createElement("template");
+  t.innerHTML = '<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M8 7.2v4M8 4.9v.1"/></svg>'; return t.content.firstChild; }
+function stamp(t, step) {
+  const d = new Date(t * 1000);
+  return step === 3600 ? d.toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"}) : d.toLocaleDateString([], {month: "short", day: "numeric"});
+}
+function renderStats() {
+  const S = data.stats || {}, w = S[range] || {}, b = w.buckets || {rows: []}, rows = b.rows;
+  $("range").replaceChildren(...RANGES.map(([k, label], i) => el("button", {type: "button", "aria-pressed": String(range === k),
+    title: label + " (key " + (i + 1) + ")", onclick: () => setRange(k)}, label)));
+  $("st-sub").textContent = (range === "all" && S.since ? "Everything since " + new Date(S.since * 1000).toLocaleDateString([], {month: "long", day: "numeric", year: "numeric"})
+    : "Finished jobs in the last " + (range === "day" ? "24 hours" : "7 days")) + ": " + (w.total || 0) + " in all, from " + (w.callers || 0) +
+    (w.callers === 1 ? " caller." : " callers.");
+  const tone = (v, bad, warn, lower) => v == null ? "" : (lower ? v > bad : v < bad) ? " bad" : (lower ? v > warn : v < warn) ? " warn" : "";
+  const kpi = (label, tip, val, det, series, cls) => el("div", {class: "kpi"}, lbl(label, tip),
+    el("div", {class: "val" + (cls || ""), text: val}), el("div", {class: "det", text: det}), spark(series || []));
+  $("kpis").replaceChildren(
+    kpi("Jobs done", "Jobs that finished with an answer in this range.", big(w.done || 0),
+        (w.failed || 0) + " failed · " + (w.refused || 0) + " refused", rows.map(r => r[0])),
+    kpi("Success rate", "Done ÷ (done + failed + expired). Refused jobs aren't failures: the policy turned them away on purpose.",
+        pct(w.success), (w.failed || 0) + " failed or expired", null, tone(w.success, .85, .95)),
+    kpi("Kept on this PC", "Share of done jobs answered by Strata or Lemonade instead of a cloud model.",
+        pct(w.local), (w.cloud || 0) + " went to the cloud", null, tone(w.local, .5, .8)),
+    kpi("Work handed off", "Total run time of done jobs: model time the chats didn't spend while they kept working. Not compared with doing the work another way.",
+        dur2(w.handed_off || 0), "≈" + big(w.local_tokens || 0) + " tokens written locally", rows.map(r => r[3])));
+  const mini = (label, tip, val, cls) => el("div", {class: "mini"}, lbl(label, tip), el("div", {class: "val" + (cls || ""), text: val}));
+  $("minis").replaceChildren(
+    mini("Median wait", "Half of the jobs started sooner than this after they were submitted.", dur2(w.wait_median), tone(w.wait_median, 300, 60, true)),
+    mini("Median run", "Half of the done jobs took less time than this to answer.", dur2(w.run_median)),
+    mini("Refused", "Jobs turned away by policy, such as code reviews, which local models do badly.", String(w.refused || 0)),
+    mini("Needed a retry", "Share of done or failed jobs that needed more than one attempt.", pct(w.retried), tone(w.retried, 1, .2, true)),
+    mini("Chain follow-ups", "Jobs submitted with continue_from, carrying on from an earlier job's handoff note.", String(w.chains || 0)),
+    mini("Callers", "Different chats and tools that sent jobs.", String(w.callers || 0)));
+  // activity chart
+  const tot = rows.map(r => r[0] + r[1] + r[2]), top = Math.max(1, ...tot);
+  const nice = top <= 4 ? 4 : Math.ceil(top / 4) * 4;
+  $("act-sub").textContent = (b.step === 3600 ? "Jobs per hour" : "Jobs per day") + " · done, failed, refused";
+  const plot = el("div", {class: "plot", role: "img", "aria-label": "Jobs per " + (b.step === 3600 ? "hour" : "day") + ", " + (w.total || 0) + " in all"});
+  rows.forEach((r, i) => {
+    const h = (n) => (100 * n / nice) + "%";
+    plot.append(el("div", {class: "col", title: stamp(b.start + i * b.step, b.step) + " · " + r[0] + " done" + (r[1] ? ", " + r[1] + " failed" : "") +
+        (r[2] ? ", " + r[2] + " refused" : "") + (r[3] ? " · " + dur2(r[3]) + " of work" : "")},
+      r[0] ? el("i", {class: "ok", style: "height:" + h(r[0])}) : null, r[1] ? el("i", {class: "fail", style: "height:" + h(r[1])}) : null,
+      r[2] ? el("i", {class: "ref", style: "height:" + h(r[2])}) : null));
+  });
+  const xs = rows.length ? [0, Math.floor((rows.length - 1) / 2), rows.length - 1] : [];
+  $("act").replaceChildren(el("div", {class: "chart"},
+    el("div", {class: "y", "aria-hidden": "true"}, ...[nice, nice * 3 / 4, nice / 2, nice / 4, 0].map(v => el("span", {text: String(Math.round(v))}))),
+    plot, el("div", {class: "x", "aria-hidden": "true"}, ...xs.map(i => el("span", {text: stamp(b.start + i * b.step, b.step)})))));
+  // mixes
+  const mix = (items, box, mono) => {
+    const sum = items.reduce((a, x) => a + x[1], 0);
+    if (!sum) { box.replaceChildren(el("p", {class: "side", text: "Nothing in this range."})); return; }
+    box.replaceChildren(el("div", {class: "mixbar", "aria-hidden": "true"}, ...items.map(([k, n], i) => el("i", {class: "c" + (i % 6), style: "flex:" + n, title: k + ": " + n}))),
+      el("ul", {class: "mixlist"}, ...items.map(([k, n], i) => el("li", {}, el("span", {class: "kd c" + (i % 6)}), el("span", {class: "nm", text: k, title: k}),
+        el("span", {class: "n", text: String(n)}), el("span", {class: "pc", text: Math.round(100 * n / sum) + "%"})))));
+  };
+  mix(w.by_who || [], $("mix-who")); mix(w.by_server || [], $("mix-srv"));
+  $("st-foot").textContent = "Counts come from a ledger that keeps only numbers (never prompts or answers), plus the jobs still on this page. " +
+    "Token counts are estimates (answer characters ÷ 4). Work handed off is real model time, not a measured saving against another way of working.";
+}
+function setRange(k) { range = k; localStorage.setItem("mr-range", k); if (data) renderStats(); }
+function renderToday() {
+  const w = (data.stats || {}).day;
+  if (!w || !w.total) { $("today").replaceChildren(); return; }
+  $("today").replaceChildren("Last 24 h: ", el("b", {text: String(w.done)}), " done, ", el("b", {text: pct(w.success)}), " success, ",
+    el("b", {text: dur2(w.handed_off)}), " of work handed off. ", el("a", {href: "#stats", text: "See stats"}));
+}
+
+// ---------------------------------------------------------------- help
+const FAQ = [
+  ["How do I send a job to the queue?", "From a chat (Claude Code, OMP, OpenCode), with the model-router MCP tool submit, then result to read the answer. From a terminal: model-router batch submit \"…\"."],
+  ["Where does my job run?", "On Strata, the shared local model server, or on Lemonade, a second local server, whichever has a model good enough for the task. The queue never switches models by itself."],
+  ["Why is my job waiting?", "Strata answers one request at a time and everyone takes turns: batch jobs, AI Git Bot reviews, a CI runner and model switches. The header shows who is using it; a job may also wait for a model that isn't loaded."],
+  ["When does a job go to the cloud?", "Only if it was submitted with cloud_ok, and no local model fits it or it has waited 5 minutes. Its prompt and files then leave this PC (NVIDIA first, then OpenRouter)."],
+  ["Why was my job refused?", "Some tasks are turned away on purpose. Code reviews are refused because local models found at most 3 of 10 real bugs in testing; ask Claude for reviews."],
+  ["How do I carry work on from a job?", "After a job finishes, the same model writes a handoff note. Submit the follow-up with continue_from set to that job's id, once the id has come back; it then waits for the job and runs with its note and answer first."],
+  ["What happens when a job fails?", "It retries with back-off. A job that still fails, or waits too long, shows as failed or expired. You can run it again, cancel it, or move waiting jobs from this page."],
+  ["How long are jobs kept?", "24 hours, or 7 days with a handoff note or as part of a chain. The stats keep only numbers for every job, never the prompt or answer."],
+  ["What does \"Work handed off\" mean?", "The total time models spent on done jobs while the chats that sent them kept working. It is real model time, not a measured saving."],
+  ["I updated model-router and OpenCode still acts the same.", "OpenCode keeps its MCP servers running: run opencode service restart. Restarting the terminal app isn't enough."],
+];
+function renderHelp() {
+  const box = $("faq");
+  if (box.childElementCount) return;
+  box.append(...FAQ.map(([q, a]) => el("details", {}, el("summary", {text: q}), el("p", {text: a}))));
+}
+
+// ---------------------------------------------------------------- tooltips
+const tip = $("tip");
+let tipFor = null;
+function showTip(n) {
+  const text = n.dataset.tip;
+  if (!text) return;
+  tipFor = n; tip.textContent = text; tip.hidden = false;
+  const r = n.getBoundingClientRect(), t = tip.getBoundingClientRect();
+  let x = Math.min(Math.max(8, r.left + r.width / 2 - t.width / 2), innerWidth - t.width - 8);
+  let y = r.bottom + 8;
+  if (y + t.height > innerHeight - 8) y = r.top - t.height - 8;
+  tip.style.left = x + "px"; tip.style.top = y + "px";
+  requestAnimationFrame(() => tip.classList.add("show"));
+}
+function hideTip() { tipFor = null; tip.classList.remove("show"); tip.hidden = true; }
+document.addEventListener("mouseover", (e) => { const n = e.target.closest("[data-tip]"); if (n && n !== tipFor) showTip(n); else if (!n && tipFor) hideTip(); });
+document.addEventListener("focusin", (e) => { const n = e.target.closest("[data-tip]"); n ? showTip(n) : hideTip(); });
+document.addEventListener("focusout", hideTip);
+document.addEventListener("scroll", hideTip, true);
+document.addEventListener("click", (e) => { const n = e.target.closest(".info"); if (n) { e.stopPropagation(); tipFor === n ? hideTip() : showTip(n); } }, true);
+
+// ---------------------------------------------------------------- keys
+document.addEventListener("keydown", (e) => {
+  if (e.ctrlKey || e.metaKey || e.altKey || /input|textarea|select/i.test(e.target.tagName)) return;
+  if (e.key === "Escape") { if (tipFor) return hideTip(); if (view !== "queue") location.hash = ""; return; }
+  if (e.key === "?") { location.hash = view === "help" ? "" : "help"; return; }
+  if (view === "stats" && "123".includes(e.key) && e.key) setRange(RANGES[+e.key - 1][0]);
+});
 
 async function refresh() {
   try {
@@ -762,7 +1386,9 @@ function tick() {
   const f = $("fresh");
   if (!lastOk) return;
   const s = Math.round((Date.now() - lastOk) / 1000);
-  f.textContent = s < 2 ? "Updated just now" : "Updated " + s + " s ago";
+  f.textContent = s < 2 ? "Live · just now" : s > 15 ? "No update for " + s + " s, retrying" : "Live · " + s + " s ago";
+  f.dataset.tip = s > 15 ? "The page can't reach the dashboard server. Check that model-router-dashboard is running."
+                         : "The page refreshes every 4 seconds while it is open.";
   f.classList.toggle("stale", s > 15);
 }
 function schedule() { clearInterval(timer); timer = setInterval(() => { if (!document.hidden) refresh(); else tick(); }, 4000); }

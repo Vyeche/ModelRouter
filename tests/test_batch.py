@@ -602,3 +602,41 @@ class Dashboard(unittest.TestCase):
         self.assertEqual(self.req("POST", "/api/job", act, jar)[0], 403)                    # no custom header
         state = json.loads(self.req("GET", "/api/state", headers=jar)[3])
         self.assertIn("waiting_count", state)
+
+
+class StatsLedger(unittest.TestCase):
+    """cleanup() keeps a job's numbers (never its text) before deleting it; dashboard.stats() reads them."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.old = os.environ.get("MODEL_ROUTER_BATCH_DIR")
+        os.environ["MODEL_ROUTER_BATCH_DIR"] = self.tmp
+
+    def tearDown(self):
+        if self.old is None:
+            os.environ.pop("MODEL_ROUTER_BATCH_DIR", None)
+        else:
+            os.environ["MODEL_ROUTER_BATCH_DIR"] = self.old
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_ledger_keeps_numbers_only_and_feeds_stats(self):
+        import batch_queue as bq
+        import dashboard
+        old = time.time() - 3 * 86400
+        for i, (st, server) in enumerate([("done", "strata"), ("done", "cloud"), ("failed", None), ("refused", None)]):
+            job = {"id": "%012x" % (0xabc000 + i), "who": "tester (batch)", "status": st, "prompt": "SECRET PROMPT",
+                   "answer": "SECRET ANSWER" if st == "done" else "", "created": old, "started": old + 1 if server else None,
+                   "finished": old + 5, "ran_on": {"server": server, "model": "m"} if server else None, "tries": 0}
+            with open(os.path.join(self.tmp, job["id"] + ".json"), "w") as f:
+                json.dump(job, f)
+        bq.cleanup()
+        self.assertEqual([n for n in os.listdir(self.tmp) if n.endswith(".json")], [])   # job files gone
+        ledger = open(bq.stats_path()).read()
+        self.assertNotIn("SECRET", ledger)
+        self.assertEqual(len(ledger.strip().splitlines()), 4)
+        w = dashboard.stats()["all"]
+        self.assertEqual((w["done"], w["failed"], w["refused"]), (2, 1, 1))
+        self.assertAlmostEqual(w["success"], 2 / 3)          # refused isn't a failure
+        self.assertEqual(w["local"], 0.5)
+        self.assertEqual(w["handed_off"], 8)
+        self.assertEqual(dashboard.stats()["day"]["total"], 0)   # three days old: not in the last 24 h
