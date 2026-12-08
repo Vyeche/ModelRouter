@@ -119,7 +119,9 @@ TOOLS = [
          "continue_from": {"type": "string", "pattern": "^[0-9a-f]{12}$",
                            "description": ("Carry on from this earlier job: it waits until that job is done, then gets "
                                            "its handoff note and answer before your prompt. Your prompt says what to "
-                                           "do next. cloud_ok only if that job had it too.")}},
+                                           "do next. cloud_ok only if that job had it too. Submit the earlier job "
+                                           "first and use the id it returns: never send a follow-up in the same "
+                                           "set of parallel tool calls as the job it continues.")}},
          "required": ["prompt", "description"], "additionalProperties": False},
      "fn": tool_submit},
     {"name": "result",
@@ -147,7 +149,8 @@ INSTRUCTIONS = (
     "Model advice and a batch queue for side jobs. `advise` says which local model suits a task. `submit` hands a "
     "side job over and returns a job id at once; collect the answer later with `result`; `queue` lists jobs; "
     "`cancel` stops one. A finished job carries a handoff note; pass its id as "
-    "`continue_from` in a new `submit` to have another model carry the work on. Jobs run on a suitable loaded local model and never switch models. Set cloud_ok only when "
+    "`continue_from` in a new `submit` to have another model carry the work on. For a chain, submit the first "
+    "job, wait for its id, then submit the follow-up: never both in one set of parallel calls. Jobs run on a suitable loaded local model and never switch models. Set cloud_ok only when "
     "the prompt and files may leave this PC.\n\n"
     "If your client presents MCP tools as xd:// devices instead of callable functions (OMP does), never emit a "
     "function call for a device name: call the write tool with path xd://<name as listed> and one JSON argument "
