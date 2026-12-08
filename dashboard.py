@@ -18,6 +18,7 @@ Standard library only.
 """
 import argparse
 import hmac
+import datetime
 import json
 import os
 import secrets
@@ -182,8 +183,13 @@ def _buckets(rs, now, span, since):
         step, n = 3600, 24
     else:
         step = 86400
-        n = 7 if span else max(1, min(60, int((now - (since or now)) // step) + 1))
-    start = (now // step + 1) * step - n * step if step == 3600 else now - n * step
+        days = (datetime.date.fromtimestamp(now) - datetime.date.fromtimestamp(since or now)).days
+        n = 7 if span else max(1, min(60, days + 1))
+    if step == 3600:
+        start = (now // step + 1) * step - n * step
+    else:   # calendar days on this PC's clock, so a bar labelled Dec 8 holds Dec 8's jobs
+        lt = time.localtime(now)
+        start = time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday - (n - 1), 0, 0, 0, 0, 0, -1))
     rows = [[0, 0, 0, 0.0] for _ in range(n)]
     for r in rs:
         t = r.get("finished") or r.get("created")
@@ -682,6 +688,7 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
 .st-grid { display: grid; grid-template-columns: minmax(0, 1.7fr) minmax(0, 1fr); gap: 16px; margin-top: 16px; align-items: start; }
 .box-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
 .chart { display: grid; grid-template-columns: 34px minmax(0, 1fr); gap: 0 8px; margin-top: 8px; }
+.busy-line { margin: 10px 0 0; } .busy-line b { color: var(--text); font-weight: 500; }
 .chart .y { display: flex; flex-direction: column; justify-content: space-between; height: 170px; font-size: .72rem;
   color: var(--muted); text-align: right; font-variant-numeric: tabular-nums; }
 .chart .plot { position: relative; height: 170px; display: flex; align-items: flex-end; gap: 3px; border-bottom: 1px solid var(--line-2);
@@ -837,7 +844,7 @@ model-router batch result &lt;job id&gt;</pre>
 "use strict";
 const $ = (id) => document.getElementById(id);
 const OPEN = new Set(["waiting", "running"]);
-let view = "queue", data = null, tab = "active", openIds = new Set(), lastOk = 0, timer = null;
+let tipFor = null, view = "queue", data = null, tab = "active", openIds = new Set(), lastOk = 0, timer = null;
 
 function el(tag, attrs, ...kids) {
   const n = document.createElement(tag);
@@ -1039,7 +1046,10 @@ function jobRow(j) {
   const isOpen = openIds.has(j.id);
   const w = where(j);
   const toggle = () => { isOpen ? openIds.delete(j.id) : openIds.add(j.id); render(true); };
-  const time = OPEN.has(j.status) ? ago(j.created) : (j.finished ? "took " + dur(j.created, j.finished) + " · " + ago(j.finished) : "");
+  // a finished job shows its run time; time spent in line is in the tooltip (it can be much longer)
+  const ran = j.started && j.finished ? dur(j.started, j.finished) : "", waited = j.started ? dur(j.created, j.started) : "";
+  const time = OPEN.has(j.status) ? ago(j.created) : !j.finished ? "" : ran ? "ran " + ran + " · " + ago(j.finished) : ago(j.finished);
+  const timeTip = OPEN.has(j.status) ? "Submitted " + ago(j.created) : ran ? "Waited " + waited + " in line, then ran " + ran + "." : "";
   const row = el("div", {class: "row", onclick: (e) => { if (!e.target.closest("button, a") && !getSelection().toString()) toggle(); }},
     el("div", {}, el("span", {class: "pill s-" + j.status, text: j.status}),
       j.place ? el("div", {class: "place", text: j.place === 1 ? "next in line" : "#" + j.place + " in line"}) : null),
@@ -1056,9 +1066,9 @@ function jobRow(j) {
           el("span", {class: "k"}, "step " + (j.step || 2) + " · continues "),
           jumpLink(j.continue_from, j.parent_description || j.continue_from)) : null,
         j.continued_by.length ? el("span", {class: "chain"}, el("span", {class: "k"}, "continued by "),
-          j.continued_by.flatMap((id, i) => [i ? ", " : "", jumpLink(id, id, true)])) : null),
+          j.continued_by.flatMap((id, i) => [i ? ", " : "", jumpLink(id, (data.jobs.find(x => x.id === id) || {}).description || id, true)])) : null),
       progress(j)),
-    el("div", {class: "right"}, el("span", {text: time}), actions(j)));
+    el("div", {class: "right"}, el("span", {text: time, title: timeTip}), actions(j)));
   const box = el("div", {class: "job" + (isOpen ? " open" : "") + (flashId === j.id ? " flash" : ""), id: "job-" + j.id}, row);
   if (isOpen) {
     const parts = [];
@@ -1114,7 +1124,7 @@ function fillJobs(box) {
   for (const j of list) box.append(jobRow(j));
 }
 
-const shortWho = (w) => (w || "").replace(/ \(batch\)$/, "");
+const shortWho = (w) => (w || "").replace(/ \(batch\)$/, "").replace(/^AI Gitbot\b/i, "AI Git Bot");
 function kindOf(r) {
   if (r.kind === "switch" || r.kind === "hold") return "switch";
   return /\(batch\)$/.test(r.who || "") ? "batch" : "relay";
@@ -1240,11 +1250,12 @@ function render(force) {
   for (const a of document.querySelectorAll(".views a"))
     if (a.dataset.view === view) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
   renderServers();
+  if (tipFor && !tipFor.isConnected) hideTip();   // its element was redrawn
   if (view === "queue") { renderToday(); renderTabs(); renderJobs(force); renderSide(); }
   else if (view === "stats") renderStats();
   else renderHelp();
 }
-window.addEventListener("hashchange", () => { fromHash(); openIds.clear(); if (data) render(true); scrollTo(0, 0); });
+window.addEventListener("hashchange", () => { hideTip(); fromHash(); openIds.clear(); if (data) render(true); scrollTo(0, 0); });
 fromHash();
 
 // ---------------------------------------------------------------- stats
@@ -1320,7 +1331,8 @@ function renderStats() {
   const xs = rows.length ? [0, Math.floor((rows.length - 1) / 2), rows.length - 1] : [];
   $("act").replaceChildren(el("div", {class: "chart"},
     el("div", {class: "y", "aria-hidden": "true"}, ...[nice, nice * 3 / 4, nice / 2, nice / 4, 0].map(v => el("span", {text: String(Math.round(v))}))),
-    plot, el("div", {class: "x", "aria-hidden": "true"}, ...xs.map(i => el("span", {text: stamp(b.start + i * b.step, b.step)})))));
+    plot, el("div", {class: "x", "aria-hidden": "true"}, ...xs.map(i => el("span", {text: stamp(b.start + i * b.step, b.step)})))),
+    busiest(rows, b));
   // mixes
   const mix = (items, box, mono) => {
     const sum = items.reduce((a, x) => a + x[1], 0);
@@ -1329,9 +1341,19 @@ function renderStats() {
       el("ul", {class: "mixlist"}, ...items.map(([k, n], i) => el("li", {}, el("span", {class: "kd c" + (i % 6)}), el("span", {class: "nm", text: k, title: k}),
         el("span", {class: "n", text: String(n)}), el("span", {class: "pc", text: Math.round(100 * n / sum) + "%"})))));
   };
-  mix(w.by_who || [], $("mix-who")); mix(w.by_server || [], $("mix-srv"));
+  const SERVER = {strata: "Strata", lemonade: "Lemonade", nvidia: "NVIDIA", openrouter: "OpenRouter"};
+  mix(w.by_who || [], $("mix-who")); mix((w.by_server || []).map(([k, n]) => [SERVER[k] || k, n]), $("mix-srv"));
   $("st-foot").textContent = "Counts come from a ledger that keeps only numbers (never prompts or answers), plus the jobs still on this page. " +
     "Token counts are estimates (answer characters ÷ 4). Work handed off is real model time, not a measured saving against another way of working.";
+}
+function busiest(rows, b) {
+  // the chart's peak in words, so the numbers aren't hover-only
+  let k = -1;
+  rows.forEach((r, i) => { if (r[0] + r[1] + r[2] > 0 && (k < 0 || r[0] + r[1] + r[2] > rows[k][0] + rows[k][1] + rows[k][2])) k = i; });
+  if (k < 0) return el("p", {class: "side busy-line", text: "No finished jobs in this range."});
+  const r = rows[k], n = r[0] + r[1] + r[2], when = stamp(b.start + k * b.step, b.step);
+  return el("p", {class: "side busy-line"}, "Busiest " + (b.step === 3600 ? "hour: " : "day: "), el("b", {text: when}), ", " + n + (n === 1 ? " job" : " jobs") +
+    " (" + r[0] + " done" + (r[1] ? ", " + r[1] + " failed" : "") + (r[2] ? ", " + r[2] + " refused" : "") + ").");
 }
 function setRange(k) { range = k; localStorage.setItem("mr-range", k); if (data) renderStats(); }
 function renderToday() {
@@ -1362,7 +1384,6 @@ function renderHelp() {
 
 // ---------------------------------------------------------------- tooltips
 const tip = $("tip");
-let tipFor = null;
 function showTip(n) {
   const text = n.dataset.tip;
   if (!text) return;
