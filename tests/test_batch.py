@@ -452,6 +452,22 @@ class BatchUnits(unittest.TestCase):
             bq.submit("Step three", "unit", cloud_ok=True, continue_from="1" * 12)
         self.assertIn("without cloud_ok", str(e.exception))
 
+    def test_strata_activity_is_shown(self):
+        bq = self.bq
+        sys.path.insert(0, ROOT)
+        import dashboard
+        g = bq.gate()
+        if not hasattr(g, "history"):
+            self.skipTest("this strata-gate keeps no history")
+        os.environ["STRATA_URL"] = "http://127.0.0.1:9"     # nothing there: the gate's own records only
+        with g.Turn("job", "AI Gitbot", "chat", 5, "a review"):
+            self.assertIn("used by AI Gitbot", bq.strata_now())
+            now = dashboard.gate_state()["now"]
+            self.assertEqual((now[0]["who"], now[0]["state"]), ("AI Gitbot", "running"))
+        recent = dashboard.gate_state()["recent"]
+        self.assertEqual((recent[0]["who"], recent[0]["outcome"]), ("AI Gitbot", "done"))
+        self.assertIn("nobody using it", bq.strata_now())
+
     def test_note_falls_back_and_chains_are_kept_longer(self):
         bq = self.bq
         # The worker died while writing the note: a plain note is made from the job itself.

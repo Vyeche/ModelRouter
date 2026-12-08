@@ -114,6 +114,11 @@ MCP server `mcp_server.py` (name `model-router`): `advise`, `submit` (with optio
   for or where it ran, its prompt, answer and handoff note, and its chain (step N, which job it continues and
   which jobs continue it); waiting jobs per model, with the loaded model marked, to judge
   a switch; the cloud order and skip list. Refreshes every 4 s while the tab is visible.
+- **Strata activity:** who is using Strata right now (any strata-gate turn: batch jobs, AI Git Bot and other
+  strata-relay callers, model switches), who is waiting, and the last 15 turns that ended (how long each took, or
+  why it gave up). The header shows "In use by …" while someone holds a turn. strata-gate keeps that history in
+  its runtime folder (`history.jsonl`, last 200 turns, cleared on reboot). The MCP `queue` tool and
+  `model-router batch list` start with the same one-line "Strata: busy, used by …" summary.
 - **Each job has a description:** one line, in the submitting model's own words, saying what the job is for. The
   MCP `submit` tool requires it; on the CLI it's `--desc`. Without one, the start of the prompt stands in (shown dimmer).
 - **Buttons per job:** waiting jobs have **Run next**, **Up**, **Down** and **Cancel** (the dispatcher takes waiting

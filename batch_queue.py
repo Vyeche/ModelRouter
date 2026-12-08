@@ -827,13 +827,28 @@ def describe(job):
     return "\n".join(lines)
 
 
+def strata_now():
+    """One line: who holds a strata-gate turn now (batch jobs, AI Git Bot through strata-relay, switches), or ''."""
+    try:
+        st = gate().status()
+    except Exception:
+        return ""
+    using = [q["who"] for q in st.get("gate") or [] if q.get("state") == "running"]
+    waiting = [q["who"] for q in st.get("gate") or [] if q.get("state") != "running"]
+    if not using and not waiting:
+        return f"Strata: {st.get('verdict')}, nobody using it."
+    return (f"Strata: {st.get('verdict')}" + (f", used by {', '.join(using)}" if using else "")
+            + (f"; waiting: {', '.join(waiting)}" if waiting else "") + ". Jobs here wait their turn.")
+
+
 def queue_text(who=None):
     cleanup()
     ensure_dispatcher()
     jobs = [j for j in all_jobs() if not who or j.get("who") == who]
+    strata = strata_now()
     if not jobs:
-        return "No batch jobs."
-    out = []
+        return "No batch jobs." + (f"\n{strata}" if strata else "")
+    out = [strata] if strata else []
     for j in sorted(jobs, key=lambda j: (j.get("status") != "waiting", order_of(j)))[-30:]:
         extra = ""
         if j.get("status") == "waiting":
