@@ -69,6 +69,14 @@ class Stub(BaseHTTPRequestHandler):
                                                              f"{text[:30]}"}}]})
 
 
+def last_job_body(server):
+    """The last chat request to this server that was a job, not a handoff note."""
+    def text(b):
+        t = b["messages"][0]["content"]
+        return t if isinstance(t, str) else t[0]["text"]
+    return [b for s, b in SEEN if s == server and not text(b).startswith("You just finished the task")][-1]
+
+
 def serve(kind):
     cls = type(kind, (Stub,), {"server_kind": kind})
     srv = ThreadingHTTPServer(("127.0.0.1", 0), cls)
@@ -187,7 +195,7 @@ class BatchE2E(unittest.TestCase):
         out = self.result(uj)
         self.assertIn(": done", out)
         self.assertIn("lemonade:Gemma-4-12B-it-GGUF:", out)
-        body = [b for s, b in SEEN if s == "lemonade"][-1]
+        body = last_job_body("lemonade")
         self.assertEqual(body["model"], "Gemma-4-12B-it-GGUF")
         self.assertEqual(body.get("chat_template_kwargs"), {"enable_thinking": False})
         out = self.result(rj, 0)
@@ -214,7 +222,7 @@ class BatchE2E(unittest.TestCase):
         STATE.update(strata="qwen3.8-flash-next-iq3_s", lemonade=None)
         out = self.result(rj, 30)
         self.assertIn(": done", out)
-        body = [b for s, b in SEEN if s == "strata"][-1]
+        body = last_job_body("strata")
         self.assertTrue(body["chat_template_kwargs"]["enable_thinking"])
 
         # 7. Nothing loaded. Without cloud_ok a job waits; with it, the cloud takes it after CLOUD_AFTER,
@@ -275,6 +283,35 @@ class BatchE2E(unittest.TestCase):
         self.assertEqual(mcp_server.unwrap({"prompt": '{"prompt": "hi", "yesno": true}'}), {"prompt": "hi", "yesno": True})
         self.assertEqual(mcp_server.unwrap({"prompt": "{not json"}), {"prompt": "{not json"})
         self.assertEqual(mcp_server.unwrap({"prompt": '{"other": 1}'}), {"prompt": '{"other": 1}'})
+
+        # 11. Handoff: a finished job gets a note from the same model; a follow-up job (submitted while the
+        #     first still waits) runs after it, with the note and the earlier answer before its own prompt.
+        STATE.update(strata=None, lemonade=None)
+        pj, _ = self.submit("Draft a plan for the backup report", "--desc", "Backup report plan")
+        fj, rc = self.submit("Now turn the plan into a checklist", "--continue-from", pj, "--desc", "Checklist")
+        self.assertEqual(rc, 0, fj)
+        time.sleep(2)
+        self.assertIn(f"earlier job {pj} to finish", self.result(fj, 0))
+        self.assertIn(f"step 2 of chain {pj}", self.result(fj, 0))
+        STATE.update(strata="qwen3.8-flash-next-iq3_s")
+        out = self.result(fj, 40)
+        self.assertIn(": done", out)
+        parent = self.result(pj, 0)
+        self.assertIn("Handoff note (by qwen3.8-flash-next-iq3_s", parent)
+        self.assertIn("strata:qwen3.8-flash-next-iq3_s:You just finished the task", parent)   # the stub's note
+        body = last_job_body("strata")["messages"][0]["content"]
+        self.assertTrue(body.startswith(f"You are continuing earlier work: job {pj}"), body[:200])
+        self.assertIn("## Handoff note from that job\nstrata:qwen3.8-flash-next-iq3_s:You just finished", body)
+        self.assertIn("## Earlier answer (trimmed)\nstrata:qwen3.8-flash-next-iq3_s:Draft a plan", body)
+        self.assertTrue(body.endswith("## Your task now\nNow turn the plan into a checklist"))
+        self.assertIn(f"[step 2, after {pj}]", self.cli("list")[0])
+        # A follow-up of a cancelled job is refused; of a missing one too.
+        xj, _ = self.submit("Prove that 23 is prime")
+        self.cli("cancel", xj)
+        out, rc = self.submit("Go on", "--continue-from", xj)
+        self.assertEqual(rc, 1)
+        self.assertIn("cancelled", out)
+        self.assertEqual(self.submit("Go on", "--continue-from", "0" * 12)[1], 1)
 
 
 if __name__ == "__main__":
@@ -372,6 +409,41 @@ class BatchUnits(unittest.TestCase):
         self.assertEqual(j["status"], "waiting")
         self.assertGreater(j["cloud_not_before"], time.time() + 500)
         self.assertIn("cloud unavailable", j["last_retry"])
+
+    def test_chain_waits_then_fails_with_its_parent(self):
+        bq = self.bq
+        self.job(id="b" * 12, status="running", pid=os.getpid())
+        child = self.job(id="c" * 12, status="waiting", continue_from="b" * 12, chain="b" * 12, step=2)
+        self.assertIn("to finish", bq.parent_hold(child))
+        bq.update("b" * 12, status="done", answer="A", handoff_pending=True)
+        self.assertIn("handoff note", bq.parent_hold(child))
+        bq.update("b" * 12, handoff_pending=False, handoff={"note": "N"})
+        self.assertIsNone(bq.parent_hold(child))
+        self.assertIn("## Handoff note from that job\nN", bq.chain_prompt(child))
+        bq.update("b" * 12, status="cancelled")
+        self.assertEqual(bq.parent_hold(child), "failed")
+        c = bq.load("c" * 12)
+        self.assertEqual(c["status"], "failed")
+        self.assertIn("cancelled", c["error"])
+
+    def test_note_falls_back_and_chains_are_kept_longer(self):
+        bq = self.bq
+        # The worker died while writing the note: a plain note is made from the job itself.
+        self.job(id="e" * 12, status="done", answer="The answer " * 50, handoff_pending=True, pid=None,
+                 description="Sum up the log", ran_on={"server": "strata", "model": "m"},
+                 finished=time.time() - 3 * 86400)
+        j = bq._settle(bq.load("e" * 12))
+        self.assertFalse(j["handoff_pending"])
+        self.assertTrue(j["handoff"]["auto"])
+        self.assertIn("Task: Sum up the log", j["handoff"]["note"])
+        self.assertIn("Done by: m on strata", j["handoff"]["note"])
+        self.job(id="f" * 12, status="done", answer="x", finished=time.time() - 3 * 86400)
+        bq.cleanup()
+        ids = {j["id"] for j in bq.all_jobs()}
+        self.assertIn("e" * 12, ids)          # has a note: kept 7 days
+        self.assertNotIn("f" * 12, ids)       # plain job: 24 h
+        t = bq._trim("a" * 100 + "b" * 100, 60)
+        self.assertTrue(t.startswith("a" * 40) and t.endswith("b" * 20) and "left out" in t)
 
 
 class Dashboard(unittest.TestCase):

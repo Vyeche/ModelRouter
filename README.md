@@ -80,9 +80,25 @@ sends GET requests. The batch queue sends jobs only to the model that is already
   OpenCode Zen's free models only work inside OpenCode's own editor, so they are not used.
 - **Empty answers** count as failures with a clear message (thinking used the budget), not as done.
 - **Limits.** 6 unfinished jobs per caller. Finished jobs are kept 24 hours in
-  `~/.local/state/model-router/batch/` (`MODEL_ROUTER_BATCH_DIR`).
+  `~/.local/state/model-router/batch/` (`MODEL_ROUTER_BATCH_DIR`). Jobs with a handoff note or in a chain are kept
+  7 days.
 
-MCP server `mcp_server.py` (name `model-router`): `advise`, `submit`, `result`, `queue`, `cancel`.
+### Handoff notes and follow-up jobs
+So the next model can take the work on:
+- **Handoff note.** After answering, the same model (on the same server) writes a short note: Task, Done, Key
+  results, Files, Left to do, Open questions (at most about 200 words). It's saved in the job file under `handoff`,
+  shown by `result` and on the dashboard. If the model can't write one (switched, busy, failed, or the worker
+  died), a plain note is made from the job itself (description, model, files, start of the answer). Yes/no jobs
+  get no note.
+- **Follow-up job.** `submit` with `continue_from` (CLI `--continue-from ID`) takes the work further. Any caller
+  can do it, and it can run on any server. It can be submitted while the earlier job is still waiting. It waits
+  until that job is done and its note is written, then runs with the note, the earlier task and the earlier
+  answer (trimmed to about 8,000 characters, start and end) put before its own prompt. It is matched to a model by
+  its own prompt, so a Strata job can be followed up on Lemonade or (with `cloud_ok`) NVIDIA. Each follow-up adds
+  a step to the chain. If the earlier job fails, expires or is cancelled, the follow-up fails and says why.
+
+MCP server `mcp_server.py` (name `model-router`): `advise`, `submit` (with optional `continue_from`), `result`,
+`queue`, `cancel`.
 
 ### Dashboard
 `model-router batch dashboard` (or `python3 -I dashboard.py`) serves a page on port 8170:
@@ -91,7 +107,8 @@ MCP server `mcp_server.py` (name `model-router`): `advise`, `submit`, `result`, 
   `~/.config/model-router/dashboard-token` (made on first run, mode 600). The browser keeps an HttpOnly,
   SameSite=Strict cookie for 30 days. `--local-only` skips the tailnet address.
 - **Shows:** what Strata and Lemonade have loaded; jobs (waiting and running, finished, all) with what each waits
-  for or where it ran, and its prompt and answer; waiting jobs per model, with the loaded model marked, to judge
+  for or where it ran, its prompt, answer and handoff note, and its chain (step N, which job it continues and
+  which jobs continue it); waiting jobs per model, with the loaded model marked, to judge
   a switch; the cloud order and skip list. Refreshes every 4 s while the tab is visible.
 - **Each job has a description:** one line, in the submitting model's own words, saying what the job is for. The
   MCP `submit` tool requires it; on the CLI it's `--desc`. Without one, the start of the prompt stands in (shown dimmer).
@@ -138,7 +155,7 @@ model-router advise --task reasoning [--context N] [--think|--no-think] [--json]
 model-router hint --task vision [--think|--no-think]   one line, or nothing
 echo "prompt" | model-router suggest [--images N] [--extra-chars N] [--think|--no-think]
 model-router table [--context N]                       ranking per task
-model-router batch submit [--who NAME] [--desc "what it's for"] [--think] [--yesno] [--file F] [--image F] [--max-tokens N] [--cloud-ok] "prompt"
+model-router batch submit [--who NAME] [--desc "what it's for"] [--think] [--yesno] [--file F] [--image F] [--max-tokens N] [--cloud-ok] [--continue-from ID] "prompt"
 model-router batch result ID [--wait 120]
 model-router batch list [--who NAME]                   jobs, what each waits for, count per model
 model-router batch cancel ID
