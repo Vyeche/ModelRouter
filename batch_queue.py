@@ -153,6 +153,7 @@ def _alive(pid):
 def _settle(job):
     """A running job whose worker died goes back to waiting (or fails after MAX_TRIES); an old one expires."""
     now = time.time()
+    # started may be missing, or null in a hand-edited or older job file
     starting = job.get("pid") is None and now - (job.get("started") or 0) < 30
     if job.get("status") == "running" and not starting and not _alive(job.get("pid")):
         tries = job.get("tries", 0) + 1
@@ -182,19 +183,32 @@ def stats_path():
     return os.path.join(jobs_dir(), "stats.jsonl")
 
 
-def stats_records():
-    """Every finished job ever seen: the ledger (jobs already cleaned up) plus finished jobs still on disk."""
-    seen = {}
+_ledger_cache = {"key": None, "rows": {}}
+
+
+def _ledger():
+    """The ledger as {id: line}, re-read only when the file changes (the dashboard asks every 4 s)."""
     try:
+        st = os.stat(stats_path())
+    except OSError:
+        return {}
+    key = (stats_path(), st.st_mtime_ns, st.st_size)
+    if _ledger_cache["key"] != key:
+        rows = {}
         with open(stats_path()) as f:
             for line in f:
                 try:
                     r = json.loads(line)
-                    seen[r["id"]] = r
-                except (ValueError, KeyError):
+                    rows[r["id"]] = r
+                except (ValueError, KeyError, TypeError):
                     continue
-    except OSError:
-        pass
+        _ledger_cache.update(key=key, rows=rows)
+    return _ledger_cache["rows"]
+
+
+def stats_records():
+    """Every finished job ever seen: the ledger (jobs already cleaned up) plus finished jobs still on disk."""
+    seen = dict(_ledger())
     for job in all_jobs():
         if job.get("status") not in OPEN:
             seen[job["id"]] = stats_line(job)
@@ -209,6 +223,7 @@ def cleanup():
         if job.get("status") not in OPEN and now - job.get("finished", job.get("created", now)) > keep:
             try:   # keep its numbers for the dashboard's stats before the job file goes
                 with open(stats_path(), "a") as f:
+                    fcntl.flock(f, fcntl.LOCK_EX)       # several processes may clean up at once
                     f.write(json.dumps(stats_line(job)) + "\n")
             except OSError:
                 pass

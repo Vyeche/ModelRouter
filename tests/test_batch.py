@@ -640,3 +640,27 @@ class StatsLedger(unittest.TestCase):
         self.assertEqual(w["local"], 0.5)
         self.assertEqual(w["handed_off"], 8)
         self.assertEqual(dashboard.stats()["day"]["total"], 0)   # three days old: not in the last 24 h
+
+    def test_stats_survive_bad_lines_and_clock_skew(self):
+        import batch_queue as bq
+        import dashboard
+        now = time.time()
+        with open(bq.stats_path(), "w") as f:
+            f.write(json.dumps({"id": "a", "status": "done", "server": "strata", "created": now - 100,
+                                "started": now - 10, "finished": now - 50}) + "\n")      # started after finished
+            f.write(json.dumps({"id": "b", "status": "done", "server": "strata", "created": "x", "finished": now - 5}) + "\n")
+            f.write("not json\n" + json.dumps("junk") + "\n" + json.dumps(None) + "\n")
+        w = dashboard.stats(now)["day"]
+        self.assertEqual(w["done"], 2)
+        self.assertEqual(w["handed_off"], 0)              # no negative work
+        self.assertIsNone(w["run_median"])
+
+    def test_ledger_cache_sees_new_lines(self):
+        import batch_queue as bq
+        line = {"id": "c1", "status": "done", "created": 1.0, "finished": 2.0}
+        with open(bq.stats_path(), "w") as f:
+            f.write(json.dumps(line) + "\n")
+        self.assertEqual(len(bq.stats_records()), 1)
+        with open(bq.stats_path(), "a") as f:
+            f.write(json.dumps(dict(line, id="c2")) + "\n")
+        self.assertEqual(len(bq.stats_records()), 2)

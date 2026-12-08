@@ -18,6 +18,7 @@ Standard library only.
 """
 import argparse
 import hmac
+import datetime
 import json
 import os
 import secrets
@@ -117,7 +118,7 @@ def stats(now=None):
     """'How it's working': counts and medians over finished jobs, for the last 24 h, 7 days and all time.
     Refused jobs (code reviews and the like) are the policy working, so they aren't counted as failures."""
     now = now or time.time()
-    recs = bq.stats_records() if hasattr(bq, "stats_records") else []
+    recs = [_clean(r) for r in (bq.stats_records() if hasattr(bq, "stats_records") else []) if isinstance(r, dict)]
     out = {"since": min((r.get("created") or now for r in recs), default=None)}
     for name, span in (("day", 86400), ("week", 7 * 86400), ("all", None)):
         rs = [r for r in recs if span is None or (r.get("finished") or r.get("created") or 0) > now - span]
@@ -125,14 +126,14 @@ def stats(now=None):
         bad = [r for r in rs if r.get("status") in ("failed", "expired")]
         ran = [r for r in rs if r.get("started")]
         local = [r for r in done if r.get("server") in ("strata", "lemonade")]
-        runs = [r["finished"] - r["started"] for r in done if r.get("started") and r.get("finished")]
+        runs = [_took(r) for r in done if _took(r) is not None]
         out[name] = {
             "done": len(done), "failed": len(bad), "refused": sum(r.get("status") == "refused" for r in rs),
             "cancelled": sum(r.get("status") == "cancelled" for r in rs), "total": len(rs),
             "success": len(done) / (len(done) + len(bad)) if done or bad else None,
             "local": len(local) / len(done) if done else None,
             "cloud": len(done) - len(local),
-            "wait_median": _median([r["started"] - r["created"] for r in ran if r.get("created")]),
+            "wait_median": _median([max(0.0, r["started"] - r["created"]) for r in ran if r.get("created")]),
             "run_median": _median(runs),
             "retried": sum((r.get("tries") or 0) > 0 for r in done + bad) / len(done + bad) if done or bad else None,
             "handed_off": sum(runs),
@@ -144,6 +145,25 @@ def stats(now=None):
             "buckets": _buckets(rs, now, span, out["since"]),
         }
     return out
+
+
+def _clean(r):
+    """A ledger line as stats() expects it: times and counts are numbers or None, so one bad line can't stop the page."""
+    r = dict(r)
+    for k in ("created", "started", "finished", "tries", "step", "prompt_chars", "answer_chars"):
+        v = r.get(k)
+        r[k] = v if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+    for k in ("who", "status", "server"):
+        if not isinstance(r.get(k), str):
+            r[k] = None
+    return r
+
+
+def _took(r):
+    """Run time of a job, or None when the clock went backwards (started after finished) or a time is missing."""
+    if r.get("started") and r.get("finished") and r["finished"] >= r["started"]:
+        return r["finished"] - r["started"]
+    return None
 
 
 def _mix(rs, key, top=6):
@@ -163,8 +183,13 @@ def _buckets(rs, now, span, since):
         step, n = 3600, 24
     else:
         step = 86400
-        n = 7 if span else max(1, min(60, int((now - (since or now)) // step) + 1))
-    start = (now // step + 1) * step - n * step if step == 3600 else now - n * step
+        days = (datetime.date.fromtimestamp(now) - datetime.date.fromtimestamp(since or now)).days
+        n = 7 if span else max(1, min(60, days + 1))
+    if step == 3600:
+        start = (now // step + 1) * step - n * step
+    else:   # calendar days on this PC's clock, so a bar labelled Dec 8 holds Dec 8's jobs
+        lt = time.localtime(now)
+        start = time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday - (n - 1), 0, 0, 0, 0, 0, -1))
     rows = [[0, 0, 0, 0.0] for _ in range(n)]
     for r in rs:
         t = r.get("finished") or r.get("created")
@@ -174,8 +199,7 @@ def _buckets(rs, now, span, since):
         st = r.get("status")
         if st == "done":
             rows[i][0] += 1
-            if r.get("started") and r.get("finished"):
-                rows[i][3] += r["finished"] - r["started"]
+            rows[i][3] += _took(r) or 0
         elif st in ("failed", "expired"):
             rows[i][1] += 1
         elif st == "refused":
@@ -664,8 +688,9 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
 .st-grid { display: grid; grid-template-columns: minmax(0, 1.7fr) minmax(0, 1fr); gap: 16px; margin-top: 16px; align-items: start; }
 .box-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
 .chart { display: grid; grid-template-columns: 34px minmax(0, 1fr); gap: 0 8px; margin-top: 8px; }
-.chart .y { display: flex; flex-direction: column; justify-content: space-between; height: 170px; font-size: .7rem;
-  color: var(--faint); text-align: right; font-variant-numeric: tabular-nums; }
+.busy-line { margin: 10px 0 0; } .busy-line b { color: var(--text); font-weight: 500; }
+.chart .y { display: flex; flex-direction: column; justify-content: space-between; height: 170px; font-size: .72rem;
+  color: var(--muted); text-align: right; font-variant-numeric: tabular-nums; }
 .chart .plot { position: relative; height: 170px; display: flex; align-items: flex-end; gap: 3px; border-bottom: 1px solid var(--line-2);
   background: repeating-linear-gradient(to top, transparent 0 calc(25% - 1px), var(--line) calc(25% - 1px) 25%); }
 .chart .col { flex: 1; min-width: 0; height: 100%; display: flex; flex-direction: column-reverse; border-radius: 3px 3px 0 0; }
@@ -716,7 +741,9 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
   background: #303030; color: var(--text); font-size: .8rem; line-height: 1.45; pointer-events: none;
   box-shadow: 0 6px 20px rgba(0,0,0,.45); opacity: 0; transform: translateY(2px); transition: opacity .12s ease-out, transform .12s ease-out; }
 #tip.show { opacity: 1; transform: none; }
-@media (max-width: 640px) { .views a { padding: 4px 9px; } .kpi .val { font-size: 1.3rem; } }
+@media (max-width: 640px) { .views a { padding: 4px 9px; } .kpi .val { font-size: 1.3rem; }
+  .minis { grid-template-columns: repeat(2, minmax(0, 1fr)); } .mini:nth-child(4) { border-left: 1px solid var(--line); }
+  .mini:nth-child(odd) { border-left: 0; } .mini:nth-child(n+3) { border-top: 1px solid var(--line); } }
 </style>
 </head>
 <body>
@@ -749,7 +776,7 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
       <ul class="list" id="gate-recent"></ul>
     </div>
     <div class="box">
-      <h2>Waiting per model <button class="info" type="button" data-tip="Waiting jobs that need a model other than the loaded one. Enough of them may be worth a model switch; the queue never switches by itself." aria-label="About Waiting per model: Waiting jobs that need a model other than the loaded one. Enough of them may be worth a model switch; the queue never switches by itself."><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M8 7.2v4M8 4.9v.1"/></svg></button></h2>
+      <h2>Waiting per model <button class="info" type="button" data-tip="Waiting jobs that need a model other than the loaded one. The queue never switches models by itself; if enough are waiting, a chat can switch Strata with strata-pilot's switch_model." aria-label="About Waiting per model: Waiting jobs that need a model other than the loaded one. The queue never switches models by itself; if enough are waiting, a chat can switch Strata with strata-pilot's switch_model."><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M8 7.2v4M8 4.9v.1"/></svg></button></h2>
       <p class="sub" id="rule"></p>
       <div class="bars" id="bars"></div>
     </div>
@@ -774,7 +801,7 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
     <section class="box"><div class="box-head"><h3 class="h">Activity</h3><p class="side" id="act-sub"></p></div>
       <div id="act"></div></section>
     <section class="box"><h3 class="h">By caller</h3><div id="mix-who"></div>
-      <h3 class="h" style="margin-top:18px">Where they ran</h3><div id="mix-srv"></div></section>
+      <h3 class="h" style="margin-top:18px">Where done jobs ran</h3><div id="mix-srv"></div></section>
   </div>
   <p class="foot" id="st-foot"></p>
 </main>
@@ -801,7 +828,8 @@ model-router batch result &lt;job id&gt;</pre>
         <dt><span class="pill s-refused">refused</span></dt><dd>A task local models do badly, such as code review.</dd>
         <dt><span class="pill s-expired">expired</span></dt><dd>Waited too long without a model.</dd>
       </dl>
-      <p class="side">Keys: <kbd>?</kbd> help, <kbd>1</kbd>–<kbd>3</kbd> stats range, arrow keys move between tabs,
+      <h3 class="h" style="margin-top:18px">Keys</h3>
+      <p class="side"><kbd>?</kbd> help, <kbd>1</kbd>–<kbd>3</kbd> stats range, arrow keys move between tabs,
         <kbd>Esc</kbd> back to the queue.</p></section>
   </div>
   <section class="box faq"><h3 class="h">Questions</h3><div id="faq"></div></section>
@@ -816,7 +844,7 @@ model-router batch result &lt;job id&gt;</pre>
 "use strict";
 const $ = (id) => document.getElementById(id);
 const OPEN = new Set(["waiting", "running"]);
-let view = "queue", data = null, tab = "active", openIds = new Set(), lastOk = 0, timer = null;
+let tipFor = null, view = "queue", data = null, tab = "active", openIds = new Set(), lastOk = 0, timer = null;
 
 function el(tag, attrs, ...kids) {
   const n = document.createElement(tag);
@@ -889,7 +917,7 @@ function renderServers() {
     strataOn ? el("span", {class: "sep m"}) : null, strataOn ? el("b", {class: "m", text: data.model_id}) : null));
   box.append(el("div", {class: "srv lemon" + (lemonOn ? " on" : ""),
       title: "Lemonade: the second local model server, used when the job's best model is one it can load."}, el("span", {class: "dot"}),
-    "Lemonade", lemonOn ? el("b", {text: data.model_id}) : el("span", {class: "c", text: "nothing loaded"})));
+    "Lemonade", lemonOn ? el("b", {text: data.model_id}) : el("span", {class: "c", text: "idle, no model loaded"})));
   if (data.model_id && !data.loaded_key)
     box.append(el("div", {class: "srv"}, "Not in the lab data: only jobs with an unclear task run"));
 }
@@ -1018,7 +1046,10 @@ function jobRow(j) {
   const isOpen = openIds.has(j.id);
   const w = where(j);
   const toggle = () => { isOpen ? openIds.delete(j.id) : openIds.add(j.id); render(true); };
-  const time = OPEN.has(j.status) ? ago(j.created) : (j.finished ? "took " + dur(j.created, j.finished) + " · " + ago(j.finished) : "");
+  // a finished job shows its run time; time spent in line is in the tooltip (it can be much longer)
+  const ran = j.started && j.finished ? dur(j.started, j.finished) : "", waited = j.started ? dur(j.created, j.started) : "";
+  const time = OPEN.has(j.status) ? ago(j.created) : !j.finished ? "" : ran ? "ran " + ran + " · " + ago(j.finished) : ago(j.finished);
+  const timeTip = OPEN.has(j.status) ? "Submitted " + ago(j.created) : ran ? "Waited " + waited + " in line, then ran " + ran + "." : "";
   const row = el("div", {class: "row", onclick: (e) => { if (!e.target.closest("button, a") && !getSelection().toString()) toggle(); }},
     el("div", {}, el("span", {class: "pill s-" + j.status, text: j.status}),
       j.place ? el("div", {class: "place", text: j.place === 1 ? "next in line" : "#" + j.place + " in line"}) : null),
@@ -1035,9 +1066,9 @@ function jobRow(j) {
           el("span", {class: "k"}, "step " + (j.step || 2) + " · continues "),
           jumpLink(j.continue_from, j.parent_description || j.continue_from)) : null,
         j.continued_by.length ? el("span", {class: "chain"}, el("span", {class: "k"}, "continued by "),
-          j.continued_by.flatMap((id, i) => [i ? ", " : "", jumpLink(id, id, true)])) : null),
+          j.continued_by.flatMap((id, i) => [i ? ", " : "", jumpLink(id, (data.jobs.find(x => x.id === id) || {}).description || id, true)])) : null),
       progress(j)),
-    el("div", {class: "right"}, el("span", {text: time}), actions(j)));
+    el("div", {class: "right"}, el("span", {text: time, title: timeTip}), actions(j)));
   const box = el("div", {class: "job" + (isOpen ? " open" : "") + (flashId === j.id ? " flash" : ""), id: "job-" + j.id}, row);
   if (isOpen) {
     const parts = [];
@@ -1093,7 +1124,7 @@ function fillJobs(box) {
   for (const j of list) box.append(jobRow(j));
 }
 
-const shortWho = (w) => (w || "").replace(/ \(batch\)$/, "");
+const shortWho = (w) => (w || "").replace(/ \(batch\)$/, "").replace(/^AI Gitbot\b/i, "AI Git Bot");
 function kindOf(r) {
   if (r.kind === "switch" || r.kind === "hold") return "switch";
   return /\(batch\)$/.test(r.who || "") ? "batch" : "relay";
@@ -1165,7 +1196,7 @@ function renderGate() {
                        : (r.outcome || "").replace(/^gave up: .*/, "gave up waiting");
     recent.append(el("li", {title: [r.who, gr.n > 1 ? gr.n + " turns in a row, " + secs(gr.total) + " in all, " + agoRange(gr.newest.ended, gr.oldest.ended) : "", r.kind, r.reason, r.cmd].filter(Boolean).join(" · ")},
       el("span", {class: "who"}, el("span", {class: "kd k-" + (gr.ok ? kindOf(r) : "fail")}),
-        el("span", {class: "mono", text: shortWho(r.who)}), gr.n > 1 ? el("span", {class: "x", text: "×" + gr.n}) : null),
+        el("span", {class: "mono", text: shortWho(r.who)}), gr.n > 1 ? el("span", {class: "x", text: "×" + gr.n, title: gr.n + " turns in a row"}) : null),
       gr.ok ? el("span", {class: "t"}, el("span", {class: "ran", text: what + " busy"}), " · ", el("span", {class: "when", text: when}))
             : el("span", {class: "t warn", text: what + " · " + when})));
   }
@@ -1219,11 +1250,12 @@ function render(force) {
   for (const a of document.querySelectorAll(".views a"))
     if (a.dataset.view === view) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
   renderServers();
+  if (tipFor && !tipFor.isConnected) hideTip();   // its element was redrawn
   if (view === "queue") { renderToday(); renderTabs(); renderJobs(force); renderSide(); }
   else if (view === "stats") renderStats();
   else renderHelp();
 }
-window.addEventListener("hashchange", () => { fromHash(); openIds.clear(); if (data) render(true); scrollTo(0, 0); });
+window.addEventListener("hashchange", () => { hideTip(); fromHash(); openIds.clear(); if (data) render(true); scrollTo(0, 0); });
 fromHash();
 
 // ---------------------------------------------------------------- stats
@@ -1299,7 +1331,8 @@ function renderStats() {
   const xs = rows.length ? [0, Math.floor((rows.length - 1) / 2), rows.length - 1] : [];
   $("act").replaceChildren(el("div", {class: "chart"},
     el("div", {class: "y", "aria-hidden": "true"}, ...[nice, nice * 3 / 4, nice / 2, nice / 4, 0].map(v => el("span", {text: String(Math.round(v))}))),
-    plot, el("div", {class: "x", "aria-hidden": "true"}, ...xs.map(i => el("span", {text: stamp(b.start + i * b.step, b.step)})))));
+    plot, el("div", {class: "x", "aria-hidden": "true"}, ...xs.map(i => el("span", {text: stamp(b.start + i * b.step, b.step)})))),
+    busiest(rows, b));
   // mixes
   const mix = (items, box, mono) => {
     const sum = items.reduce((a, x) => a + x[1], 0);
@@ -1308,9 +1341,19 @@ function renderStats() {
       el("ul", {class: "mixlist"}, ...items.map(([k, n], i) => el("li", {}, el("span", {class: "kd c" + (i % 6)}), el("span", {class: "nm", text: k, title: k}),
         el("span", {class: "n", text: String(n)}), el("span", {class: "pc", text: Math.round(100 * n / sum) + "%"})))));
   };
-  mix(w.by_who || [], $("mix-who")); mix(w.by_server || [], $("mix-srv"));
+  const SERVER = {strata: "Strata", lemonade: "Lemonade", nvidia: "NVIDIA", openrouter: "OpenRouter"};
+  mix(w.by_who || [], $("mix-who")); mix((w.by_server || []).map(([k, n]) => [SERVER[k] || k, n]), $("mix-srv"));
   $("st-foot").textContent = "Counts come from a ledger that keeps only numbers (never prompts or answers), plus the jobs still on this page. " +
     "Token counts are estimates (answer characters ÷ 4). Work handed off is real model time, not a measured saving against another way of working.";
+}
+function busiest(rows, b) {
+  // the chart's peak in words, so the numbers aren't hover-only
+  let k = -1;
+  rows.forEach((r, i) => { if (r[0] + r[1] + r[2] > 0 && (k < 0 || r[0] + r[1] + r[2] > rows[k][0] + rows[k][1] + rows[k][2])) k = i; });
+  if (k < 0) return el("p", {class: "side busy-line", text: "No finished jobs in this range."});
+  const r = rows[k], n = r[0] + r[1] + r[2], when = stamp(b.start + k * b.step, b.step);
+  return el("p", {class: "side busy-line"}, "Busiest " + (b.step === 3600 ? "hour: " : "day: "), el("b", {text: when}), ", " + n + (n === 1 ? " job" : " jobs") +
+    " (" + r[0] + " done" + (r[1] ? ", " + r[1] + " failed" : "") + (r[2] ? ", " + r[2] + " refused" : "") + ").");
 }
 function setRange(k) { range = k; localStorage.setItem("mr-range", k); if (data) renderStats(); }
 function renderToday() {
@@ -1341,7 +1384,6 @@ function renderHelp() {
 
 // ---------------------------------------------------------------- tooltips
 const tip = $("tip");
-let tipFor = null;
 function showTip(n) {
   const text = n.dataset.tip;
   if (!text) return;
