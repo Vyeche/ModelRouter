@@ -94,6 +94,11 @@ def state():
             for k in j["fits"]:
                 per_model[k] = per_model.get(k, 0) + 1
     out_jobs = []
+    by_id = {j["id"]: j for j in jobs}
+    children = {}
+    for j in jobs:
+        if j.get("continue_from"):
+            children.setdefault(j["continue_from"], []).append(j["id"])
     waiting = sorted((j for j in jobs if j.get("status") == "waiting"), key=bq.order_of)
     rest = sorted((j for j in jobs if j.get("status") != "waiting"),
                   key=lambda j: j.get("finished") or j.get("started") or j.get("created") or 0, reverse=True)
@@ -111,6 +116,11 @@ def state():
             "description": j.get("description") or bq.short_description(None, j.get("prompt")),
             "described_by": j.get("described_by") or "prompt",
             "place": (waiting.index(j) + 1) if j.get("status") == "waiting" else None,
+            "continue_from": j.get("continue_from"), "step": j.get("step"),
+            "parent_description": (by_id.get(j.get("continue_from")) or {}).get("description"),
+            "continued_by": children.get(j["id"], []),
+            "handoff": {k: (j.get("handoff") or {}).get(k) for k in ("note", "by", "auto")} if j.get("handoff") else None,
+            "handoff_pending": bool(j.get("handoff_pending")),
         })
     return {
         "now": time.time(),
@@ -390,6 +400,7 @@ h2 { margin: 0 0 10px; font-size: .95rem; font-weight: 600; color: var(--text); 
 .place { font-size: .74rem; color: var(--faint); font-variant-numeric: tabular-nums; margin-top: 4px; }
 .title { font-weight: 500; }
 .title.from-prompt { font-weight: 400; color: var(--muted); }
+.meta .chain { color: var(--accent-text); }
 .live { margin-top: 6px; font-size: .8rem; color: var(--accent-text); font-variant-numeric: tabular-nums; }
 .live .track { height: 3px; margin-top: 4px; max-width: 320px; }
 .live .fill { background: var(--accent); }
@@ -591,7 +602,11 @@ function jobRow(j) {
         el("span", {}, el("span", {class: "k"}, "by "), j.who),
         j.task ? el("span", {}, el("span", {class: "k"}, "task "), j.task) : el("span", {class: "k", text: "any model"}),
         w ? el("span", {}, el("span", {class: "k"}, w[0] + " "), el("span", {class: "mono", text: w[1]})) : null,
-        j.cloud_ok ? el("span", {class: "k", text: "cloud allowed"}) : null),
+        j.cloud_ok ? el("span", {class: "k", text: "cloud allowed"}) : null,
+        j.continue_from ? el("span", {class: "chain", title: "Continues job " + j.continue_from},
+          el("span", {class: "k"}, "step " + (j.step || 2) + " · continues "), j.parent_description || j.continue_from) : null,
+        j.continued_by.length ? el("span", {class: "chain"}, el("span", {class: "k"}, "continued by "),
+          el("span", {class: "mono", text: j.continued_by.join(", ")})) : null),
       progress(j)),
     el("div", {class: "right"}, el("span", {text: time}), actions(j)));
   const box = el("div", {class: "job" + (isOpen ? " open" : "")}, row);
@@ -602,6 +617,11 @@ function jobRow(j) {
       j.think ? "thinking on" : "", j.yesno ? "yes/no" : "", j.why ? "guess: " + j.why : "", "id " + j.id].filter(Boolean);
     parts.push(el("p", {class: "note", text: extra.join(" · ")}));
     if (j.answer) parts.push(el("div", {}, el("h3", {text: "Answer"}), el("pre", {text: j.answer})));
+    if (j.handoff && j.handoff.note) parts.push(el("div", {},
+      el("h3", {text: "Handoff note"}), el("pre", {text: j.handoff.note}),
+      el("p", {class: "note"}, "Written by " + (j.handoff.by || "?") + ". To carry this on, submit with ",
+        el("code", {text: "continue_from " + j.id}), ".")));
+    else if (j.handoff_pending) parts.push(el("p", {class: "note", text: "The handoff note is being written."}));
     if (j.error) parts.push(el("p", {class: "note err", text: j.error}));
     if (j.status === "waiting" && j.last_retry) parts.push(el("p", {class: "note", text: "Last try: " + j.last_retry}));
     if (j.ran_on && j.ran_on.notes && j.ran_on.notes.length) parts.push(el("p", {class: "note", text: j.ran_on.notes.join("; ")}));
@@ -617,7 +637,7 @@ function renderJobs() {
     box.append(tab === "active"
       ? el("div", {class: "empty"}, "Nothing waiting or running. Hand a side job over with the ",
           el("code", {text: "submit"}), " tool of the model-router MCP, or ", el("code", {text: "model-router batch submit \"…\""}), ".")
-      : el("div", {class: "empty", text: "No finished jobs in the last 24 hours."}));
+      : el("div", {class: "empty", text: "No finished jobs. They are kept 24 hours, or 7 days with a handoff note."}));
     return;
   }
   for (const j of list) box.append(jobRow(j));

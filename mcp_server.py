@@ -4,6 +4,7 @@
 Tools:
     advise   which local model (Strata or Lemonade) suits a kind of task; advice only, never switches
     submit   hand a side job to the batch queue and keep working; returns a job id at once
+             (continue_from=ID carries on from an earlier job, using its handoff note)
     result   a job's status, and its answer once done (optionally wait up to 600 s)
     queue    the jobs, what each is waiting for, and how many wait per model
     cancel   stop one job
@@ -31,7 +32,7 @@ import batch_queue as bq  # noqa: E402
 import model_router as mr  # noqa: E402
 
 SERVER_NAME = "model-router"
-SERVER_VERSION = "0.2.0"
+SERVER_VERSION = "0.3.0"
 SUPPORTED_PROTOCOLS = ("2025-06-18", "2025-03-26", "2024-11-05")
 PREFERRED_PROTOCOL = "2025-06-18"
 
@@ -57,11 +58,14 @@ def tool_submit(args):
     job = bq.submit(str(args.get("prompt") or ""), who(), think=bool(args.get("think")),
                     yesno=bool(args.get("yesno")), files=[str(p) for p in (args.get("file_paths") or [])],
                     images=[str(p) for p in (args.get("image_paths") or [])], max_tokens=args.get("max_tokens"),
-                    cloud_ok=bool(args.get("cloud_ok")), description=args.get("description"))
+                    cloud_ok=bool(args.get("cloud_ok")), description=args.get("description"),
+                    continue_from=args.get("continue_from") or None)
     if job["status"] not in bq.OPEN:
         return bq.describe(job)
     task = f" Guessed task: {job['task']} ({job.get('why')})." if job.get("task") else ""
-    return (f"Queued as job {job['id']}, waiting for {job.get('waiting_for')}.{task} Keep working; collect it "
+    chain = (f" It continues job {job['continue_from']} (step {job.get('step')}): that job's handoff note and answer "
+             f"go before your prompt." if job.get("continue_from") else "")
+    return (f"Queued as job {job['id']}, waiting for {job.get('waiting_for')}.{task}{chain} Keep working; collect it "
             f"with result (job_id {job['id']}).")
 
 
@@ -96,7 +100,9 @@ TOOLS = [
                      "summarising a long log or file, filtering many small items, and narrow yes/no image checks. "
                      "Code reviews are refused (local models are weak at them); check what comes back. Set "
                      "cloud_ok only when the prompt and files may leave this PC: then NVIDIA (or OpenRouter's free "
-                     "tier) takes it if no local model fits or it waits more than 5 minutes. Collect it with result."),
+                     "tier) takes it if no local model fits or it waits more than 5 minutes. Collect it with result. "
+                     "Each finished job gets a handoff note from the model that did it; to carry the work on (on "
+                     "any server, by any caller), submit a new job with continue_from set to that job's id."),
      "inputSchema": {"type": "object", "properties": {
          "prompt": {"type": "string", "description": "The job, fully self-contained (the model can't see your context)."},
          "description": {"type": "string", "maxLength": 140,
@@ -108,7 +114,11 @@ TOOLS = [
          "image_paths": {"type": "array", "items": {"type": "string"}, "description": "Local image files (never sent to the cloud)."},
          "file_paths": {"type": "array", "items": {"type": "string"}, "description": "Local text files to include."},
          "max_tokens": {"type": "integer", "minimum": 1, "maximum": 32000, "description": "Answer length cap."},
-         "cloud_ok": {"type": "boolean", "description": "Allow NVIDIA/OpenRouter (the prompt and files leave this PC). Default false."}},
+         "cloud_ok": {"type": "boolean", "description": "Allow NVIDIA/OpenRouter (the prompt and files leave this PC). Default false."},
+         "continue_from": {"type": "string", "pattern": "^[0-9a-f]{12}$",
+                           "description": ("Carry on from this earlier job: it waits until that job is done, then gets "
+                                           "its handoff note and answer before your prompt. Your prompt says what to "
+                                           "do next. cloud_ok only if that job had it too.")}},
          "required": ["prompt", "description"], "additionalProperties": False},
      "fn": tool_submit},
     {"name": "result",
@@ -135,7 +145,8 @@ TOOLS = [
 INSTRUCTIONS = (
     "Model advice and a batch queue for side jobs. `advise` says which local model suits a task. `submit` hands a "
     "side job over and returns a job id at once; collect the answer later with `result`; `queue` lists jobs; "
-    "`cancel` stops one. Jobs run on a suitable loaded local model and never switch models. Set cloud_ok only when "
+    "`cancel` stops one. A finished job carries a handoff note; pass its id as "
+    "`continue_from` in a new `submit` to have another model carry the work on. Jobs run on a suitable loaded local model and never switch models. Set cloud_ok only when "
     "the prompt and files may leave this PC.\n\n"
     "If your client presents MCP tools as xd:// devices instead of callable functions (OMP does), never emit a "
     "function call for a device name: call the write tool with path xd://<name as listed> and one JSON argument "

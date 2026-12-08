@@ -7,7 +7,8 @@ good_enough). It then waits until one of them is the loaded model, and runs with
 one after another, each taking a turn in strata-gate so it never overlaps a switch, a hold or another job.
 
     model-router batch submit [--who NAME] [--think] [--yesno] [--file F] [--image F] [--max-tokens N]
-                              [--cloud-ok] "prompt"           -> job id (or why it was refused)
+                              [--cloud-ok] [--desc TEXT] [--continue-from ID] "prompt"
+                                                              -> job id (or why it was refused)
     model-router batch result ID [--wait 120]                -> status and, when done, the answer
     model-router batch list [--who NAME]                     -> jobs, and what each one is waiting for
     model-router batch cancel ID                             -> stop a job (only that job's worker)
@@ -26,7 +27,15 @@ Rules:
 - "Server down", "switch or hold in progress", HTTP 503 and "a different model is loaded now" put a job back to
   waiting, not failed, with a pause that doubles from RETRY_S (30 s) to 10 min. A job that waits MAX_WAIT_S
   (12 h) expires. A worker killed by logout or reboot is picked up again on the next command.
-- At most MAX_OPEN unfinished jobs per caller. Finished jobs are deleted after KEEP_S (24 h).
+- At most MAX_OPEN unfinished jobs per caller. Finished jobs are deleted after KEEP_S (24 h); jobs with a
+  handoff note or in a chain after KEEP_CHAIN_S (7 days).
+
+Handoff notes and chains:
+- After answering, the same model writes a short handoff note (task, done, key results, files, left to do, open
+  questions), saved in the job. If it can't, a plain note is made from the job itself. Yes/no jobs get none.
+- submit --continue-from ID makes a follow-up job (with --cloud-ok only if that job had it too): it waits until that job is done and its note written, then
+  runs with the note and the earlier answer put before its own prompt, on whichever server suits the new prompt
+  (Strata, Lemonade, or NVIDIA with --cloud-ok). If the earlier job fails, expires or is cancelled, so does it.
 
 Files: $MODEL_ROUTER_BATCH_DIR (default ~/.local/state/model-router/batch). Standard library only.
 """
@@ -55,6 +64,9 @@ import model_router as mr  # noqa: E402
 
 MAX_OPEN = 6
 KEEP_S = 24 * 3600
+KEEP_CHAIN_S = 7 * 24 * 3600   # jobs with a handoff note, or in a chain
+NOTE_TOKENS = 600
+CHAIN_ANSWER_CHARS = 8000      # the earlier answer, trimmed, that a follow-up job gets
 MAX_WAIT_S = int(os.environ.get("MODEL_ROUTER_BATCH_MAX_WAIT") or 12 * 3600)
 CLOUD_AFTER_S = int(os.environ.get("MODEL_ROUTER_CLOUD_AFTER") or 300)
 POLL_S = float(os.environ.get("MODEL_ROUTER_BATCH_POLL") or 5)
@@ -147,6 +159,9 @@ def _settle(job):
         job = update(job["id"], status="waiting" if tries < MAX_TRIES else "failed", tries=tries, pid=None,
                      error=None if tries < MAX_TRIES else "the worker stopped without an answer",
                      **({} if tries < MAX_TRIES else {"finished": now}))
+    if job.get("status") == "done" and job.get("handoff_pending") and not _alive(job.get("pid")):
+        job = update(job["id"], handoff=plain_note(job, job.get("answer") or "", why="the worker stopped"),
+                     handoff_pending=False)
     if job.get("status") == "waiting" and now - job.get("created", now) > MAX_WAIT_S:
         job = update(job["id"], status="expired", finished=now,
                      error=f"no suitable model was loaded within {MAX_WAIT_S // 3600} h ({job.get('waiting_for')})")
@@ -157,7 +172,8 @@ def cleanup():
     now = time.time()
     for job in all_jobs():
         job = _settle(job)
-        if job.get("status") not in OPEN and now - job.get("finished", job.get("created", now)) > KEEP_S:
+        keep = KEEP_CHAIN_S if (job.get("handoff") or job.get("chain")) else KEEP_S
+        if job.get("status") not in OPEN and now - job.get("finished", job.get("created", now)) > keep:
             try:
                 os.remove(_path(job["id"]))
             except OSError:
@@ -233,11 +249,28 @@ def short_description(text, prompt):
     return d[:140]
 
 
+ENDED_BADLY = ("failed", "expired", "cancelled", "refused")
+
+
 def submit(prompt, who, think=False, yesno=False, files=(), images=(), max_tokens=None, cloud_ok=False,
-           description=None):
+           description=None, continue_from=None):
     prompt = str(prompt or "").strip()
     if not prompt:
         raise ValueError("prompt is required")
+    parent = None
+    if continue_from:
+        continue_from = str(continue_from).strip()
+        if not ID.match(continue_from):
+            raise ValueError(f"continue_from must be a job id (12 hex characters), not {continue_from!r}")
+        try:
+            parent = _settle(load(continue_from))
+        except (OSError, ValueError):
+            raise ValueError(f"no job {continue_from} (finished jobs are kept 1 to 7 days)") from None
+        if parent.get("status") in ENDED_BADLY:
+            raise ValueError(f"job {continue_from} {parent['status']}, so there is nothing to continue from")
+        if cloud_ok and not parent.get("cloud_ok"):
+            raise ValueError(f"job {continue_from} was submitted without cloud_ok, so its prompt, answer and note must "
+                             "stay on this PC: submit the follow-up without cloud_ok")
     for p in list(files) + list(images):
         if not os.path.isfile(p):
             raise ValueError(f"no such file: {p}")
@@ -252,8 +285,13 @@ def submit(prompt, who, think=False, yesno=False, files=(), images=(), max_token
            "ran_on": None, "task": None, "fits": None, "description": short_description(description, prompt),
            "described_by": "submitter" if str(description or "").strip() else "prompt"}
     job["order"] = job["created"]
+    if parent:
+        job.update(continue_from=parent["id"], chain=parent.get("chain") or parent["id"],
+                   step=parent.get("step", 1) + 1)
     policy = _policy()
     extra = sum(os.path.getsize(p) for p in files)
+    if parent:   # room for the note and the earlier answer that go before the prompt
+        extra += min(len(parent.get("answer") or "") or CHAIN_ANSWER_CHARS, CHAIN_ANSWER_CHARS) + 4000
     try:
         task, ctx, why, fits = match(prompt, len(images), extra, policy=policy)
     except ValueError as e:
@@ -334,6 +372,11 @@ def dispatch():
         state = mr.live_state(timeout=3) if waiting else {}
         now = time.time()
         for job in waiting:
+            hold = parent_hold(job)
+            if hold:
+                if hold != "failed" and hold != job.get("waiting_for"):
+                    update(job["id"], waiting_for=hold)
+                continue
             if not busy_local and job.get("not_before", 0) <= now:
                 here = runnable_here(job, state, policy)
                 if here:
@@ -349,6 +392,94 @@ def dispatch():
             if wf != job.get("waiting_for"):
                 update(job["id"], waiting_for=wf)
         time.sleep(POLL_S)
+
+
+# ---------------------------------------------------------------- chains ----
+
+def _trim(text, n):
+    """At most about n characters: the start and the end (where conclusions usually are)."""
+    text = text or ""
+    if len(text) <= n:
+        return text
+    head, tail = n * 2 // 3, n // 3
+    return f"{text[:head]}\n[… {len(text) - head - tail} characters left out …]\n{text[-tail:]}"
+
+
+def parent_hold(job):
+    """For a follow-up job: why it can't run yet, or None. Fails it if the earlier job ended badly."""
+    pid = job.get("continue_from")
+    if not pid:
+        return None
+    try:
+        parent = load(pid)
+    except (OSError, ValueError):
+        parent = {"status": "deleted"}
+    st = parent.get("status")
+    if st == "done" and not parent.get("handoff_pending"):
+        return None
+    if st in OPEN:
+        return f"earlier job {pid} to finish ({st})"
+    if st == "done":
+        return f"earlier job {pid}'s handoff note"
+    update(job["id"], status="failed", finished=time.time(),
+           error=f"earlier job {pid} {st}, so there was nothing to continue from")
+    return "failed"
+
+
+def chain_prompt(job):
+    """The prompt a follow-up job runs with: the earlier job's note and answer, then its own task."""
+    parent = load(job["continue_from"])
+    ro = parent.get("ran_on") or {}
+    note = (parent.get("handoff") or {}).get("note") or "(none)"
+    return (f"You are continuing earlier work: job {parent['id']}, done by {ro.get('model') or 'another model'}"
+            f" on {ro.get('server') or '?'}.\n\n"
+            f"## Handoff note from that job\n{note}\n\n"
+            f"## Earlier task (trimmed)\n{_trim(parent.get('prompt'), 3000)}\n\n"
+            f"## Earlier answer (trimmed)\n{_trim(parent.get('answer'), CHAIN_ANSWER_CHARS)}\n\n"
+            f"## Your task now\n{job['prompt']}")
+
+
+NOTE_ASK = ("You just finished the task below. Write a handoff note so another model can carry on from here. "
+            "Use these headings: Task, Done, Key results, Files, Left to do, Open questions. Be concrete and "
+            "brief: at most 200 words. Write only the note.")
+
+
+def note_prompt(job, answer):
+    files = "".join(f"\n- {p}" for p in job.get("files") or [])
+    return (f"{NOTE_ASK}\n\n## Task\n{_trim(job.get('prompt'), 6000)}"
+            + (f"\n\n## Files given{files}" if files else "")
+            + f"\n\n## Your answer\n{_trim(answer, 6000)}")
+
+
+def plain_note(job, answer, ran_on=None, why=None):
+    """A note made from the job itself, when the model couldn't write one (why says what went wrong)."""
+    ro = ran_on or job.get("ran_on") or {}
+    lines = [f"Task: {job.get('description') or _trim(job.get('prompt'), 200)}",
+             f"Done by: {ro.get('model') or '?'} on {ro.get('server') or '?'}"]
+    if job.get("files"):
+        lines.append("Files: " + ", ".join(job["files"]))
+    lines.append("Answer starts: " + _trim(" ".join((answer or "").split()), 600))
+    return {"note": "\n".join(lines), "by": "plain (the model couldn't write one" + (f": {why}" if why else "") + ")",
+            "auto": True, "why": why, "written": time.time()}
+
+
+def write_note(job, answer, where, model_id, ran_on=None):
+    """Ask the model that answered for a handoff note; a plain one, saying why, if it can't."""
+    ask = dict(job, prompt=note_prompt(job, answer), files=[], images=[], yesno=False, think=False,
+               max_tokens=NOTE_TOKENS)
+    try:
+        if where == "strata":
+            note, used = run_strata(ask, model_id, False)
+        elif where == "lemonade":
+            note, used = run_lemonade(ask, model_id, False)
+        else:
+            note, used, _ = run_cloud(ask)
+        if note and note.strip():
+            return {"note": note.strip()[:4000], "by": used, "auto": False, "written": time.time()}
+        why = "empty answer"
+    except Exception as e:   # never fail a finished job over its note; keep the reason instead
+        why = f"{type(e).__name__}: {e}"[:200]
+    return plain_note(job, answer, ran_on, why)
 
 
 # ---------------------------------------------------------------- runners ----
@@ -551,8 +682,11 @@ def _run(job_id, where, model_id, think):
     job = load(job_id)
     if job.get("status") != "running":
         return 0
+    asked = job
     notes = []
     try:
+        if job.get("continue_from"):
+            job = dict(job, prompt=chain_prompt(job))
         if where == "strata":
             answer, used = run_strata(job, model_id, think)
         elif where == "lemonade":
@@ -561,8 +695,14 @@ def _run(job_id, where, model_id, think):
             answer, used, notes = run_cloud(job)
         if not answer:
             raise RuntimeError(EMPTY)
-        update(job_id, status="done", answer=answer, finished=time.time(),
-               ran_on={"server": where, "model": used, "notes": notes})
+        ran_on = {"server": where, "model": used, "notes": notes}
+        want_note = not asked.get("yesno")
+        update(job_id, status="done", answer=answer, finished=time.time(), ran_on=ran_on, handoff_pending=want_note)
+        if want_note:
+            # From the prompt as run (with the earlier note), so the note carries the whole chain forward.
+            note = write_note(job, answer, where, used if where != "nvidia" else "", ran_on)
+            update(job_id, handoff=note, handoff_pending=False)
+        return 0
     except CloudBusy as e:
         # The cloud is busy or gone for now; a local model may still take it. Try the cloud again later.
         skips = cloud_skips()
@@ -634,7 +774,8 @@ def retry(job_id):
         raise ValueError("a refused job would be refused again")
     return submit(old["prompt"], old["who"], think=old.get("think"), yesno=old.get("yesno"), files=old.get("files") or [],
                   images=old.get("images") or [], max_tokens=old.get("max_tokens"), cloud_ok=old.get("cloud_ok"),
-                  description=old.get("description") if old.get("described_by") == "submitter" else None)
+                  description=old.get("description") if old.get("described_by") == "submitter" else None,
+                  continue_from=old.get("continue_from"))
 
 
 def cancel(job_id):
@@ -662,12 +803,20 @@ def describe(job):
     if job.get("status") == "done" and ro:
         head += f", answered by {ro.get('model')} on {ro.get('server')}"
     lines = [head]
+    if job.get("continue_from"):
+        lines.append(f"[step {job.get('step', 2)} of chain {job.get('chain')}: continues job {job['continue_from']}]")
     if job.get("task"):
         lines.append(f"[task: {job['task']} ({job.get('why')})]")
     if ro.get("notes"):
         lines.append("[" + "; ".join(ro["notes"]) + "]")
     if job.get("status") == "done":
         lines.append(job.get("answer") or "")
+        h = job.get("handoff") or {}
+        if h.get("note"):
+            lines.append(f"\n--- Handoff note (by {h.get('by')}; follow up with continue_from={job['id']}) ---\n"
+                         + h["note"])
+        elif job.get("handoff_pending"):
+            lines.append("\n(The handoff note is being written.)")
     elif job.get("error"):
         lines.append(job["error"])
     elif job.get("status") == "waiting":
@@ -692,6 +841,8 @@ def queue_text(who=None):
         elif j.get("status") == "running":
             ro = j.get("ran_on") or {}
             extra = f" -> on {ro.get('server')} {ro.get('model') or ''}".rstrip()
+        if j.get("continue_from"):
+            extra = f" [step {j.get('step', 2)}, after {j['continue_from']}]" + extra
         out.append(f"{j['id']}  {j.get('status'):9} {j.get('who')}: {(j.get('description') or j.get('prompt', ''))[:60]!r}"
                    f"{extra}")
     groups = {}
@@ -734,6 +885,7 @@ def main(argv=None):
     s.add_argument("--max-tokens", type=int)
     s.add_argument("--cloud-ok", action="store_true", help="NVIDIA may take it (the prompt and files leave this PC)")
     s.add_argument("--desc", help="one line: what this job is for (shown in the queue and dashboard)")
+    s.add_argument("--continue-from", metavar="ID", help="carry on from this job: its handoff note and answer go first")
     r = sub.add_parser("result")
     r.add_argument("id")
     r.add_argument("--wait", type=int, default=0, help="seconds to wait for it to finish (at most 600)")
@@ -756,7 +908,8 @@ def main(argv=None):
         if a.cmd == "_run":
             return _run(a.id, a.where, a.model, a.think == "1")
         if a.cmd == "submit":
-            job = submit(a.prompt, a.who, a.think, a.yesno, a.file, a.image, a.max_tokens, a.cloud_ok, a.desc)
+            job = submit(a.prompt, a.who, a.think, a.yesno, a.file, a.image, a.max_tokens, a.cloud_ok, a.desc,
+                         a.continue_from)
             if job["status"] in OPEN:
                 print(job["id"])
                 print(f"waiting for {job.get('waiting_for')}", file=sys.stderr)
