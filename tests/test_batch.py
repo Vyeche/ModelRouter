@@ -553,7 +553,9 @@ class BatchUnits(unittest.TestCase):
                f"open({log!r},'a').write(os.path.basename(sys.argv[0])+' '+' '.join(sys.argv[1:])+' '+os.environ.get('STRATA_GATE_INSIDE','-')+'\\n')\n"
                f"def ctl(**k): urllib.request.urlopen(urllib.request.Request({os.environ['STRATA_URL'] + '/_ctl'!r}, data=json.dumps(k).encode(), headers={{'Content-Type':'application/json'}}))\n")
         scripts = {
-            "strata-model": "a=sys.argv[1]\nif a=='stop': ctl(strata=None)\nelif a=='qwen': ctl(strata='qwen3.8-flash-next-iq3_s')\n",
+            "strata-model": "a=sys.argv[1]\nif a=='stop': ctl(strata=None)\nelif a=='qwen':\n"
+                            "    ctl(strata='qwen3.8-flash-next-iq3_s')\n"
+                            "    import subprocess; subprocess.Popen(['sleep', '20'], start_new_session=True)\n",  # a helper keeps stdout open, like the real one
             "systemctl": "a=sys.argv[1:]\nif 'start' in a and 'lemond' in a: ctl(lemonade_up=True)\n"
                          "if 'stop' in a and 'lemond' in a: ctl(lemonade_up=False, lemonade=None)\n",
             "systemd-run": "a=sys.argv[1:]\nwhile a and a[0].startswith('-'):\n    a=a[2:] if a[0]=='--unit' else a[1:]\nos.execvp(a[0], a)\n",
@@ -598,6 +600,7 @@ class BatchUnits(unittest.TestCase):
         cmds = open(log).read().splitlines()
         self.assertEqual(cmds[0], "strata-model stop switch")               # inside the gate switch, not a new one
         self.assertTrue(cmds[-1].startswith("strata-model qwen"))
+        self.assertLess(turn["held_s"], 15)                                 # not held until the helper exits
 
     def test_lemonade_turn_failure_still_puts_strata_back(self):
         bq = self.bq
