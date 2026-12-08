@@ -69,6 +69,24 @@ PROMPT_MAX = 4000
 ANSWER_MAX = 40000
 
 
+def gate_state():
+    """Who is using Strata now (strata-gate turns: the batch queue, strata-relay callers such as AI Git Bot,
+    model switches), who waits, and the last turns that ended. None if strata-gate isn't installed."""
+    try:
+        g = bq.gate()
+        s = g.status()
+        recent = g.history(15) if hasattr(g, "history") else []
+    except Exception:
+        return None
+    keep = ("who", "kind", "reason", "cmd", "queued", "started", "ended", "outcome")
+    return {"verdict": s.get("verdict"),
+            "now": [{"who": q.get("who"), "kind": q.get("kind"), "state": q.get("state"),
+                     "doing": q.get("doing") or ("using" if q.get("state") == "running" else "waiting"),
+                     "seconds": q.get("seconds"), "reason": q.get("reason")} for q in s.get("gate") or []],
+            "recent": [{k: str(r.get(k))[:160] if k in ("who", "reason", "cmd", "outcome") and r.get(k) is not None
+                        else r.get(k) for k in keep} for r in recent]}
+
+
 def strata_detail():
     """Strata's live state from /metrics: state, queue, and what the current request is doing, or None."""
     try:
@@ -128,6 +146,7 @@ def state():
         "loaded_key": mr.loaded_key(st.get("model_id"), policy),
         "strata": strata_detail() if st.get("server") in (None, "strata") else None,
         "detail": st.get("detail"),
+        "gate": gate_state(),
         "per_model": per_model,
         "cloud_skips": bq.cloud_skips(),
         "cloud_order": bq.cloud_models(None, policy),
@@ -433,6 +452,12 @@ aside { display: grid; gap: 24px; position: sticky; top: 76px; }
 .list li { display: flex; justify-content: space-between; gap: 8px; }
 .list .mono { color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .list .t { color: var(--faint); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.list .t.on { color: var(--accent-text); }
+.list .t.warn { color: var(--bad, #f07a6e); }
+.srv.busy { border-color: rgba(230,126,0,.55); }
+.srv.busy .dot { background: var(--accent); animation: pulse 1.6s ease-in-out infinite; }
+@keyframes pulse { 50% { opacity: .35; } }
+@media (prefers-reduced-motion: reduce) { .srv.busy .dot { animation: none; } }
 .banner { grid-column: 1 / -1; padding: 10px 14px; border: 1px solid rgba(240,122,110,.45); background: var(--bad-soft);
   border-radius: var(--radius); color: var(--text); font-size: .88rem; }
 </style>
@@ -451,6 +476,14 @@ aside { display: grid; gap: 24px; position: sticky; top: 76px; }
     <div class="jobs" id="jobs"><div class="empty">Loading jobs…</div></div>
   </section>
   <aside>
+    <div class="box">
+      <h2>Strata activity</h2>
+      <p class="side" style="margin-bottom:10px">Every turn through strata-gate: batch jobs, AI Git Bot and other
+        callers through strata-relay, and model switches. One at a time; the rest wait.</p>
+      <ul class="list" id="gate-now"></ul>
+      <h2 style="margin-top:14px">Recent</h2>
+      <ul class="list" id="gate-recent"></ul>
+    </div>
     <div class="box">
       <h2>Waiting per model</h2>
       <p class="sub" id="rule"></p>
@@ -493,6 +526,10 @@ function dur(a, b) {
   const s = Math.round(b - a);
   return s < 60 ? s + " s" : s < 3600 ? Math.round(s / 60) + " min" : (s / 3600).toFixed(1) + " h";
 }
+function secs(s) {
+  s = Math.round(s || 0);
+  return s < 60 ? s + " s" : s < 3600 ? Math.round(s / 60) + " min" : (s / 3600).toFixed(1) + " h";
+}
 function until(t) {
   const s = Math.max(0, Math.round(t - Date.now() / 1000));
   return s < 3600 ? Math.ceil(s / 60) + " min" : (s / 3600).toFixed(1) + " h";
@@ -508,6 +545,17 @@ function renderServers() {
       strataOn && st ? " · " + (st.state || "?") + (st.queued ? ", " + st.queued + " queued" : "") : ""),
     el("div", {class: "srv" + (lemonOn ? " on" : "")}, el("span", {class: "dot"}),
       "Lemonade", lemonOn ? el("b", {text: data.model_id}) : " nothing loaded"));
+  const g = data.gate;
+  if (g && g.now.length) {
+    const using = g.now.filter(q => q.doing === "using"), waiting = g.now.length - using.length;
+    box.append(el("div", {class: "srv busy", title: "Turns in strata-gate. Everyone else waits for these."},
+      el("span", {class: "dot"}), using.length ? "In use by " : "Waiting: ",
+      el("b", {text: (using.length ? using : g.now).map(q => q.who).join(", ")}),
+      using.length ? " · " + secs(Math.max(...using.map(q => q.seconds || 0))) : "",
+      waiting && using.length ? " · " + waiting + " in line" : ""));
+  } else if (g && strataOn) {
+    box.append(el("div", {class: "srv"}, el("span", {class: "dot"}), "Free: nobody is using Strata"));
+  }
   if (data.model_id && !data.loaded_key)
     box.append(el("div", {class: "srv"}, "Not in the lab data: only jobs with an unclear task run"));
 }
@@ -549,7 +597,16 @@ function button(label, id, action, opts) {
 }
 function progress(j) {
   const st = data.strata;
-  if (j.status !== "running" || !j.ran_on || j.ran_on.server !== "strata" || !st || !st.phase) return null;
+  if (j.status !== "running" || !j.ran_on || j.ran_on.server !== "strata") return null;
+  // Strata's numbers belong to whoever holds the turn: say so when this job is only in line.
+  const g = data.gate;
+  if (g && g.now.length) {
+    const mine = g.now.find(q => q.who === j.who + " (batch)");
+    const users = g.now.filter(q => q.doing === "using" && q !== mine).map(q => q.who);
+    if (!mine || mine.doing !== "using")
+      return el("div", {class: "live"}, users.length ? "In line for Strata, behind " + users.join(", ") : "Waiting for its turn on Strata");
+  }
+  if (!st || !st.phase) return null;
   const n = (x) => (x == null ? "?" : Number(x).toLocaleString());
   let text, frac = null;
   const speed = st.tok_s ? " at " + Number(st.tok_s).toFixed(0) + " tok/s" : "";
@@ -643,7 +700,27 @@ function renderJobs() {
   for (const j of list) box.append(jobRow(j));
 }
 
+function renderGate() {
+  const now = $("gate-now"), recent = $("gate-recent");
+  now.replaceChildren(); recent.replaceChildren();
+  const g = data.gate;
+  if (!g) { now.append(el("li", {class: "side", text: "strata-gate isn't installed here, so turns can't be shown."})); return; }
+  if (!g.now.length) now.append(el("li", {class: "side", text: "Nobody is using Strata right now."}));
+  for (const q of g.now)
+    now.append(el("li", {}, el("span", {class: "mono", text: q.who, title: q.kind + (q.reason ? " · " + q.reason : "")}),
+      el("span", {class: q.doing === "using" ? "t on" : "t", text: q.doing + " · " + secs(q.seconds)})));
+  if (!g.recent.length) recent.append(el("li", {class: "side", text: "No turns since the last restart of this PC."}));
+  for (const r of g.recent) {
+    const ok = r.outcome === "done";
+    const took = r.started ? secs(r.ended - r.started) : "";
+    recent.append(el("li", {title: [r.kind, r.reason, r.cmd].filter(Boolean).join(" · ")},
+      el("span", {class: "mono", text: r.who}),
+      el("span", {class: ok ? "t" : "t warn", text: (ok ? took : (r.outcome || "").replace(/^gave up: .*/, "gave up waiting")) + " · " + ago(r.ended)})));
+  }
+}
+
 function renderSide() {
+  renderGate();
   $("rule").textContent = data.batch_rule || "";
   const bars = $("bars"); bars.replaceChildren();
   const entries = Object.entries(data.per_model).sort((a, b) => b[1] - a[1]);

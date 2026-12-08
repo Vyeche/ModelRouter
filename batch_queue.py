@@ -549,9 +549,10 @@ def run_lemonade(job, model_id, think):
         data = base64.b64encode(g._read(p, g.MAX_IMAGE_BYTES)).decode()
         content.append({"type": "image_url", "image_url": {"url": f"data:{mime};base64,{data}"}})
     try:
-        with g.Turn("job", job["who"] + " (batch)", "lemonade", GATE_WAIT, job["prompt"][:80]):
-            serial = g._flock(os.path.join(g.runtime_dir(), "strata-ask.lock"), fcntl.LOCK_EX,
-                              time.time() + GATE_WAIT)
+        with g.Turn("job", job["who"] + " (batch)", "lemonade", GATE_WAIT, job["prompt"][:80]) as turn:
+            deadline = time.time() + GATE_WAIT
+            serial = (turn.ask_lock(deadline) if hasattr(turn, "ask_lock")   # marks the turn "answering"
+                      else g._flock(os.path.join(g.runtime_dir(), "strata-ask.lock"), fcntl.LOCK_EX, deadline))
             if serial is None:
                 raise Retry("another question is being answered")
             try:
@@ -827,13 +828,29 @@ def describe(job):
     return "\n".join(lines)
 
 
+def strata_now():
+    """One line: who holds a strata-gate turn now (batch jobs, AI Git Bot through strata-relay, switches), or ''."""
+    try:
+        st = gate().status()
+    except Exception:
+        return ""
+    doing = lambda q: q.get("doing") or ("using" if q.get("state") == "running" else "waiting")
+    using = [q.get("who") or "?" for q in st.get("gate") or [] if doing(q) == "using"]
+    waiting = [q.get("who") or "?" for q in st.get("gate") or [] if doing(q) != "using"]
+    if not using and not waiting:
+        return f"Strata: {st.get('verdict')}, nobody using it."
+    return (f"Strata: {st.get('verdict')}" + (f", used by {', '.join(using)}" if using else "")
+            + (f"; in line: {', '.join(waiting)}" if waiting else "") + ". Jobs here wait their turn.")
+
+
 def queue_text(who=None):
     cleanup()
     ensure_dispatcher()
     jobs = [j for j in all_jobs() if not who or j.get("who") == who]
+    strata = strata_now()
     if not jobs:
-        return "No batch jobs."
-    out = []
+        return "No batch jobs." + (f"\n{strata}" if strata else "")
+    out = [strata] if strata else []
     for j in sorted(jobs, key=lambda j: (j.get("status") != "waiting", order_of(j)))[-30:]:
         extra = ""
         if j.get("status") == "waiting":
