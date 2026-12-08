@@ -24,7 +24,6 @@ import subprocess
 import sys
 import threading
 import time
-from http.cookies import SimpleCookie
 from urllib.parse import parse_qs
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -146,13 +145,13 @@ class Handler(BaseHTTPRequestHandler):
     def _authed(self):
         if self.server.local:
             return True
-        c = SimpleCookie()
-        try:
-            c.load(self.headers.get("Cookie") or "")
-        except Exception:
-            return False
-        got = c[COOKIE].value if COOKIE in c else ""
-        return bool(got) and hmac.compare_digest(got.encode(), self.server.token.encode())
+        # Browsers send every cookie for this address, whatever the port, so other apps' cookies arrive too.
+        # http.cookies rejects the whole header if any one of them is unusual: pick ours out by hand instead.
+        for part in (self.headers.get("Cookie") or "").split(";"):
+            name, _, value = part.strip().partition("=")
+            if name == COOKIE and value and hmac.compare_digest(value.strip().encode(), self.server.token.encode()):
+                return True
+        return False
 
     def _redirect(self, where, cookie=None):
         self.send_response(303)

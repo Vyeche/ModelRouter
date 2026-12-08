@@ -422,6 +422,9 @@ class Dashboard(unittest.TestCase):
         self.assertIn("SameSite=Strict", cookie)
         jar = {"Cookie": cookie.split(";")[0]}
         self.assertEqual(self.req("GET", "/api/state", headers=jar)[0], 200)
+        # Other apps on the same address (any port) send their cookies too, some of them odd.
+        messy = {"Cookie": 'oc_session={"a":1}; theme=dark mode; ' + cookie.split(";")[0] + "; x=1"}
+        self.assertEqual(self.req("GET", "/api/state", headers=messy)[0], 200)
         body = '{"id": "aaaaaaaaaaaa"}'
         self.assertEqual(self.req("POST", "/api/cancel", body, jar)[0], 403)                 # no custom header
         evil = dict(jar, **{"X-Batch-Dashboard": "1", "Origin": "http://evil.example"})
