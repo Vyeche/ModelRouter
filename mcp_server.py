@@ -125,7 +125,38 @@ TOOLS = [
 ]
 
 
+INSTRUCTIONS = (
+    "Model advice and a batch queue for side jobs. `advise` says which local model suits a task. `submit` hands a "
+    "side job over and returns a job id at once; collect the answer later with `result`; `queue` lists jobs; "
+    "`cancel` stops one. Jobs run on a suitable loaded local model and never switch models. Set cloud_ok only when "
+    "the prompt and files may leave this PC.\n\n"
+    "If your client presents MCP tools as xd:// devices instead of callable functions (OMP does), never emit a "
+    "function call for a device name: call the write tool with path xd://<name as listed> and one JSON argument "
+    "object as content.")
+
+
+def unwrap(args):
+    """Some clients (OMP's device calls) put the whole JSON argument object into the first string field, e.g.
+    {"prompt": "{\"prompt\": \"...\"}"}. Unwrap that, only when the inner object has the same key."""
+    if isinstance(args, str):
+        try:
+            args = json.loads(args)
+        except ValueError:
+            return {}
+    if isinstance(args, dict) and len(args) == 1:
+        (k, v), = args.items()
+        if isinstance(v, str) and v.lstrip().startswith("{"):
+            try:
+                inner = json.loads(v)
+            except ValueError:
+                return args
+            if isinstance(inner, dict) and k in inner:
+                return inner
+    return args if isinstance(args, dict) else {}
+
+
 def call_tool(name, args):
+    args = unwrap(args)
     for spec in TOOLS:
         if spec["name"] == name:
             try:
@@ -142,7 +173,8 @@ def handle(msg):
     if method == "initialize":
         asked = (msg.get("params") or {}).get("protocolVersion")
         result = {"protocolVersion": asked if asked in SUPPORTED_PROTOCOLS else PREFERRED_PROTOCOL,
-                  "capabilities": {"tools": {}}, "serverInfo": {"name": SERVER_NAME, "version": SERVER_VERSION}}
+                  "capabilities": {"tools": {}}, "serverInfo": {"name": SERVER_NAME, "version": SERVER_VERSION},
+                  "instructions": INSTRUCTIONS}
     elif method == "ping":
         result = {}
     elif method == "tools/list":

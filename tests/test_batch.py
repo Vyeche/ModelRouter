@@ -254,6 +254,13 @@ class BatchE2E(unittest.TestCase):
         self.assertEqual(replies[0]["result"]["serverInfo"]["name"], "model-router")
         self.assertIn("cancelled", replies[1]["result"]["content"][0]["text"])
 
+        # 10. An OMP-style call that wraps the whole argument object in one string still works.
+        sys.path.insert(0, ROOT)
+        import mcp_server
+        self.assertEqual(mcp_server.unwrap({"prompt": '{"prompt": "hi", "yesno": true}'}), {"prompt": "hi", "yesno": True})
+        self.assertEqual(mcp_server.unwrap({"prompt": "{not json"}), {"prompt": "{not json"})
+        self.assertEqual(mcp_server.unwrap({"prompt": '{"other": 1}'}), {"prompt": '{"other": 1}'})
+
 
 if __name__ == "__main__":
     unittest.main()
