@@ -412,6 +412,14 @@ class Dashboard(unittest.TestCase):
 
     def test_sign_in_and_request_checks(self):
         self.assertEqual(self.req("GET", "/")[:2], (303, "/login"))
+        # The sign-in form posts to this server: the page's CSP must allow that (form-action 'none' broke it).
+        c = self.http.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        c.request("GET", "/login", headers={"Host": f"127.0.0.1:{self.port}"})
+        r = c.getresponse()
+        r.read()
+        self.assertIn("form-action 'self'", r.getheader("Content-Security-Policy"))
+        self.assertEqual(r.getheader("Referrer-Policy"), "same-origin")   # no-referrer makes Chrome send Origin: null
+        c.close()
         self.assertEqual(self.req("GET", "/api/state")[0], 401)
         self.assertEqual(self.req("GET", "/login", headers={"Host": "evil.example"})[0], 421)
         form = {"Content-Type": "application/x-www-form-urlencoded"}
