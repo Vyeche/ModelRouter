@@ -60,7 +60,7 @@ def tool_submit(args):
                     yesno=bool(args.get("yesno")), files=[str(p) for p in (args.get("file_paths") or [])],
                     images=[str(p) for p in (args.get("image_paths") or [])], max_tokens=args.get("max_tokens"),
                     cloud_ok=bool(args.get("cloud_ok")), description=args.get("description"),
-                    continue_from=args.get("continue_from") or None)
+                    continue_from=args.get("continue_from") or None, task=args.get("task") or None)
     if job["status"] not in bq.OPEN:
         return bq.describe(job)
     task = f" Guessed task: {job['task']} ({job.get('why')})." if job.get("task") else ""
@@ -116,6 +116,12 @@ TOOLS = [
          "file_paths": {"type": "array", "items": {"type": "string"}, "description": "Local text files to include."},
          "max_tokens": {"type": "integer", "minimum": 1, "maximum": 32000, "description": "Answer length cap."},
          "cloud_ok": {"type": "boolean", "description": "Allow NVIDIA/OpenRouter (the prompt and files leave this PC). Default false."},
+         "task": {"type": "string", "enum": list(bq.TASKS_YOU_CAN_NAME),
+                  "description": ("Only when the automatic guess would be wrong. 'chat' = a quick everyday answer "
+                                  "(rewording, a short explanation, a list): it suits Lemonade's models better than "
+                                  "Strata's, so it waits until Vye switches Strata off and Lemonade on (the queue "
+                                  "never switches), or goes to NVIDIA after 5 minutes with cloud_ok. Leave it out "
+                                  "for anything you need soon.")},
          "continue_from": {"type": "string", "pattern": "^[0-9a-f]{12}$",
                            "description": ("Carry on from this earlier job: it waits until that job is done, then gets "
                                            "its handoff note and answer before your prompt. Your prompt says what to "

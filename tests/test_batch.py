@@ -470,6 +470,62 @@ class BatchUnits(unittest.TestCase):
             bq.submit("Step three", "unit", cloud_ok=True, continue_from="1" * 12)
         self.assertIn("without cloud_ok", str(e.exception))
 
+    def test_named_chat_task_waits_for_lemonade_and_says_how(self):
+        bq = self.bq
+        old = bq.ensure_dispatcher
+        bq.ensure_dispatcher = lambda: None
+        try:
+            j = bq.submit("Reword this sentence so it is friendlier.", "unit", task="chat")
+            self.assertEqual(j["status"], "waiting")
+            self.assertEqual(j["task"], "chat")
+            self.assertTrue(j["fits"] and all(k.startswith("lemonade-") for k in j["fits"]))
+            self.assertIn("Lemonade", j["waiting_for"])
+            self.assertTrue(j["fallback"])                       # Strata can still do it, just slower
+            self.assertGreater(j["lemonade_gain"], 1)
+            guessed = bq.submit("Reword this sentence so it is friendlier.", "unit")
+            self.assertEqual(guessed["task"], "chat")           # short and self-contained: guessed as chat
+            lr = bq.lemonade_ready(bq.all_jobs())
+            self.assertEqual(lr["count"], 2)
+            self.assertEqual(lr["strata_can"], 2)
+            with self.assertRaises(ValueError):
+                bq.submit("x", "unit", task="review")           # reviews can't be named past the policy
+            r = bq.submit("Please do a code review of this diff.", "unit", task="code")
+            self.assertEqual(r["status"], "refused")            # nor by calling them something else
+        finally:
+            bq.ensure_dispatcher = old
+
+    def test_lemonade_turn_only_when_it_pays(self):
+        bq = self.bq
+        pol = {"models": {"iq3s": {"server": "strata", "switch": "strata-model qwen", "health_ids": ["q"]},
+                          "run": {"server": "strata", "switch": "run script (x)", "health_ids": ["r"]},
+                          "lem": {"server": "lemonade", "health_ids": ["Lem-GGUF"], "load_s": 30}},
+               "strata_switch_s": {"measured": {"iq3s": 30}}, "server_swap_s": 20,
+               "lemonade_turn": {"run_s_default": 60}}
+        st = {"server": "strata", "model_id": "q"}
+        now = time.time()
+        job = lambda i, **k: dict({"id": i, "status": "waiting", "fits": {"lem": False}, "created": now,
+                                   "fallback": {"iq3s": False}, "lemonade_gain": 2.2}, **k)
+        lk = self.mr.loaded_key
+        self.mr.loaded_key = lambda mid, p: {"q": "iq3s", "r": "run"}.get(mid)
+        try:
+            # swap costs 30 + 40 + 30 = 100 s; each job saves 60 x (1 - 1/2.2) = 33 s
+            self.assertIsNone(bq.lemonade_plan([job("a"), job("b")], st, pol, now))
+            plan = bq.lemonade_plan([job(c) for c in "abcd"], st, pol, now)
+            self.assertEqual((plan["model"], plan["load_name"], len(plan["jobs"])), ("lem", "Lem-GGUF", 4))
+            self.assertEqual(plan["restore"], "strata-model qwen")
+            # a job Strata can't do at all goes after lonely_wait_s
+            lonely = job("z", fallback=None, lemonade_gain=None, created=now - 1900)
+            self.assertIsNotNone(bq.lemonade_plan([lonely], st, pol, now))
+            self.assertIsNone(bq.lemonade_plan([dict(lonely, created=now - 60)], st, pol, now))
+            # never when Strata's model can't be put back by command
+            self.assertIsNone(bq.lemonade_plan([job(c) for c in "abcd"], {"server": "strata", "model_id": "r"}, pol, now))
+            # and not again within min_gap_s of the last turn
+            with open(bq._turns_path(), "w") as f:
+                f.write(json.dumps({"ended": now - 60}) + "\n")
+            self.assertIsNone(bq.lemonade_plan([job(c) for c in "abcd"], st, pol, now))
+        finally:
+            self.mr.loaded_key = lk
+
     def test_strata_activity_is_shown(self):
         bq = self.bq
         sys.path.insert(0, ROOT)

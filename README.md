@@ -81,9 +81,26 @@ chats (Claude Code, OMP, OpenCode) that use the queue:
   model is loaded. Code reviews are refused.
 - **Batches.** One dispatcher runs the waiting jobs that fit the loaded model, one after another, oldest first.
   `queue` shows how many jobs wait for each model, so Vye can see when a switch is worth it.
-- **Never a switch.** Strata jobs go through `strata-gate` like `strata-ask`. Lemonade jobs take a `strata-gate`
-  turn too, re-read Lemonade's health just before sending, and name the exact loaded model (any other name would
-  make Lemonade load it). They go to the guard port `:13305`, which refuses while Strata has a model.
+- **Strata jobs** go through `strata-gate` like `strata-ask`. **Lemonade jobs** re-read Lemonade's health just
+  before sending and name the exact loaded model (any other name would make Lemonade load it), through the guard
+  port `:13305`.
+- **Lemonade turns** (Vye, 2026-12-08). Only one model runs at a time, so Lemonade gets work in batches, decided
+  from AI Model Lab's scores and the queue's own stats:
+  - A job whose task only Lemonade models do well enough (today: *chat*, quick self-contained answers, where
+    Lemonade's models are about 2x faster) prefers Lemonade. The queue guesses *chat* for short prompts with no
+    files or images; callers can also say `task`. Strata stays the fallback, so nobody waits for a turn that
+    isn't coming.
+  - The queue takes a turn when the time those jobs would save there beats the swap cost both ways (`policy.json`
+    `strata_switch_s`, `server_swap_s`, the model's `load_s`), or when a job nothing on Strata can do has waited
+    30 minutes. Not within 30 minutes of the last turn, and only when Strata's model can be put back with
+    `strata-model`.
+  - The turn holds one `strata-gate` switch as "model-router (Lemonade turn)" (AI Git Bot and other callers wait),
+    stops Strata's model, starts `lemond`, loads the model most of the jobs score best on, runs them, then always
+    unloads it, stops `lemond` and starts Strata's model again. At most 10 minutes; whatever is left runs on
+    Strata, or NVIDIA with `cloud_ok`. Each turn is logged in `lemonade-turns.jsonl`; the dashboard and `queue`
+    show the last one, and say so loudly if Strata did not come back.
+  - `lemonade-strata-guard` (the private config repo) lets Lemonade load during that one named switch.
+  Settings: `policy.json` `lemonade_turn`.
 - **Not now ≠ failed.** Server down, a switch or hold in progress, the guard's 503, or a different model loaded
   now: the job goes back to waiting, with a pause that doubles from 30 s up to 10 min. A job expires after
   12 hours of waiting. If the dispatcher dies (logout, reboot), the next `submit`, `result` or `queue` restarts it.
@@ -212,7 +229,7 @@ Tasks: `code`, `reasoning`, `long`, `vision`, `chat`, `agent`, `review`. Add `--
 - **Batch settings:** `MODEL_ROUTER_BATCH_DIR`, `MODEL_ROUTER_WHO` (name in the queue), `STRATA_GATE` (default: `strata-gate` on PATH), `MODEL_ROUTER_OMP`, `MODEL_ROUTER_CLOUD_AFTER` (300 s), `MODEL_ROUTER_BATCH_MAX_WAIT` (12 h), `MODEL_ROUTER_RETRY_S` (30 s), `MODEL_ROUTER_CLOUD_TIMEOUT` (300 s per model). `policy.json` `cloud` holds the cloud model order.
 
 ## Rules it follows (from the AI Model Lab and Strata AI Github chats, 2026-12-08)
-- Only one model runs on the machine at a time: Strata or Lemonade, never both. Moving to Lemonade means stopping Strata first.
+- Only one model runs on the machine at a time: Strata or Lemonade, never both. Moving to Lemonade means stopping Strata first. The batch queue does that itself only for a Lemonade turn (above).
 - It never recommends Qwen4 (it crashes, #8005/#8135), Swift, Coder or SC117.
 - IQ4_XS needs Vye's OK, because its VRAM headroom depends on the config. Ornith runs with at least 128K context. Hy4 needs 73 GB of free RAM.
 - q4kxl is on StrataNVMe2 and Ornith on StrataNVMe. The router checks that they are mounted before suggesting them.

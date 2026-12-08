@@ -267,6 +267,8 @@ def state():
     return {
         "now": time.time(),
         "server": st.get("server"), "model_id": st.get("model_id"), "lemonade": st.get("lemonade"),
+        "lemonade_ready": bq.lemonade_ready(jobs, policy) if hasattr(bq, "lemonade_ready") else None,
+        "lemonade_turn": bq.last_turn() if hasattr(bq, "last_turn") else {},
         "loaded_key": mr.loaded_key(st.get("model_id"), policy),
         "strata": strata_detail() if st.get("server") in (None, "strata") else None,
         "detail": st.get("detail"),
@@ -675,6 +677,11 @@ pre .nh.first { margin-top: 0; }
 main.single { display: block; max-width: 1240px; }
 main[hidden] { display: none; }
 h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing: -.01em; }
+.lemon-ready { margin: 0 0 14px; }
+.lemon-ready h2 { margin: 0 0 4px; font-size: .95rem; }
+.lemon-ready p { margin: 0 0 8px; color: var(--muted); font-size: .86rem; max-width: 75ch; }
+.lemon-ready ol { margin: 0; padding-left: 1.3em; font-size: .84rem; color: var(--muted); }
+.lemon-ready li { margin: 3px 0; } .lemon-ready code { color: var(--text); }
 .today { margin: 0 0 14px; font-size: .86rem; color: var(--muted); }
 .today b { color: var(--text); font-weight: 500; font-variant-numeric: tabular-nums; }
 .today a { color: var(--accent-text); text-underline-offset: 3px; text-decoration-color: rgba(255,165,61,.35); }
@@ -781,6 +788,7 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
   <section aria-labelledby="jobs-h">
     <h2 id="jobs-h" hidden>Jobs</h2>
     <p class="today" id="today"></p>
+    <section class="box lemon-ready" id="lemon-ready" hidden aria-live="polite"></section>
     <div class="tabs" role="tablist" id="tabs"></div>
     <div class="jobs" id="jobs" role="tabpanel"><div class="empty">Loading jobs…</div></div>
   </section>
@@ -1275,7 +1283,7 @@ function render(force) {
     if (a.dataset.view === view) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
   renderServers();
   if (tipFor && !tipFor.isConnected) hideTip();   // its element was redrawn
-  if (view === "queue") { renderToday(); renderTabs(); renderJobs(force); renderSide(); }
+  if (view === "queue") { renderLemonReady(); renderToday(); renderTabs(); renderJobs(force); renderSide(); }
   else if (view === "stats") renderStats();
   else renderHelp();
 }
@@ -1380,6 +1388,22 @@ function busiest(rows, b) {
     " (" + r[0] + " done" + (r[1] ? ", " + r[1] + " failed" : "") + (r[2] ? ", " + r[2] + " refused" : "") + ").");
 }
 function setRange(k) { range = k; localStorage.setItem("mr-range", k); if (data) renderStats(); }
+function renderLemonReady() {
+  const lr = data.lemonade_ready, lt = data.lemonade_turn || {}, box = $("lemon-ready");
+  const failed = lt.restored === false;
+  box.hidden = !lr && !failed;
+  if (box.hidden) { box.replaceChildren(); return; }
+  const parts = [];
+  if (failed) parts.push(el("h2", {text: "Strata did not come back after a Lemonade turn"}),
+    el("p", {text: "Start it again in a terminal (strata-model qwen) and check strata-model status. " + (lt.restore_error || "")}));
+  if (lr) parts.push(el("h2", {text: lr.count + (lr.count === 1 ? " job does" : " jobs do") + " best on Lemonade"}),
+    el("p", {text: "AI Model Lab scores " + lr.load_name + " highest for " + (lr.count === 1 ? "it" : "them") + ". Only one model runs at a time, " +
+      "so the queue takes a Lemonade turn when the time saved beats the swap (about 2 min both ways); Strata and AI Git Bot wait at most 10 min. " +
+      (lr.strata_can ? "Otherwise Strata runs " + (lr.strata_can === lr.count ? "them" : lr.strata_can + " of them") + "." : "")}));
+  if (lt.model && !failed) parts.push(el("p", {class: "side", text: "Last Lemonade turn: " + lt.model.replace(/^lemonade-/, "") + ", " +
+    (lt.ran || []).length + " job(s), " + (lt.outcome || "") + (lt.ended ? ", " + ago(lt.ended) : "") + "."}));
+  box.replaceChildren(...parts);
+}
 function renderToday() {
   const w = (data.stats || {}).day;
   if (!w || !w.total) { $("today").replaceChildren(); return; }

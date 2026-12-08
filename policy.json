@@ -170,5 +170,11 @@
     "_note": "Batch jobs submitted with cloud_ok only, through omp (it keeps the keys). Tried in order until one answers; a model answering 404/410 is skipped for a day, 429 until its retry time. Checked 2026-12-08: most NVIDIA catalog models answer 410 Gone. OpenCode Zen free models work only inside OpenCode's own editor, so they are not used. OpenRouter free models may log prompts: last resort.",
     "default": ["nvidia/nvidia/nemotron-3-ultra-550b-a55b", "nvidia/moonshotai/kimi-k3.1-pro",
                 "nvidia/nvidia/nemotron-3-nano-omni-30b-a3b-reasoning", "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free"]
+  },
+  "lemonade_turn": {
+    "_about": "Vye, 2026-12-08: the batch queue may take a Lemonade turn itself. It holds a strata-gate switch (AI Git Bot and other Strata callers wait), stops Strata's model, starts lemond with the Lemonade model most waiting jobs score best on, runs them, then always unloads and starts Strata's model again with its 'switch' command. It goes only when the time saved (median Strata run x (1 - 1/gain) per job) beats the swap cost (strata_switch_s + 2 x server_swap_s + load_s), or a job only Lemonade can do has waited lonely_wait_s. Leftovers run on Strata (or NVIDIA with cloud_ok).",
+    "who": "model-router (Lemonade turn)",
+    "max_s": 600, "restore_s": 150, "lonely_wait_s": 1800, "min_gap_s": 1800, "gate_wait_s": 900,
+    "chat_guess_max_chars": 1500, "run_s_default": 30
   }
 }

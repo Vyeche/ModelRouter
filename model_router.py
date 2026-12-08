@@ -199,7 +199,8 @@ def live_state(timeout=3):
     if st["server"] is None:
         try:
             h = _get(LEMONADE + "/api/v1/health", timeout)
-            st["lemonade"] = "idle"
+            # the guard answers {"error": {"type": "lemonade_down", ...}} when Lemonade itself isn't running
+            st["lemonade"] = "down" if "error" in h else "idle"
             if "error" not in h:   # {"error": {"type": "lemonade_down"}} means nothing is loaded
                 # lemond lists loaded models in all_models_loaded[].model_name (AI Model Lab's lemon_round.sh)
                 loaded = [m.get("model_name") for m in (h.get("all_models_loaded") or []) if m.get("model_name")]
