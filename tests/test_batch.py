@@ -266,7 +266,9 @@ class BatchE2E(unittest.TestCase):
         import mcp_server
         spec = next(t for t in mcp_server.TOOLS if t["name"] == "submit")
         self.assertEqual(spec["inputSchema"]["required"], ["prompt", "description"])
+        os.environ["MODEL_ROUTER_BATCH_DIR"] = os.path.join(self.tmp, "jobs")
         r = mcp_server.call_tool("submit", {"prompt": "Draft a note"})
+        os.environ.pop("MODEL_ROUTER_BATCH_DIR", None)
         self.assertTrue(r["isError"])
         self.assertIn("add a description", r["content"][0]["text"])
         msgs = "\n".join(json.dumps(m) for m in (
@@ -283,6 +285,22 @@ class BatchE2E(unittest.TestCase):
         self.assertEqual(mcp_server.unwrap({"prompt": '{"prompt": "hi", "yesno": true}'}), {"prompt": "hi", "yesno": True})
         self.assertEqual(mcp_server.unwrap({"prompt": "{not json"}), {"prompt": "{not json"})
         self.assertEqual(mcp_server.unwrap({"prompt": '{"other": 1}'}), {"prompt": '{"other": 1}'})
+        # 10b. An argument under a wrong name is refused, not silently dropped (OpenCode once lost continue_from).
+        old_dir = os.environ.get("MODEL_ROUTER_BATCH_DIR")
+        os.environ["MODEL_ROUTER_BATCH_DIR"] = os.path.join(self.tmp, "jobs")      # in-process: this test's folder
+        try:
+            r = mcp_server.call_tool("submit", {"prompt": "x", "description": "d", "continueFrom": "a" * 12})
+        finally:
+            if old_dir is None:
+                os.environ.pop("MODEL_ROUTER_BATCH_DIR", None)
+            else:
+                os.environ["MODEL_ROUTER_BATCH_DIR"] = old_dir
+        self.assertTrue(r["isError"])
+        self.assertIn("unknown argument(s) continueFrom", r["content"][0]["text"])
+        self.assertIn("continue_from", r["content"][0]["text"])
+        log = open(os.path.join(self.tmp, "jobs", "mcp-calls.log")).read()
+        self.assertIn('"keys": ["continueFrom", "description", "prompt"]', log)
+        self.assertNotIn('"x"', log)                                   # names only, never values
 
         # 11. Handoff: a finished job gets a note from the same model; a follow-up job (submitted while the
         #     first still waits) runs after it, with the note and the earlier answer before its own prompt.

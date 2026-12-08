@@ -23,6 +23,7 @@ settings batch_queue.py and model_router.py read.
 """
 import argparse
 import json
+import time
 import os
 import sys
 
@@ -173,10 +174,38 @@ def unwrap(args):
     return args if isinstance(args, dict) else {}
 
 
+def log_call(name, args, error=None):
+    """One line per tool call in the batch folder (mcp-calls.log): when, who, tool and the argument NAMES only,
+    never their values, so a client that sends a field under the wrong name can be traced."""
+    try:
+        path = os.path.join(bq.jobs_dir(), "mcp-calls.log")
+        line = json.dumps({"t": round(time.time()), "who": who(), "tool": name,
+                           "keys": sorted(args) if isinstance(args, dict) else type(args).__name__,
+                           **({"error": str(error)[:200]} if error else {})})
+        with open(path, "a") as f:
+            f.write(line + "\n")
+        if os.path.getsize(path) > 512 * 1024:          # keep it small: the last ~1000 calls
+            with open(path) as f:
+                keep = f.readlines()[-1000:]
+            with open(path, "w") as f:
+                f.writelines(keep)
+    except Exception:
+        pass
+
+
 def call_tool(name, args):
     args = unwrap(args)
     for spec in TOOLS:
         if spec["name"] == name:
+            allowed = set(spec["inputSchema"].get("properties", {}))
+            unknown = sorted(set(args or {}) - allowed)
+            if unknown:
+                # Refuse instead of dropping them: a misspelt continue_from once ran a follow-up with no context.
+                msg = (f"unknown argument(s) {', '.join(unknown)}; {name} takes: {', '.join(sorted(allowed))}. "
+                       "Call it again with those names exactly.")
+                log_call(name, args, msg)
+                return {"content": [{"type": "text", "text": f"Error: {msg}"}], "isError": True}
+            log_call(name, args)
             try:
                 return {"content": [{"type": "text", "text": spec["fn"](args or {})}], "isError": False}
             except Exception as e:  # report to the model, don't crash the server
