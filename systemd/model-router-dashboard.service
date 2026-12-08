@@ -1,0 +1,14 @@
+[Unit]
+Description=Model router batch dashboard (127.0.0.1 and the Tailscale address, port 8170)
+After=network-online.target tailscaled.service
+Wants=network-online.target
+
+[Service]
+# Bind to the Tailscale address only if it's up when the service starts; restart picks it up later.
+ExecStart=/usr/bin/python3 -I %h/ModelRouter/dashboard.py
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=default.target

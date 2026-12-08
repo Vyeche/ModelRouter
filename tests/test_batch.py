@@ -254,6 +254,13 @@ class BatchE2E(unittest.TestCase):
         self.assertEqual(replies[0]["result"]["serverInfo"]["name"], "model-router")
         self.assertIn("cancelled", replies[1]["result"]["content"][0]["text"])
 
+        # 10. An OMP-style call that wraps the whole argument object in one string still works.
+        sys.path.insert(0, ROOT)
+        import mcp_server
+        self.assertEqual(mcp_server.unwrap({"prompt": '{"prompt": "hi", "yesno": true}'}), {"prompt": "hi", "yesno": True})
+        self.assertEqual(mcp_server.unwrap({"prompt": "{not json"}), {"prompt": "{not json"})
+        self.assertEqual(mcp_server.unwrap({"prompt": '{"other": 1}'}), {"prompt": '{"other": 1}'})
+
 
 if __name__ == "__main__":
     unittest.main()
@@ -326,3 +333,60 @@ class BatchUnits(unittest.TestCase):
         self.assertEqual(j["status"], "waiting")
         self.assertGreater(j["cloud_not_before"], time.time() + 500)
         self.assertIn("cloud unavailable", j["last_retry"])
+
+
+class Dashboard(unittest.TestCase):
+    """Sign-in and request checks of the dashboard, on a throwaway port (127.0.0.1 standing in for the tailnet)."""
+
+    def setUp(self):
+        import http.client
+        import threading as th
+        sys.path.insert(0, ROOT)
+        import dashboard
+        self.http = http.client
+        self.tmp = tempfile.mkdtemp(prefix="mr-dash-test-")
+        self.old_dir = os.environ.get("MODEL_ROUTER_BATCH_DIR")
+        os.environ["MODEL_ROUTER_BATCH_DIR"] = self.tmp
+        self.tok = "t" * 40
+        self.remote = dashboard.make_server("127.0.0.1", 0, ["127.0.0.1", "my-pc"], False, self.tok)
+        self.port = self.remote.server_address[1]
+        th.Thread(target=self.remote.serve_forever, daemon=True).start()
+
+    def tearDown(self):
+        self.remote.shutdown()
+        self.remote.server_close()
+        if self.old_dir is None:
+            os.environ.pop("MODEL_ROUTER_BATCH_DIR", None)
+        else:
+            os.environ["MODEL_ROUTER_BATCH_DIR"] = self.old_dir
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def req(self, method, path, body=None, headers=None):
+        c = self.http.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        h = {"Host": f"127.0.0.1:{self.port}"}
+        h.update(headers or {})
+        c.request(method, path, body=body, headers=h)
+        r = c.getresponse()
+        out = (r.status, r.getheader("Location"), r.getheader("Set-Cookie"), r.read())
+        c.close()
+        return out
+
+    def test_sign_in_and_request_checks(self):
+        self.assertEqual(self.req("GET", "/")[:2], (303, "/login"))
+        self.assertEqual(self.req("GET", "/api/state")[0], 401)
+        self.assertEqual(self.req("GET", "/login", headers={"Host": "evil.example"})[0], 421)
+        form = {"Content-Type": "application/x-www-form-urlencoded"}
+        self.assertEqual(self.req("POST", "/login", "token=wrong", form)[0], 401)
+        status, _, cookie, _ = self.req("POST", "/login", "token=" + self.tok, form)
+        self.assertEqual(status, 303)
+        self.assertIn("HttpOnly", cookie)
+        self.assertIn("SameSite=Strict", cookie)
+        jar = {"Cookie": cookie.split(";")[0]}
+        self.assertEqual(self.req("GET", "/api/state", headers=jar)[0], 200)
+        body = '{"id": "aaaaaaaaaaaa"}'
+        self.assertEqual(self.req("POST", "/api/cancel", body, jar)[0], 403)                 # no custom header
+        evil = dict(jar, **{"X-Batch-Dashboard": "1", "Origin": "http://evil.example"})
+        self.assertEqual(self.req("POST", "/api/cancel", body, evil)[0], 403)                # other site
+        ok = dict(jar, **{"X-Batch-Dashboard": "1", "Origin": f"http://127.0.0.1:{self.port}"})
+        self.assertEqual(self.req("POST", "/api/cancel", body, ok)[0], 400)                  # passes checks; no such job
+        self.assertEqual(self.req("POST", "/api/cancel", body, {"X-Batch-Dashboard": "1"})[0], 403)  # not signed in

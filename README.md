@@ -84,6 +84,21 @@ sends GET requests. The batch queue sends jobs only to the model that is already
 
 MCP server `mcp_server.py` (name `model-router`): `advise`, `submit`, `result`, `queue`, `cancel`.
 
+### Dashboard
+`model-router batch dashboard` (or `python3 -I dashboard.py`) serves a page on port 8170:
+- **On this PC:** http://127.0.0.1:8170, no sign-in.
+- **From the tailnet:** http://my-pc:8170 (or the Tailscale IP). Sign in once per device with the token in
+  `~/.config/model-router/dashboard-token` (made on first run, mode 600). The browser keeps an HttpOnly,
+  SameSite=Strict cookie for 30 days. `--local-only` skips the tailnet address.
+- **Shows:** what Strata and Lemonade have loaded; jobs (waiting and running, finished, all) with what each waits
+  for or where it ran, and its prompt and answer; waiting jobs per model, with the loaded model marked, to judge
+  a switch; the cloud order and skip list. Refreshes every 4 s while the tab is visible.
+- **The only action is cancel.** It never switches models.
+- **Request checks:** the Host header must be one of this PC's own names; cancel also needs a matching Origin and
+  a custom header.
+- **Run it always:** `systemd/model-router-dashboard.service` (a user service; copy it to
+  `~/.config/systemd/user/` and `systemctl --user enable --now model-router-dashboard`).
+
 ## Where it runs
 
 | Where | How | What you see |
@@ -138,7 +153,8 @@ Tasks: `code`, `reasoning`, `long`, `vision`, `chat`, `agent`, `review`. Add `--
 The design notes are in the private config repo `documents/ModelRouter.md`.
 
 ## Tests
-`python3 -I -m unittest discover -s tests` (30 tests).
+`python3 -I -m unittest discover -s tests` (31 tests).
 - `test_router.py` (26): scoring, denylist, context limits, thinking variants, switch target, task guessing, and a check that the router itself never runs commands.
 - `test_batch.py` story (1 ordered end-to-end story with a fake Strata, a fake Lemonade and a fake omp): runs on Strata; refuses a review; waits for the right model while Lemonade is loaded and runs an unplaced job on Lemonade by exact name with thinking off; a guard 503 sends a job back to waiting; cancel; thinking on where the good score needs it; cloud only with `cloud_ok`, skipping a 410 model and remembering it; images never to the cloud; `@` neutralised for omp; bad ids; the per-caller limit; the MCP server.
+- `test_batch.py` dashboard (1): sign-in redirect, wrong token, wrong Host, cookie flags, and cancel refused without the custom header, from another Origin, or when not signed in.
 - `test_batch.py` units (3): a Lemonade job never posts to a model that isn't loaded; a waiting job expires; a cloud chain that fails sends the job back to waiting.
