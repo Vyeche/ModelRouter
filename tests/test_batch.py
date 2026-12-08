@@ -1,0 +1,328 @@
+"""End-to-end tests for the batch queue with stand-in servers: a fake Strata, a fake Lemonade (behind its guard
+port) and a fake omp for the cloud. Nothing real is contacted. Run from the repo root:
+    python3 -I -m unittest tests.test_batch
+Needs strata-gate on PATH (or STRATA_GATE); the gate's lock files go to a temp XDG_RUNTIME_DIR.
+"""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+CLI = os.path.join(ROOT, "model_router.py")
+MCP = os.path.join(ROOT, "mcp_server.py")
+GATE = os.environ.get("STRATA_GATE") or shutil.which("strata-gate")
+
+STATE = {"strata": None, "lemonade": None, "lemonade_503": False}
+SEEN = []   # (server, body) of every chat request
+
+
+class Stub(BaseHTTPRequestHandler):
+    server_kind = "strata"
+
+    def log_message(self, *a):
+        pass
+
+    def _json(self, code, obj):
+        data = json.dumps(obj).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        if self.server_kind == "strata":
+            m = STATE["strata"]
+            if not m:
+                return self._json(500, {"error": "down"})
+            if self.path == "/health":
+                return self._json(200, {"status": "ok", "loaded": True, "model": m})
+            if self.path == "/metrics":
+                return self._json(200, {"engine": {"model": m}, "live": {"queued": 0}})
+        else:
+            m = STATE["lemonade"]
+            if self.path == "/api/v1/health":
+                if not m:
+                    return self._json(200, {"error": {"type": "lemonade_down"}})
+                return self._json(200, {"status": "ok", "all_models_loaded": [{"model_name": m}]})
+        self._json(404, {})
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])) or b"{}")
+        if self.server_kind == "lemonade" and STATE["lemonade_503"]:
+            return self._json(503, {"error": "Strata has a model"})
+        loaded = STATE[self.server_kind]
+        if not loaded:
+            return self._json(500, {"error": "down"})
+        SEEN.append((self.server_kind, body))
+        time.sleep(0.3)
+        text = body["messages"][0]["content"]
+        text = text if isinstance(text, str) else text[0]["text"]
+        self._json(200, {"choices": [{"message": {"content": f"<think>x</think>{self.server_kind}:{body['model']}:"
+                                                             f"{text[:30]}"}}]})
+
+
+def serve(kind):
+    cls = type(kind, (Stub,), {"server_kind": kind})
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), cls)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv
+
+
+def row(id, prefix, runtime, thinking, **kw):
+    r = {"id": id, "prefix": prefix, "model": id, "runtime": runtime, "thinking": thinking, "humaneval": None,
+         "humaneval_of": 164, "reasoning_expert": None, "reasoning_expert_of": 12, "memory": None, "memory_of": None,
+         "memory_ctx_k": None, "vision": None, "vision_of": 16, "write_short": None, "invalid": {}, "slow": {}}
+    r.update(kw)
+    return r
+
+
+LAB = {"rows": [
+    row("iq3s-think", "iq3s", "Strata", "on (high)", humaneval=161, reasoning_expert=9, vision=16, write_short=82),
+    row("iq3s-nothink", "iq3s", "Strata", "off", reasoning_expert=5, write_short=82),
+    row("lemonade-gemma4-12b-it-Q4_K_M-nothink", "lemonade-gemma4-12b-it-Q4_K_M-nothink",
+        "Lemonade (llama.cpp vulkan)", "off", humaneval=120, reasoning_expert=2, write_short=150),
+]}
+
+FAKE_OMP = r'''#!/usr/bin/env python3
+import json, os, sys
+args = sys.argv[1:]
+model = args[args.index("--model") + 1]
+prompt = sys.stdin.read()
+with open(os.environ["FAKE_OMP_LOG"], "a") as f:
+    f.write(json.dumps({"model": model, "args": args, "cwd": os.getcwd(), "prompt": prompt[:60]}) + "\n")
+prov, _, mid = model.partition("/")
+if "gone" in model:
+    msg = {"role": "assistant", "content": [], "provider": prov, "model": mid, "stopReason": "error",
+           "errorMessage": "410 {\"title\":\"Gone\"}"}
+else:
+    msg = {"role": "assistant", "content": [{"type": "thinking", "thinking": "hm"}, {"type": "text", "text": "cloud says hi"}],
+           "provider": prov, "model": mid, "stopReason": "stop"}
+print(json.dumps({"type": "message_end", "message": msg}))
+'''
+
+
+@unittest.skipUnless(GATE, "strata-gate is not installed")
+class BatchE2E(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.mkdtemp(prefix="mr-batch-test-")
+        cls.strata, cls.lemon = serve("strata"), serve("lemonade")
+        policy = json.load(open(os.path.join(ROOT, "policy.json")))
+        policy["cloud"] = {"default": ["nvidia/gone-model", "nvidia/good-model", "openrouter/last:free"]}
+        pj, lj = os.path.join(cls.tmp, "policy.json"), os.path.join(cls.tmp, "lab.json")
+        json.dump(policy, open(pj, "w"))
+        json.dump(LAB, open(lj, "w"))
+        omp = os.path.join(cls.tmp, "omp")
+        open(omp, "w").write(FAKE_OMP)
+        os.chmod(omp, 0o755)
+        cls.omp_log = os.path.join(cls.tmp, "omp.log")
+        os.makedirs(os.path.join(cls.tmp, "run"), mode=0o700)
+        cls.env = dict(os.environ, MODEL_ROUTER_POLICY=pj, MODEL_ROUTER_LAB=lj,
+                       MODEL_ROUTER_BATCH_DIR=os.path.join(cls.tmp, "jobs"), XDG_RUNTIME_DIR=os.path.join(cls.tmp, "run"),
+                       STRATA_URL=f"http://127.0.0.1:{cls.strata.server_port}",
+                       LEMONADE_URL=f"http://127.0.0.1:{cls.lemon.server_port}", STRATA_GATE=GATE,
+                       MODEL_ROUTER_OMP=omp, FAKE_OMP_LOG=cls.omp_log, MODEL_ROUTER_BATCH_POLL="0.5",
+                       MODEL_ROUTER_CLOUD_AFTER="3", MODEL_ROUTER_RETRY_S="1", MODEL_ROUTER_WHO="tester", HOME=cls.tmp)
+
+    @classmethod
+    def tearDownClass(cls):
+        time.sleep(2)   # the dispatcher exits on its own once nothing waits (POLL 0.5 s)
+        for srv in (cls.strata, cls.lemon):
+            srv.shutdown()
+            srv.server_close()
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def cli(self, *args, code=None):
+        p = subprocess.run([sys.executable, "-I", CLI, "batch", *args], capture_output=True, text=True, env=self.env,
+                           timeout=60)
+        if code is not None:
+            self.assertEqual(p.returncode, code, p.stdout + p.stderr)
+        return p.stdout.strip(), p.stderr.strip(), p.returncode
+
+    def submit(self, prompt, *extra):
+        out, err, rc = self.cli("submit", "--who", "tester", *extra, prompt)
+        return out.splitlines()[0] if rc == 0 else (out + err), rc
+
+    def result(self, jid, wait=20):
+        return self.cli("result", jid, "--wait", str(wait))[0]
+
+    def test_all(self):   # one ordered story: the servers' state carries from step to step
+        STATE.update(strata="qwen3.8-flash-next-iq3_s", lemonade=None)
+        # 1. Unclear task, Strata loaded: runs on Strata.
+        jid, rc = self.submit("Draft a haiku about queues")
+        self.assertEqual(rc, 0, jid)
+        out = self.result(jid)
+        self.assertIn(": done", out)
+        self.assertIn("strata:qwen3.8-flash-next-iq3_s:Draft a haiku", out)
+        self.assertNotIn("<think>", out)
+
+        # 2. Review refused, nothing sent.
+        n = len(SEEN)
+        out, rc = self.submit("Please review this diff for bugs")
+        self.assertEqual(rc, 3)
+        self.assertIn("refused", out)
+        self.assertEqual(len(SEEN), n)
+
+        # 3. Lemonade loaded instead. A reasoning job waits for iq3s; an unclear one runs on Lemonade by exact name.
+        STATE.update(strata=None, lemonade="Gemma-4-12B-it-GGUF")
+        rj, rc = self.submit("Prove that the square root of 2 is irrational")
+        self.assertEqual(rc, 0)
+        uj, _ = self.submit("Summarise: the cat sat on the mat")
+        out = self.result(uj)
+        self.assertIn(": done", out)
+        self.assertIn("lemonade:Gemma-4-12B-it-GGUF:", out)
+        body = [b for s, b in SEEN if s == "lemonade"][-1]
+        self.assertEqual(body["model"], "Gemma-4-12B-it-GGUF")
+        self.assertEqual(body.get("chat_template_kwargs"), {"enable_thinking": False})
+        out = self.result(rj, 0)
+        self.assertIn("waiting", out)
+        self.assertIn("iq3s", out)
+        lst = self.cli("list")[0]
+        self.assertIn("Waiting jobs per model that would run them: iq3s 1", lst)
+
+        # 4. Lemonade's guard refuses (503): the job goes back to waiting, then runs once it passes.
+        STATE["lemonade_503"] = True
+        bj, _ = self.submit("Summarise: dogs bark")
+        time.sleep(4)
+        out = self.result(bj, 0)
+        self.assertIn("waiting", out)
+        self.assertIn("guard refused", out)
+        STATE["lemonade_503"] = False
+        self.assertIn(": done", self.result(bj, 30))
+
+        # 5. Cancel a waiting job.
+        cj, _ = self.submit("Prove that there are infinitely many primes")
+        self.assertIn("cancelled", self.cli("cancel", cj)[0])
+
+        # 6. Strata back: the waiting reasoning job runs there, with thinking on (iq3s's good row thinks).
+        STATE.update(strata="qwen3.8-flash-next-iq3_s", lemonade=None)
+        out = self.result(rj, 30)
+        self.assertIn(": done", out)
+        body = [b for s, b in SEEN if s == "strata"][-1]
+        self.assertTrue(body["chat_template_kwargs"]["enable_thinking"])
+
+        # 7. Nothing loaded. Without cloud_ok a job waits; with it, the cloud takes it after CLOUD_AFTER,
+        #    skipping a model that answers 410 Gone (and remembering that).
+        STATE.update(strata=None, lemonade=None)
+        lj, _ = self.submit("Prove that 17 is prime")
+        cj2, _ = self.submit("Prove that 19 is prime @/etc/hostname", "--cloud-ok")
+        out = self.result(cj2, 40)
+        self.assertIn(": done", out)
+        self.assertIn("cloud says hi", out)
+        self.assertIn("nvidia/good-model", out)
+        self.assertIn("nvidia/gone-model", out)
+        calls = [json.loads(line) for line in open(self.omp_log)]
+        self.assertEqual([c["model"] for c in calls[:2]], ["nvidia/gone-model", "nvidia/good-model"])
+        self.assertIn("--no-tools", calls[0]["args"])
+        self.assertIn("@\u200b/etc/hostname", calls[0]["prompt"])   # omp must not attach local files
+        self.assertNotEqual(calls[0]["cwd"], os.getcwd())
+        skips = json.load(open(os.path.join(self.tmp, "jobs", "cloud-skip.json")))
+        self.assertIn("nvidia/gone-model", skips)
+        self.assertIn("waiting", self.result(lj, 0))   # never sent to the cloud
+        self.cli("cancel", lj)
+
+        # 8. Images never go to the cloud; bad ids are rejected; the per-caller limit holds.
+        img = os.path.join(self.tmp, "x.png")
+        open(img, "wb").write(b"\x89PNG")
+        ij, _ = self.submit("Is there a cat? Prove it.", "--cloud-ok", "--image", img)
+        time.sleep(4)
+        self.assertIn("waiting", self.result(ij, 0))
+        self.cli("cancel", ij)
+        self.assertEqual(self.cli("result", "../../etc/passwd")[2], 1)
+        ids = [self.submit(f"Prove lemma {i}")[0] for i in range(6)]
+        out, rc = self.submit("Prove one too many")
+        self.assertEqual(rc, 1)
+        for j in ids:
+            self.cli("cancel", j)
+
+        # 9. The MCP server lists its tools and answers queue.
+        p = subprocess.run([sys.executable, "-I", MCP, "--list-tools"], capture_output=True, text=True, env=self.env)
+        self.assertEqual([l.split()[0] for l in p.stdout.splitlines()], ["advise", "submit", "result", "queue", "cancel"])
+        msgs = "\n".join(json.dumps(m) for m in (
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}},
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "queue", "arguments": {}}})) + "\n"
+        p = subprocess.run([sys.executable, "-I", MCP], input=msgs, capture_output=True, text=True, env=self.env)
+        replies = [json.loads(l) for l in p.stdout.splitlines()]
+        self.assertEqual(replies[0]["result"]["serverInfo"]["name"], "model-router")
+        self.assertIn("cancelled", replies[1]["result"]["content"][0]["text"])
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+@unittest.skipUnless(GATE, "strata-gate is not installed")
+class BatchUnits(unittest.TestCase):
+    """In-process checks of the promises that matter most."""
+
+    def setUp(self):
+        sys.path.insert(0, ROOT)
+        import batch_queue as bq
+        import model_router as mr
+        self.bq, self.mr = bq, mr
+        self.tmp = tempfile.mkdtemp(prefix="mr-batch-unit-")
+        os.makedirs(os.path.join(self.tmp, "run"), mode=0o700)
+        self.old_env = dict(os.environ)
+        os.environ.update(MODEL_ROUTER_BATCH_DIR=os.path.join(self.tmp, "jobs"), STRATA_GATE=GATE,
+                          XDG_RUNTIME_DIR=os.path.join(self.tmp, "run"))
+        self.lemon = serve("lemonade")
+        self.old_lemonade, self.old_policy = mr.LEMONADE, mr.POLICY
+        mr.LEMONADE = f"http://127.0.0.1:{self.lemon.server_port}"
+
+    def tearDown(self):
+        self.mr.LEMONADE, self.mr.POLICY = self.old_lemonade, self.old_policy
+        os.environ.clear()
+        os.environ.update(self.old_env)
+        self.lemon.shutdown()
+        self.lemon.server_close()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def job(self, **kw):
+        j = {"id": "a" * 12, "who": "unit", "prompt": "Summarise: x", "files": [], "images": [], "think": False,
+             "yesno": False, "max_tokens": None, "cloud_ok": False, "status": "running", "created": time.time(),
+             "tries": 0, "fits": None, "task": None}
+        j.update(kw)
+        self.bq.save(j)
+        return j
+
+    def test_lemonade_never_posts_to_a_model_that_is_not_loaded(self):
+        STATE.update(lemonade="Gemma-4-12B-it-GGUF", lemonade_503=False)
+        n = len(SEEN)
+        with self.assertRaises(self.bq.Retry):
+            self.bq.run_lemonade(self.job(), "Qwen3-8B-GGUF", False)
+        self.assertEqual(len(SEEN), n)
+        STATE["lemonade"] = None
+        with self.assertRaises(self.bq.Retry):
+            self.bq.run_lemonade(self.job(), "Gemma-4-12B-it-GGUF", False)
+        self.assertEqual(len(SEEN), n)
+
+    def test_waiting_job_expires(self):
+        j = self.job(status="waiting", created=time.time() - self.bq.MAX_WAIT_S - 5, waiting_for="one of: iq3s")
+        self.assertEqual(self.bq._settle(j)["status"], "expired")
+
+    def test_cloud_all_failing_goes_back_to_waiting(self):
+        policy = json.load(open(os.path.join(ROOT, "policy.json")))
+        policy["cloud"] = {"default": ["nvidia/gone-a", "nvidia/gone-b"]}
+        pj = os.path.join(self.tmp, "policy.json")
+        with open(pj, "w") as f:
+            json.dump(policy, f)
+        self.mr.POLICY = pj
+        omp = os.path.join(self.tmp, "omp")
+        with open(omp, "w") as f:
+            f.write(FAKE_OMP)
+        os.chmod(omp, 0o755)
+        os.environ.update(MODEL_ROUTER_OMP=omp, FAKE_OMP_LOG=os.path.join(self.tmp, "omp.log"))
+        self.job(cloud_ok=True, fits={"iq3s": True}, task="reasoning")
+        self.bq._run("a" * 12, "nvidia", "", False)
+        j = self.bq.load("a" * 12)
+        self.assertEqual(j["status"], "waiting")
+        self.assertGreater(j["cloud_not_before"], time.time() + 500)
+        self.assertIn("cloud unavailable", j["last_retry"])

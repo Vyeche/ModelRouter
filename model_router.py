@@ -5,11 +5,13 @@
     model-router hint --task vision                                   one line (or nothing) for strata-ask
     model-router table                                                per-task ranking from the lab data
     model-router status                                               what is loaded now
+    model-router batch submit|result|list|cancel ...                 side jobs, run on a model that suits them
 
 Tasks: code, reasoning, long, vision, chat, agent, review (review is refused: every local model is weak at it).
 
-v1 ADVISES ONLY. It sends GET requests and reads files. It never switches, stops or starts a model, and never
-calls strata-gate, strata-model or lemond. Switching stays with Vye.
+The advice part sends GET requests and reads files only. Nothing here switches, stops or starts a model, or
+calls strata-model or lemond; switching stays with Vye. `model-router batch` (batch_queue.py) runs side jobs on
+the model that is already loaded, through strata-gate.
 
 Data: AI Model Lab's lab-ours.json (MODEL_ROUTER_LAB, default ~/AIModelLab/data/lab-ours.json)
 and policy.json next to this script (hand-kept rules: denylist, RAM, mounts, VRAM). Each advice is appended to
@@ -470,6 +472,11 @@ def hint(res):
 
 
 def main(argv=None):
+    argv = sys.argv[1:] if argv is None else list(argv)
+    if argv[:1] == ["batch"]:
+        sys.path.insert(0, HERE)      # python3 -I leaves the script's folder off the path
+        import batch_queue
+        return batch_queue.main(argv[1:])
     ap = argparse.ArgumentParser(description="Advise which local model suits a task (v1: advice only).")
     sub = ap.add_subparsers(dest="cmd", required=True)
     for name in ("advise", "hint"):
@@ -490,6 +497,7 @@ def main(argv=None):
     t = sub.add_parser("table")
     t.add_argument("--context", type=int, default=None)
     sub.add_parser("status").add_argument("--json", action="store_true")
+    sub.add_parser("batch", help="side-job queue: model-router batch --help")
     a = ap.parse_args(argv)
     if a.cmd == "suggest":
         try:

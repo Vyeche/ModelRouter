@@ -1,0 +1,193 @@
+#!/usr/bin/env python3
+"""MCP stdio server for model-router: which model suits a task, and a batch queue for side jobs.
+
+Tools:
+    advise   which local model (Strata or Lemonade) suits a kind of task; advice only, never switches
+    submit   hand a side job to the batch queue and keep working; returns a job id at once
+    result   a job's status, and its answer once done (optionally wait up to 600 s)
+    queue    the jobs, what each is waiting for, and how many wait per model
+    cancel   stop one job
+
+Jobs run on Strata or Lemonade, on whichever loaded model scores well enough for them, one at a time through
+strata-gate. With cloud_ok they may go to NVIDIA (then OpenRouter's free tier) through omp. Nothing here ever
+loads, unloads or switches a model. See batch_queue.py for the rules.
+
+Standard library only. Newline-delimited JSON-RPC 2.0 on stdin/stdout.
+
+    python3 mcp_server.py --list-tools
+    python3 mcp_server.py --call queue
+
+Settings: MODEL_ROUTER_WHO (name shown in the queue; default: the folder the client started it in), plus the
+settings batch_queue.py and model_router.py read.
+"""
+import argparse
+import json
+import os
+import sys
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, HERE)
+import batch_queue as bq  # noqa: E402
+import model_router as mr  # noqa: E402
+
+SERVER_NAME = "model-router"
+SERVER_VERSION = "0.2.0"
+SUPPORTED_PROTOCOLS = ("2025-06-18", "2025-03-26", "2024-11-05")
+PREFERRED_PROTOCOL = "2025-06-18"
+
+
+def who():
+    return os.environ.get("MODEL_ROUTER_WHO") or os.path.basename(os.getcwd().rstrip("/")) or "mcp"
+
+
+def tool_advise(args):
+    task = str(args.get("task") or "")
+    if task not in mr.TASKS:
+        raise ValueError(f"task must be one of: {', '.join(mr.TASKS)}")
+    think = args.get("think")
+    res = mr.advise(task, args.get("context_tokens"), thinking=None if think is None else bool(think))
+    mr.log_decision(res, caller=who())
+    return mr.render(res)
+
+
+def tool_submit(args):
+    job = bq.submit(str(args.get("prompt") or ""), who(), think=bool(args.get("think")),
+                    yesno=bool(args.get("yesno")), files=[str(p) for p in (args.get("file_paths") or [])],
+                    images=[str(p) for p in (args.get("image_paths") or [])], max_tokens=args.get("max_tokens"),
+                    cloud_ok=bool(args.get("cloud_ok")))
+    if job["status"] not in bq.OPEN:
+        return bq.describe(job)
+    task = f" Guessed task: {job['task']} ({job.get('why')})." if job.get("task") else ""
+    return (f"Queued as job {job['id']}, waiting for {job.get('waiting_for')}.{task} Keep working; collect it "
+            f"with result (job_id {job['id']}).")
+
+
+def tool_result(args):
+    return bq.describe(bq.result(str(args.get("job_id") or ""), args.get("wait_seconds", 0)))
+
+
+def tool_queue(args):
+    return bq.queue_text(args.get("who"))
+
+
+def tool_cancel(args):
+    return bq.describe(bq.cancel(str(args.get("job_id") or "")))
+
+
+JOB_ID = {"type": "string", "description": "The id submit returned."}
+TOOLS = [
+    {"name": "advise",
+     "description": ("Which local model (Strata or Lemonade) suits a kind of task, from AI Model Lab's scores: the "
+                     "best model, whether the loaded one is good enough, and what a switch would cost. Advice only: "
+                     "it never switches. Code review is always refused (local models are weak at it)."),
+     "inputSchema": {"type": "object", "properties": {
+         "task": {"type": "string", "enum": list(mr.TASKS), "description": "The kind of job."},
+         "context_tokens": {"type": "integer", "minimum": 1, "description": "Prompt size in tokens, if large."},
+         "think": {"type": "boolean", "description": "Whether the job would run with thinking on."}},
+         "required": ["task"], "additionalProperties": False},
+     "fn": tool_advise},
+    {"name": "submit",
+     "description": ("Hand a side job to the batch queue and keep working: returns a job id at once. It runs on a "
+                     "local model (Strata or Lemonade) that scores well enough for it, when that model is loaded, "
+                     "one job at a time through the shared queue; it never switches models. Good for drafts, "
+                     "summarising a long log or file, filtering many small items, and narrow yes/no image checks. "
+                     "Code reviews are refused (local models are weak at them); check what comes back. Set "
+                     "cloud_ok only when the prompt and files may leave this PC: then NVIDIA (or OpenRouter's free "
+                     "tier) takes it if no local model fits or it waits more than 5 minutes. Collect it with result."),
+     "inputSchema": {"type": "object", "properties": {
+         "prompt": {"type": "string", "description": "The job, fully self-contained (the model can't see your context)."},
+         "yesno": {"type": "boolean", "description": "Answer yes/no plus one short line."},
+         "think": {"type": "boolean", "description": "Turn thinking on (slower; for harder jobs)."},
+         "image_paths": {"type": "array", "items": {"type": "string"}, "description": "Local image files (never sent to the cloud)."},
+         "file_paths": {"type": "array", "items": {"type": "string"}, "description": "Local text files to include."},
+         "max_tokens": {"type": "integer", "minimum": 1, "maximum": 32000, "description": "Answer length cap."},
+         "cloud_ok": {"type": "boolean", "description": "Allow NVIDIA/OpenRouter (the prompt and files leave this PC). Default false."}},
+         "required": ["prompt"], "additionalProperties": False},
+     "fn": tool_submit},
+    {"name": "result",
+     "description": "A job's status (and what it is waiting for), and its answer once done. Optionally wait.",
+     "inputSchema": {"type": "object", "properties": {
+         "job_id": JOB_ID,
+         "wait_seconds": {"type": "integer", "minimum": 0, "maximum": 600,
+                          "description": "Seconds to wait for it to finish (default 0: just check)."}},
+         "required": ["job_id"], "additionalProperties": False},
+     "fn": tool_result},
+    {"name": "queue",
+     "description": "The batch jobs, what each is waiting for, and how many wait per model (to judge a switch).",
+     "inputSchema": {"type": "object", "properties": {
+         "who": {"type": "string", "description": "Only this caller's jobs."}}, "additionalProperties": False},
+     "fn": tool_queue},
+    {"name": "cancel",
+     "description": "Stop one waiting or running job (only that job's worker).",
+     "inputSchema": {"type": "object", "properties": {"job_id": JOB_ID},
+                     "required": ["job_id"], "additionalProperties": False},
+     "fn": tool_cancel},
+]
+
+
+def call_tool(name, args):
+    for spec in TOOLS:
+        if spec["name"] == name:
+            try:
+                return {"content": [{"type": "text", "text": spec["fn"](args or {})}], "isError": False}
+            except Exception as e:  # report to the model, don't crash the server
+                return {"content": [{"type": "text", "text": f"Error: {e}"}], "isError": True}
+    return {"content": [{"type": "text", "text": f"Error: unknown tool {name}"}], "isError": True}
+
+
+def handle(msg):
+    method, mid = msg.get("method"), msg.get("id")
+    if mid is None:
+        return None
+    if method == "initialize":
+        asked = (msg.get("params") or {}).get("protocolVersion")
+        result = {"protocolVersion": asked if asked in SUPPORTED_PROTOCOLS else PREFERRED_PROTOCOL,
+                  "capabilities": {"tools": {}}, "serverInfo": {"name": SERVER_NAME, "version": SERVER_VERSION}}
+    elif method == "ping":
+        result = {}
+    elif method == "tools/list":
+        result = {"tools": [{k: v for k, v in t.items() if k != "fn"} for t in TOOLS]}
+    elif method == "tools/call":
+        p = msg.get("params") or {}
+        result = call_tool(p.get("name"), p.get("arguments"))
+    else:
+        return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": f"unknown method {method}"}}
+    return {"jsonrpc": "2.0", "id": mid, "result": result}
+
+
+def serve():
+    for line in sys.stdin:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            msg = json.loads(line)
+        except json.JSONDecodeError:
+            reply = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "parse error"}}
+        else:
+            reply = handle(msg)
+        if reply is not None:
+            sys.stdout.write(json.dumps(reply) + "\n")
+            sys.stdout.flush()
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
+    ap.add_argument("--list-tools", action="store_true")
+    ap.add_argument("--call", metavar="TOOL")
+    ap.add_argument("--params", metavar="JSON", default="{}")
+    a = ap.parse_args()
+    if a.list_tools:
+        for t in TOOLS:
+            print(f"{t['name']:<8} {t['description'].split('. ')[0]}")
+        return 0
+    if a.call:
+        r = call_tool(a.call, json.loads(a.params or "{}"))
+        print(r["content"][0]["text"])
+        return 1 if r["isError"] else 0
+    serve()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
