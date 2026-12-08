@@ -360,14 +360,14 @@ def advise(task, context=None, lab=None, policy=None, state=None, thinking=None)
     return res
 
 
-def log_decision(res):
+def log_decision(res, caller=None):
     try:
         os.makedirs(os.path.dirname(LOG), exist_ok=True)
         with open(LOG, "a") as f:
             f.write(json.dumps({"t": time.strftime("%Y-%m-%d %H:%M:%S"), "task": res["task"],
                                 "context": res["context"], "loaded": res["loaded"], "advice": res["advice"],
                                 "best": (res["best"] or {}).get("model"),
-                                "caller": os.environ.get("STRATA_WHO") or os.environ.get("MODEL_ROUTER_CALLER")}) + "\n")
+                                "caller": caller or os.environ.get("MODEL_ROUTER_CALLER") or os.environ.get("STRATA_WHO")}) + "\n")
     except OSError:
         pass
 
