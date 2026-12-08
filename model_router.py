@@ -475,6 +475,9 @@ def main(argv=None):
     argv = sys.argv[1:] if argv is None else list(argv)
     if argv[:1] == ["batch"]:
         sys.path.insert(0, HERE)      # python3 -I leaves the script's folder off the path
+        if argv[1:2] == ["dashboard"]:
+            import dashboard
+            return dashboard.main(argv[2:])
         import batch_queue
         return batch_queue.main(argv[1:])
     ap = argparse.ArgumentParser(description="Advise which local model suits a task (v1: advice only).")

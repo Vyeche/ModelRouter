@@ -1,0 +1,601 @@
+#!/usr/bin/env python3
+"""Batch queue dashboard: a local web page showing what the model servers have loaded and every batch job.
+
+    model-router batch dashboard [--port 8170]        (or: python3 -I dashboard.py [--port 8170])
+    then open http://127.0.0.1:8170
+
+It listens on 127.0.0.1 and, unless --local-only, on this PC's Tailscale address (tailscale ip -4), so Vye can
+open it from the tailnet: http://my-pc:8170 or http://100.64.0.2:8170. Prompts and answers can hold private
+text, so a tailnet visitor signs in once with the token in ~/.config/model-router/dashboard-token (made on first
+run, mode 600); the browser then keeps an HttpOnly, SameSite=Strict cookie for 30 days. On 127.0.0.1 no sign-in
+is needed. Every request's Host header must be one of this PC's own names (no DNS rebinding); cancel also needs
+a matching Origin and a custom request header (no cross-site requests).
+
+Shows: Strata's and Lemonade's loaded model and state; waiting jobs per model (to judge whether a switch is
+worth it); every job with what it waits for or where it ran, its prompt and answer; the cloud skip list.
+The only action is cancel. It never switches models. Standard library only.
+"""
+import argparse
+import hmac
+import json
+import os
+import secrets
+import subprocess
+import sys
+import threading
+import time
+from http.cookies import SimpleCookie
+from urllib.parse import parse_qs
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, HERE)
+import batch_queue as bq  # noqa: E402
+import model_router as mr  # noqa: E402
+
+PORT = 8170
+COOKIE = "mr_dash"
+TOKEN_FILE = os.path.expanduser("~/.config/model-router/dashboard-token")
+
+
+def token():
+    """The tailnet sign-in token; made on first use (mode 600)."""
+    try:
+        with open(TOKEN_FILE) as f:
+            t = f.read().strip()
+        if len(t) >= 32:
+            return t
+    except FileNotFoundError:
+        pass
+    os.makedirs(os.path.dirname(TOKEN_FILE), mode=0o700, exist_ok=True)
+    t = secrets.token_urlsafe(32)
+    fd = os.open(TOKEN_FILE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(t + "\n")
+    return t
+
+
+def tailnet():
+    """(ip, [names]) of this PC on the tailnet, or (None, [])."""
+    try:
+        ip = subprocess.run(["tailscale", "ip", "-4"], capture_output=True, text=True, timeout=5).stdout.split()[0]
+        st = json.loads(subprocess.run(["tailscale", "status", "--json"], capture_output=True, text=True,
+                                       timeout=5).stdout or "{}")
+        me = st.get("Self") or {}
+        names = [n for n in ((me.get("DNSName") or "").rstrip("."), me.get("HostName")) if n]
+        return ip, names
+    except Exception:
+        return None, []
+PROMPT_MAX = 4000
+ANSWER_MAX = 40000
+
+
+def strata_detail():
+    """Strata's live state from /metrics (state, queued), or None."""
+    try:
+        base = mr.strata_base()
+        if not base:
+            return None
+        live = mr._get(base + "/metrics", 2).get("live") or {}
+        return {"state": live.get("state"), "queued": live.get("queued") or 0}
+    except Exception:
+        return None
+
+
+def state():
+    policy = mr.load_json(mr.POLICY)
+    st = mr.live_state(timeout=2)
+    jobs = [bq._settle(j) for j in bq.all_jobs()]
+    per_model = {}
+    for j in jobs:
+        if j.get("status") == "waiting" and j.get("fits"):
+            for k in j["fits"]:
+                per_model[k] = per_model.get(k, 0) + 1
+    out_jobs = []
+    for j in reversed(jobs):
+        out_jobs.append({
+            "id": j["id"], "who": j.get("who"), "status": j.get("status"), "task": j.get("task"),
+            "why": j.get("why"), "waiting_for": j.get("waiting_for"), "ran_on": j.get("ran_on"),
+            "created": j.get("created"), "started": j.get("started"), "finished": j.get("finished"),
+            "prompt": (j.get("prompt") or "")[:PROMPT_MAX], "answer": (j.get("answer") or "")[:ANSWER_MAX],
+            "error": j.get("error"), "last_retry": j.get("last_retry"), "cloud_ok": bool(j.get("cloud_ok")),
+            "files": [os.path.basename(p) for p in j.get("files") or []],
+            "images": [os.path.basename(p) for p in j.get("images") or []],
+            "think": bool(j.get("think")), "yesno": bool(j.get("yesno")),
+        })
+    return {
+        "now": time.time(),
+        "server": st.get("server"), "model_id": st.get("model_id"),
+        "loaded_key": mr.loaded_key(st.get("model_id"), policy),
+        "strata": strata_detail() if st.get("server") in (None, "strata") else None,
+        "detail": st.get("detail"),
+        "per_model": per_model,
+        "cloud_skips": bq.cloud_skips(),
+        "cloud_order": bq.cloud_models(None, policy),
+        "batch_rule": policy.get("batch_rule", ""),
+        "jobs": out_jobs,
+    }
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "model-router-dashboard"
+
+    def log_message(self, format, *args):  # noqa: A002 (quiet: no access log)
+        pass
+
+    def _host_ok(self):
+        port = self.server.server_address[1]
+        return (self.headers.get("Host") or "").lower() in {f"{h}:{port}".lower() for h in self.server.hosts}
+
+    def _origin_ok(self):
+        origin = self.headers.get("Origin")
+        port = self.server.server_address[1]
+        return origin is None or origin.lower() in {f"http://{h}:{port}".lower() for h in self.server.hosts}
+
+    def _authed(self):
+        if self.server.local:
+            return True
+        c = SimpleCookie()
+        try:
+            c.load(self.headers.get("Cookie") or "")
+        except Exception:
+            return False
+        got = c[COOKIE].value if COOKIE in c else ""
+        return bool(got) and hmac.compare_digest(got.encode(), self.server.token.encode())
+
+    def _redirect(self, where, cookie=None):
+        self.send_response(303)
+        self.send_header("Location", where)
+        if cookie:
+            self.send_header("Set-Cookie", cookie)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def _send(self, code, body, ctype="application/json"):
+        data = body if isinstance(body, bytes) else body.encode()
+        self.send_response(code)
+        self.send_header("Content-Type", ctype + "; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Content-Security-Policy",
+                         "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
+                         "connect-src 'self'; img-src data:; base-uri 'none'; form-action 'none'; "
+                         "frame-ancestors 'none'")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        if not self._host_ok():
+            return self._send(421, '{"error": "wrong host"}')
+        if self.path == "/login":
+            return self._send(200, LOGIN.replace("{msg}", ""), "text/html")
+        if not self._authed():
+            if self.path.startswith("/api/"):
+                return self._send(401, '{"error": "sign in again"}')
+            return self._redirect("/login")
+        if self.path == "/":
+            return self._send(200, PAGE, "text/html")
+        if self.path == "/api/state":
+            try:
+                return self._send(200, json.dumps(state()))
+            except Exception as e:
+                return self._send(500, json.dumps({"error": f"{type(e).__name__}: {e}"}))
+        self._send(404, '{"error": "not found"}')
+
+    def do_POST(self):
+        if not self._host_ok() or not self._origin_ok():
+            return self._send(403, '{"error": "refused"}')
+        if self.path == "/login":
+            n = min(int(self.headers.get("Content-Length") or 0), 2000)
+            got = (parse_qs(self.rfile.read(n).decode("utf-8", "replace")).get("token") or [""])[0].strip()
+            if got and hmac.compare_digest(got.encode(), self.server.token.encode()):
+                return self._redirect("/", f"{COOKIE}={self.server.token}; Path=/; Max-Age={30 * 86400}; "
+                                           "HttpOnly; SameSite=Strict")
+            time.sleep(1.5)   # slow down guessing
+            return self._send(401, LOGIN.replace("{msg}", '<p class="err">That token is not right.</p>'), "text/html")
+        if self.path != "/api/cancel" or self.headers.get("X-Batch-Dashboard") != "1" or not self._authed():
+            return self._send(403, '{"error": "refused"}')
+        try:
+            n = min(int(self.headers.get("Content-Length") or 0), 1000)
+            job_id = str(json.loads(self.rfile.read(n) or b"{}").get("id") or "")
+            job = bq.cancel(job_id)
+            return self._send(200, json.dumps({"id": job["id"], "status": job["status"]}))
+        except ValueError as e:
+            return self._send(400, json.dumps({"error": str(e)}))
+
+
+def make_server(addr, port, hosts, local, tok):
+    srv = ThreadingHTTPServer((addr, port), Handler)
+    srv.hosts, srv.local, srv.token = hosts, local, tok
+    return srv
+
+
+def serve(port=PORT, local_only=False):
+    tok = token()
+    servers = [make_server("127.0.0.1", port, ["127.0.0.1", "localhost"], True, tok)]
+    print(f"Batch dashboard on http://127.0.0.1:{port} (no sign-in on this PC)", flush=True)
+    if not local_only:
+        ip, names = tailnet()
+        if ip:
+            servers.append(make_server(ip, port, [ip] + names, False, tok))
+            print(f"  and on the tailnet: http://{(names or [ip])[-1]}:{port} (sign in with the token in {TOKEN_FILE})",
+                  flush=True)
+        else:
+            print("  Tailscale is not up: this PC only.", flush=True)
+    for srv in servers[1:]:
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        servers[0].serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        for srv in servers:
+            srv.server_close()
+    return 0
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="model-router batch dashboard", description=__doc__,
+                                 formatter_class=argparse.RawTextHelpFormatter)
+    ap.add_argument("--port", type=int, default=int(os.environ.get("MODEL_ROUTER_DASHBOARD_PORT") or PORT))
+    ap.add_argument("--local-only", action="store_true", help="don't listen on the Tailscale address")
+    a = ap.parse_args(argv)
+    return serve(a.port, a.local_only)
+
+
+LOGIN = r"""<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Batch queue: sign in</title>
+<style>
+:root { color-scheme: dark; }
+body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #1b1b1b; color: #e8e8e8;
+  font: 15px/1.5 "Fira Sans", "Open Sans", system-ui, sans-serif; }
+::selection { background: #e67e00; color: #1b1b1b; }
+form { width: min(380px, calc(100vw - 48px)); background: #242424; border: 1px solid #383838; border-radius: 10px; padding: 24px; }
+h1 { margin: 0 0 6px; font-size: 1.15rem; font-weight: 600; }
+p { margin: 0 0 16px; color: #a9a9a9; font-size: .88rem; }
+code { font-family: "Fira Mono", ui-monospace, monospace; font-size: .8rem; color: #e8e8e8; }
+label { display: block; font-size: .84rem; color: #a9a9a9; margin-bottom: 6px; }
+input { width: 100%; box-sizing: border-box; padding: 9px 11px; background: #1b1b1b; color: #e8e8e8; caret-color: #e67e00;
+  border: 1px solid #464646; border-radius: 7px; font: .9rem "Fira Mono", ui-monospace, monospace; }
+input:focus-visible, button:focus-visible { outline: 2px solid #e67e00; outline-offset: 2px; }
+button { margin-top: 14px; width: 100%; padding: 9px; border: 0; border-radius: 7px; background: #e67e00; color: #1b1b1b;
+  font: 600 .92rem "Fira Sans", system-ui, sans-serif; cursor: pointer; transition: background .15s ease-out; }
+button:hover { background: #ff9216; }
+.err { color: #f07a6e; margin: 12px 0 0; }
+</style></head><body>
+<form method="post" action="/login">
+  <h1>Batch queue</h1>
+  <p>Sign in once on this device. The token is in <code>~/.config/model-router/dashboard-token</code> on my-pc.</p>
+  <label for="t">Token</label>
+  <input id="t" name="token" type="password" autocomplete="current-password" required autofocus>
+  <button type="submit">Sign in</button>
+  {msg}
+</form></body></html>
+"""
+
+PAGE = r"""<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Batch queue</title>
+<style>
+:root {
+  --bg: #1b1b1b; --panel: #242424; --panel-2: #2b2b2b; --line: #383838; --line-2: #464646;
+  --text: #e8e8e8; --muted: #a9a9a9; --faint: #8a8a8a;
+  --accent: #e67e00; --accent-soft: rgba(230,126,0,.14); --accent-text: #ffa53d; --on-accent: #1b1b1b;
+  --ok: #6cc788; --ok-soft: rgba(108,199,136,.13);
+  --bad: #f07a6e; --bad-soft: rgba(240,122,110,.13);
+  --wait: #9fb4d6; --wait-soft: rgba(159,180,214,.12);
+  --radius: 10px;
+  --sans: "Fira Sans", "Open Sans", system-ui, sans-serif;
+  --mono: "Fira Mono", ui-monospace, monospace;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+html { scrollbar-color: var(--line-2) var(--bg); }
+body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.5 var(--sans); -webkit-font-smoothing: antialiased; }
+::selection { background: var(--accent); color: var(--on-accent); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 6px; }
+button { font: inherit; color: inherit; }
+
+.top { position: sticky; top: 0; z-index: 2; background: rgba(27,27,27,.92); backdrop-filter: blur(8px);
+  border-bottom: 1px solid var(--line); }
+.top-in { max-width: 1240px; margin: 0 auto; padding: 14px 24px; display: flex; align-items: center; gap: 24px; flex-wrap: wrap; }
+h1 { margin: 0; font-size: 1.2rem; font-weight: 600; letter-spacing: -.01em; }
+.servers { display: flex; gap: 10px; flex-wrap: wrap; flex: 1; }
+.srv { display: flex; align-items: center; gap: 8px; padding: 5px 12px 5px 10px; border: 1px solid var(--line);
+  border-radius: 999px; background: var(--panel); font-size: .87rem; color: var(--muted); }
+.srv b { color: var(--text); font-weight: 500; font-family: var(--mono); font-size: .82rem; }
+.srv.on { border-color: rgba(230,126,0,.55); background: var(--accent-soft); }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--faint); flex: none; }
+.srv.on .dot { background: var(--accent); box-shadow: 0 0 0 3px rgba(230,126,0,.22); }
+.fresh { font-size: .82rem; color: var(--faint); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.fresh.stale { color: var(--bad); }
+
+main { max-width: 1240px; margin: 0 auto; padding: 24px 24px 64px; display: grid; gap: 28px;
+  grid-template-columns: minmax(0, 1fr) 300px; align-items: start; }
+@media (max-width: 960px) { main { grid-template-columns: 1fr; } aside { order: -1; } }
+
+h2 { margin: 0 0 10px; font-size: .95rem; font-weight: 600; color: var(--text); }
+.sub { margin: -6px 0 12px; font-size: .84rem; color: var(--muted); max-width: 60ch; }
+
+.tabs { display: flex; gap: 4px; margin-bottom: 12px; border-bottom: 1px solid var(--line); }
+.tab { background: none; border: 0; padding: 8px 12px 10px; color: var(--muted); cursor: pointer; font-size: .9rem;
+  border-bottom: 2px solid transparent; margin-bottom: -1px; transition: color .15s ease-out, border-color .15s ease-out; }
+.tab:hover { color: var(--text); }
+.tab[aria-selected="true"] { color: var(--text); border-bottom-color: var(--accent); }
+.tab .n { margin-left: 6px; font-size: .78rem; color: var(--faint); font-variant-numeric: tabular-nums; }
+
+.jobs { border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); overflow: hidden; }
+.job { border-top: 1px solid var(--line); }
+.job:first-child { border-top: 0; }
+.row { display: grid; grid-template-columns: 104px minmax(0, 1fr) auto; gap: 14px; align-items: center;
+  padding: 12px 16px; cursor: pointer; transition: background .15s ease-out; }
+.row:hover { background: var(--panel-2); }
+.job.open .row { background: var(--panel-2); }
+.prompt { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.meta { display: flex; gap: 6px 14px; flex-wrap: wrap; margin-top: 2px; font-size: .8rem; color: var(--muted); }
+.meta .k { color: var(--faint); }
+.mono { font-family: var(--mono); font-size: .8rem; }
+.right { display: flex; align-items: center; gap: 12px; font-size: .8rem; color: var(--faint);
+  font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+.pill { display: inline-flex; align-items: center; gap: 6px; padding: 2px 9px; border-radius: 999px;
+  font-size: .78rem; font-weight: 500; width: fit-content; }
+.pill::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.s-waiting { color: var(--wait); background: var(--wait-soft); }
+.s-running { color: var(--accent-text); background: var(--accent-soft); }
+.s-running::before { animation: pulse 1.4s ease-out infinite; }
+.s-done { color: var(--ok); background: var(--ok-soft); }
+.s-failed, .s-expired { color: var(--bad); background: var(--bad-soft); }
+.s-refused, .s-cancelled { color: var(--muted); background: rgba(255,255,255,.06); }
+@keyframes pulse { 0% { box-shadow: 0 0 0 0 rgba(255,165,61,.5); } 100% { box-shadow: 0 0 0 6px rgba(255,165,61,0); } }
+@media (prefers-reduced-motion: reduce) { .s-running::before { animation: none; } * { transition: none !important; } }
+
+.btn { background: transparent; border: 1px solid var(--line-2); border-radius: 7px; padding: 4px 10px;
+  font-size: .8rem; color: var(--text); cursor: pointer; transition: border-color .15s ease-out, background .15s ease-out; }
+.btn:hover { border-color: var(--bad); background: var(--bad-soft); }
+.btn:disabled { opacity: .5; cursor: default; }
+
+.detail { padding: 4px 16px 16px 134px; display: grid; gap: 12px; }
+@media (max-width: 640px) { .row { grid-template-columns: 1fr auto; } .row > .pill { grid-column: 1 / -1; } .detail { padding-left: 16px; } }
+.detail h3 { margin: 0 0 4px; font-size: .78rem; font-weight: 600; color: var(--muted); }
+pre { margin: 0; padding: 12px 14px; background: var(--bg); border: 1px solid var(--line); border-radius: 8px;
+  font: .82rem/1.55 var(--mono); white-space: pre-wrap; word-break: break-word; max-height: 420px; overflow: auto;
+  scrollbar-color: var(--line-2) var(--bg); }
+.err { color: var(--bad); }
+.note { margin: 0; font-size: .84rem; color: var(--muted); }
+
+.empty { padding: 36px 24px; text-align: center; color: var(--muted); font-size: .9rem; }
+.empty code, .side code { font-family: var(--mono); font-size: .8rem; background: var(--panel-2); padding: 1px 6px; border-radius: 5px; color: var(--text); }
+
+aside { display: grid; gap: 24px; position: sticky; top: 76px; }
+.box { border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); padding: 14px 16px; }
+.box h2 { margin-bottom: 8px; }
+.bars { display: grid; gap: 10px; }
+.bar-top { display: flex; justify-content: space-between; gap: 8px; font-size: .84rem; }
+.bar-top .mono { color: var(--text); }
+.bar-top .c { color: var(--muted); font-variant-numeric: tabular-nums; }
+.track { height: 6px; background: var(--panel-2); border-radius: 3px; margin-top: 5px; overflow: hidden; }
+.fill { height: 100%; background: var(--wait); border-radius: 3px; transition: width .25s ease-out; }
+.loaded .fill { background: var(--accent); }
+.tag { font-size: .72rem; color: var(--accent-text); margin-left: 6px; font-family: var(--sans); }
+.side { font-size: .84rem; color: var(--muted); margin: 0; }
+.list { margin: 0; padding: 0; list-style: none; display: grid; gap: 6px; font-size: .82rem; }
+.list li { display: flex; justify-content: space-between; gap: 8px; }
+.list .mono { color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.list .t { color: var(--faint); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.banner { grid-column: 1 / -1; padding: 10px 14px; border: 1px solid rgba(240,122,110,.45); background: var(--bad-soft);
+  border-radius: var(--radius); color: var(--text); font-size: .88rem; }
+</style>
+</head>
+<body>
+<header class="top"><div class="top-in">
+  <h1>Batch queue</h1>
+  <div class="servers" id="servers"></div>
+  <div class="fresh" id="fresh" aria-live="polite">Loading…</div>
+</div></header>
+<main>
+  <div id="banner" class="banner" hidden></div>
+  <section aria-labelledby="jobs-h">
+    <h2 id="jobs-h" hidden>Jobs</h2>
+    <div class="tabs" role="tablist" id="tabs"></div>
+    <div class="jobs" id="jobs"><div class="empty">Loading jobs…</div></div>
+  </section>
+  <aside>
+    <div class="box">
+      <h2>Waiting per model</h2>
+      <p class="sub" id="rule"></p>
+      <div class="bars" id="bars"></div>
+    </div>
+    <div class="box">
+      <h2>Cloud</h2>
+      <p class="side" style="margin-bottom:10px">Only jobs submitted with <code>cloud_ok</code>. Tried in this order:</p>
+      <ol class="list" id="cloud"></ol>
+      <h2 style="margin-top:14px">Skipped for now</h2>
+      <ul class="list" id="skips"></ul>
+    </div>
+  </aside>
+</main>
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const OPEN = new Set(["waiting", "running"]);
+let data = null, tab = "active", openIds = new Set(), lastOk = 0, timer = null;
+
+function el(tag, attrs, ...kids) {
+  const n = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v == null || v === false) continue;
+    if (k === "class") n.className = v; else if (k === "text") n.textContent = v;
+    else if (k.startsWith("on")) n.addEventListener(k.slice(2), v); else n.setAttribute(k, v === true ? "" : v);
+  }
+  for (const c of kids.flat()) if (c != null && c !== false) n.append(c.nodeType ? c : document.createTextNode(String(c)));
+  return n;
+}
+function ago(t) {
+  if (!t || !data) return "";
+  const s = Math.max(0, Math.round(data.now - t));
+  if (s < 60) return s + " s ago";
+  if (s < 3600) return Math.round(s / 60) + " min ago";
+  return (s / 3600).toFixed(s < 36000 ? 1 : 0) + " h ago";
+}
+function dur(a, b) {
+  if (!a || !b) return "";
+  const s = Math.round(b - a);
+  return s < 60 ? s + " s" : s < 3600 ? Math.round(s / 60) + " min" : (s / 3600).toFixed(1) + " h";
+}
+function until(t) {
+  const s = Math.max(0, Math.round(t - Date.now() / 1000));
+  return s < 3600 ? Math.ceil(s / 60) + " min" : (s / 3600).toFixed(1) + " h";
+}
+
+function renderServers() {
+  const box = $("servers"); box.replaceChildren();
+  const strataOn = data.server === "strata", lemonOn = data.server === "lemonade";
+  const st = data.strata;
+  box.append(
+    el("div", {class: "srv" + (strataOn ? " on" : ""), title: data.detail || ""}, el("span", {class: "dot"}),
+      "Strata", strataOn ? el("b", {text: data.model_id}) : " down",
+      strataOn && st ? " · " + (st.state || "?") + (st.queued ? ", " + st.queued + " queued" : "") : ""),
+    el("div", {class: "srv" + (lemonOn ? " on" : "")}, el("span", {class: "dot"}),
+      "Lemonade", lemonOn ? el("b", {text: data.model_id}) : " nothing loaded"));
+  if (data.model_id && !data.loaded_key)
+    box.append(el("div", {class: "srv"}, "Not in the lab data: only jobs with an unclear task run"));
+}
+
+function counts() {
+  const c = {active: 0, finished: 0, all: data.jobs.length};
+  for (const j of data.jobs) OPEN.has(j.status) ? c.active++ : c.finished++;
+  return c;
+}
+function renderTabs() {
+  const c = counts(), box = $("tabs"); box.replaceChildren();
+  for (const [k, label] of [["active", "Waiting and running"], ["finished", "Finished"], ["all", "All"]])
+    box.append(el("button", {class: "tab", role: "tab", "aria-selected": String(tab === k),
+      onclick: () => { tab = k; render(); }}, label, el("span", {class: "n", text: c[k]})));
+}
+
+async function cancel(id, btn) {
+  btn.disabled = true; btn.textContent = "Cancelling…";
+  try {
+    const r = await fetch("/api/cancel", {method: "POST", headers: {"Content-Type": "application/json", "X-Batch-Dashboard": "1"},
+      body: JSON.stringify({id})});
+    if (!r.ok) throw new Error((await r.json()).error || r.status);
+  } catch (e) { btn.disabled = false; btn.textContent = "Cancel"; alertBanner("Couldn't cancel " + id + ": " + e.message); return; }
+  refresh();
+}
+
+function where(j) {
+  if (j.status === "waiting") return ["Waiting for", j.waiting_for || "a model"];
+  if (j.ran_on && j.ran_on.server) return [j.status === "running" ? "Running on" : "Ran on",
+    (j.ran_on.model || "") + " (" + j.ran_on.server + ")"];
+  return null;
+}
+function jobRow(j) {
+  const isOpen = openIds.has(j.id);
+  const w = where(j);
+  const toggle = () => { isOpen ? openIds.delete(j.id) : openIds.add(j.id); render(); };
+  const time = OPEN.has(j.status) ? ago(j.created) : (j.finished ? "took " + dur(j.created, j.finished) + " · " + ago(j.finished) : "");
+  const row = el("div", {class: "row", role: "button", tabindex: "0", "aria-expanded": String(isOpen),
+      onclick: toggle, onkeydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggle(); } }},
+    el("span", {class: "pill s-" + j.status, text: j.status}),
+    el("div", {},
+      el("div", {class: "prompt", text: j.prompt.split("\n")[0]}),
+      el("div", {class: "meta"},
+        el("span", {}, el("span", {class: "k"}, "by "), j.who),
+        j.task ? el("span", {}, el("span", {class: "k"}, "task "), j.task) : el("span", {class: "k", text: "any model"}),
+        w ? el("span", {}, el("span", {class: "k"}, w[0] + " "), el("span", {class: "mono", text: w[1]})) : null,
+        j.cloud_ok ? el("span", {class: "k", text: "cloud allowed"}) : null)),
+    el("div", {class: "right"}, el("span", {text: time}),
+      OPEN.has(j.status) ? el("button", {class: "btn", onclick: (e) => { e.stopPropagation(); cancel(j.id, e.currentTarget); }}, "Cancel") : null));
+  const box = el("div", {class: "job" + (isOpen ? " open" : "")}, row);
+  if (isOpen) {
+    const parts = [];
+    parts.push(el("div", {}, el("h3", {text: "Prompt"}), el("pre", {text: j.prompt})));
+    const extra = [j.files.length ? "files: " + j.files.join(", ") : "", j.images.length ? "images: " + j.images.join(", ") : "",
+      j.think ? "thinking on" : "", j.yesno ? "yes/no" : "", j.why ? "guess: " + j.why : "", "id " + j.id].filter(Boolean);
+    parts.push(el("p", {class: "note", text: extra.join(" · ")}));
+    if (j.answer) parts.push(el("div", {}, el("h3", {text: "Answer"}), el("pre", {text: j.answer})));
+    if (j.error) parts.push(el("p", {class: "note err", text: j.error}));
+    if (j.status === "waiting" && j.last_retry) parts.push(el("p", {class: "note", text: "Last try: " + j.last_retry}));
+    if (j.ran_on && j.ran_on.notes && j.ran_on.notes.length) parts.push(el("p", {class: "note", text: j.ran_on.notes.join("; ")}));
+    box.append(el("div", {class: "detail"}, parts));
+  }
+  return box;
+}
+
+function renderJobs() {
+  const box = $("jobs"); box.replaceChildren();
+  const list = data.jobs.filter(j => tab === "all" || (tab === "active") === OPEN.has(j.status));
+  if (!list.length) {
+    box.append(tab === "active"
+      ? el("div", {class: "empty"}, "Nothing waiting or running. Hand a side job over with the ",
+          el("code", {text: "submit"}), " tool of the model-router MCP, or ", el("code", {text: "model-router batch submit \"…\""}), ".")
+      : el("div", {class: "empty", text: "No finished jobs in the last 24 hours."}));
+    return;
+  }
+  for (const j of list) box.append(jobRow(j));
+}
+
+function renderSide() {
+  $("rule").textContent = data.batch_rule || "";
+  const bars = $("bars"); bars.replaceChildren();
+  const entries = Object.entries(data.per_model).sort((a, b) => b[1] - a[1]);
+  if (!entries.length) bars.append(el("p", {class: "side", text: "No job is waiting for a particular model."}));
+  const max = Math.max(1, ...entries.map(e => e[1]));
+  for (const [k, n] of entries) {
+    const loaded = k === data.loaded_key;
+    bars.append(el("div", {class: loaded ? "loaded" : ""},
+      el("div", {class: "bar-top"}, el("span", {}, el("span", {class: "mono", text: k}), loaded ? el("span", {class: "tag", text: "loaded"}) : null),
+        el("span", {class: "c", text: n + (n === 1 ? " job" : " jobs")})),
+      el("div", {class: "track"}, el("div", {class: "fill", style: "width:" + (100 * n / max) + "%"}))));
+  }
+  const cloud = $("cloud"); cloud.replaceChildren();
+  for (const m of data.cloud_order) cloud.append(el("li", {}, el("span", {class: "mono", text: m})));
+  const skips = $("skips"); skips.replaceChildren();
+  const s = Object.entries(data.cloud_skips);
+  if (!s.length) skips.append(el("li", {class: "side", text: "None. Every cloud model is in the rotation."}));
+  for (const [m, t] of s) skips.append(el("li", {}, el("span", {class: "mono", text: m}), el("span", {class: "t", text: "back in " + until(t)})));
+}
+
+function alertBanner(msg) { const b = $("banner"); b.textContent = msg; b.hidden = !msg; }
+function render() { renderServers(); renderTabs(); renderJobs(); renderSide(); }
+
+async function refresh() {
+  try {
+    const r = await fetch("/api/state", {cache: "no-store"});
+    if (r.status === 401) { location.href = "/login"; return; }
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.error || r.status);
+    data = d; lastOk = Date.now(); alertBanner("");
+    const ids = new Set(d.jobs.map(j => j.id)); for (const id of openIds) if (!ids.has(id)) openIds.delete(id);
+    render();
+  } catch (e) {
+    alertBanner("Can't read the queue: " + e.message + ". Is the dashboard still running?");
+  }
+  tick();
+}
+function tick() {
+  const f = $("fresh");
+  if (!lastOk) return;
+  const s = Math.round((Date.now() - lastOk) / 1000);
+  f.textContent = s < 2 ? "Updated just now" : "Updated " + s + " s ago";
+  f.classList.toggle("stale", s > 15);
+}
+function schedule() { clearInterval(timer); timer = setInterval(() => { if (!document.hidden) refresh(); else tick(); }, 4000); }
+document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
+setInterval(tick, 1000);
+refresh(); schedule();
+</script>
+</body>
+</html>
+"""
+
+if __name__ == "__main__":
+    sys.exit(main())
