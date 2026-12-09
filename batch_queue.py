@@ -110,7 +110,7 @@ def jobs_dir():
 
 
 def _path(job_id):
-    if not ID.match(str(job_id)):
+    if not ID.fullmatch(str(job_id)):           # fullmatch: no trailing newline gets past "$"
         raise ValueError("job id must be 12 hex characters")
     return os.path.join(jobs_dir(), job_id + ".json")
 
