@@ -362,11 +362,12 @@ def ask_cloud(messages, timeout=CLOUD_TIMEOUT):
             ev = json.loads(line)
         except ValueError:
             continue
-        if ev.get("type") == "message_end" and (ev.get("message") or {}).get("role") == "assistant":
-            m = ev["message"]
+        m = _obj(_obj(ev).get("message"))
+        if _obj(ev).get("type") == "message_end" and m.get("role") == "assistant":
             if m.get("stopReason") == "error":
                 raise RuntimeError(f"NVIDIA: {str(m.get('errorMessage'))[:200]}")
-            out = "".join(c.get("text", "") for c in m.get("content") or [] if c.get("type") == "text").strip()
+            parts = m.get("content") if isinstance(m.get("content"), list) else []
+            out = "".join(str(c.get("text") or "") for c in map(_obj, parts) if c.get("type") == "text").strip()
             if out:
                 _show_in_queue(text, out, t0)
                 return out, {"prompt_tokens": (m.get("usage") or {}).get("input")}
@@ -573,10 +574,20 @@ def vram_mib():
         return None
 
 
+def _obj(x):
+    """x if it is a dict, else {}: omp's json stream mixes shapes (a notice event's "message" is a string)."""
+    return x if isinstance(x, dict) else {}
+
+
+def _num(x):
+    return x if isinstance(x, (int, float)) and not isinstance(x, bool) else 0
+
+
 def context_of(ev):
-    """Tokens in the model's context after one omp event (omp's message usage: input, plus cache reads)."""
-    u = ((ev.get("message") or {}).get("usage") or {}) if isinstance(ev, dict) else {}
-    return (u.get("input") or 0) + (u.get("cacheRead") or 0)
+    """Tokens in the model's context after one omp event (omp's message usage: input, plus cache reads).
+    Any event shape that isn't a message with usage counts as 0."""
+    u = _obj(_obj(_obj(ev).get("message")).get("usage"))
+    return _num(u.get("input")) + _num(u.get("cacheRead"))
 
 
 def run_segment(task_path, folder, model, prompt, seconds, log_path, who, omp="omp", poll=30):
