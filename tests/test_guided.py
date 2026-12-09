@@ -4,8 +4,10 @@ Strata, no Ollama box, no cloud: the reviewers are replaced by stand-ins.
 """
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -115,6 +117,66 @@ class Guided(unittest.TestCase):
         open(task, "w").write("Build.")
         with self.assertRaises(SystemExit):
             g.run(task, os.path.join(self.dir, "w"), "x", model="nvidia/some-model", dry=True)
+
+
+FAKE_OMP = r"""#!/usr/bin/env python3
+import json, os, signal, sys, time
+if os.environ.get("FAKE_IGNORE_INT"):
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+open(os.path.join(os.environ["FAKE_DIR"], "omp.pid"), "w").write(str(os.getpid()))
+for i in range(1, 200):
+    print(json.dumps({"type": "message_end", "message": {"role": "assistant", "usage": {"input": 20000 * i,
+                                                                                       "cacheRead": 5}}}), flush=True)
+    time.sleep(0.2)
+"""
+
+
+@unittest.skipUnless(shutil.which("strata-gate") or os.environ.get("STRATA_GATE"), "strata-gate is not installed")
+class Segment(unittest.TestCase):
+    """run_segment with a fake omp under the real strata-gate (its locks in a temp runtime dir)."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(prefix="guided-seg-")
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        os.makedirs(os.path.join(self.dir, "run"), mode=0o700)
+        os.makedirs(os.path.join(self.dir, "w"))
+        self.omp = os.path.join(self.dir, "omp")
+        open(self.omp, "w").write(FAKE_OMP)
+        os.chmod(self.omp, 0o755)
+        self.old = dict(os.environ)
+        self.addCleanup(lambda: (os.environ.clear(), os.environ.update(self.old)))
+        os.environ.update(XDG_RUNTIME_DIR=os.path.join(self.dir, "run"), FAKE_DIR=self.dir)
+        self.task = os.path.join(self.dir, "godot_x.md")
+        open(self.task, "w").write("Build.")
+
+    def seg(self):
+        return g.run_segment(self.task, os.path.join(self.dir, "w"), "strata/x", "Build.", 600,
+                             os.path.join(self.dir, "seg.jsonl"), "test", omp=self.omp, poll=1)
+
+    def gone(self):
+        pid = int(open(os.path.join(self.dir, "omp.pid")).read())
+        try:
+            os.kill(pid, 0)
+            return False
+        except ProcessLookupError:
+            return True
+
+    def test_context_over_the_limit_ends_the_session_and_frees_the_gate(self):
+        t0 = time.time()
+        r = self.seg()
+        self.assertTrue(r["ended_early"])
+        self.assertGreater(r["peak_context"], g.CONTEXT_TIGHTEN)
+        self.assertLess(time.time() - t0, 30)
+        self.assertTrue(self.gone())
+        gate = os.environ.get("STRATA_GATE") or shutil.which("strata-gate")
+        st = subprocess.run([gate, "status"], capture_output=True, text=True).stdout
+        self.assertNotIn("test", st)                     # the turn is gone too
+
+    def test_an_omp_that_ignores_ctrl_c_is_still_stopped(self):
+        os.environ["FAKE_IGNORE_INT"] = "1"
+        r = self.seg()
+        self.assertTrue(r["ended_early"])
+        self.assertTrue(self.gone())
 
 
 if __name__ == "__main__":

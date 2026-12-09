@@ -293,6 +293,9 @@ def review_files(folder, c):
     for p in order:
         if os.path.splitext(p)[1] not in TEXT_EXT:
             continue
+        real = os.path.realpath(os.path.join(folder, p))
+        if not real.startswith(os.path.realpath(folder) + os.sep):
+            continue                     # a link out of the build folder: never sent to a reviewer
         try:
             text = open(os.path.join(folder, p), encoding="utf-8", errors="replace").read()
         except OSError:
@@ -385,7 +388,7 @@ def strata_free(wait=60):
         time.sleep(10)
 
 
-def strata_load(how, label, timeout=900):
+def strata_load(how, label, timeout=900, expect=None):
     """Load a model on Strata the way the lab's agent_round.sh does: a config path runs serve/server.py, a name runs
     strata-model NAME; both through strata-gate switch, which waits for running jobs. Returns the served id."""
     if os.path.isfile(how):
@@ -393,35 +396,47 @@ def strata_load(how, label, timeout=900):
                f"--port 8160 > /tmp/guided-strata-{label}.out 2>&1 < /dev/null &")
     else:
         cmd = f"setsid nohup strata-model {how} > /tmp/guided-strata-{label}.out 2>&1 < /dev/null &"
-    # The stop goes inside the switch turn, so it never cuts off someone else's running job.
+    # The lab's sequence (agent_round.sh): strata-model stop waits for its own strata-gate turn, so it never cuts
+    # off a running job; the start then goes through a switch turn.
+    subprocess.run(["strata-model", "stop"], capture_output=True, timeout=600, stdin=subprocess.DEVNULL)
+    time.sleep(5)
     subprocess.run(["strata-gate", "switch", "--who", "guided_run", "--reason", f"guided review: load {label}", "--",
-                    "bash", "-c", f"strata-model stop; sleep 5; {cmd}"], capture_output=True, timeout=900,
-                   stdin=subprocess.DEVNULL)
+                    "bash", "-c", cmd], capture_output=True, timeout=600, stdin=subprocess.DEVNULL)
     deadline = time.time() + timeout
     while time.time() < deadline:
-        sid = _strata_id()
-        if sid:
-            return sid
+        if strata_loaded() and (expect is None or _strata_id() == expect):
+            return _strata_id()
         time.sleep(5)
     raise RuntimeError(f"{label} did not start on Strata within {timeout} s")
 
 
-def ask_strata_iq3s(messages, builder_load):
+def strata_loaded():
+    try:
+        with urllib.request.urlopen("http://127.0.0.1:8160/health", timeout=3) as r:
+            return bool(json.load(r).get("loaded"))
+    except Exception:
+        return False
+
+
+def ask_strata_iq3s(messages, builder_load, builder_id=None):
     """IQ3_S as the reviewer: swap the builder out in the segment break, ask, swap it back. The next segment is a
     fresh session, so no cache is lost; the swaps count toward the 60 minutes."""
     if not strata_free():
         raise RuntimeError("Strata is busy with someone else's job or hold")
     import batch_queue as bq
-    sid = strata_load(IQ3S_LOAD, "iq3s")
     try:
+        sid = strata_load(IQ3S_LOAD, "iq3s")
         g = bq.gate()
         prompt = messages[0]["content"] + "\n\n" + messages[1]["content"]
         return g.ask(prompt, who="guided_run (reviewer)", max_tokens=1500, wait=120), {"model": sid}
     finally:
-        strata_load(builder_load, "builder")
+        strata_load(builder_load, "builder", expect=builder_id)      # always put the builder back
 
 
-def review(task_path, folder, c, privacy="privacy-first", builder_load=None, use_strata=True):
+STRATA_REVIEW_MIN_LEFT = 12 * 60    # two swaps and a review: skip IQ3_S when less than this is left
+
+
+def review(task_path, folder, c, privacy="privacy-first", builder_load=None, use_strata=True, builder_id=None):
     """One note, from the first reviewer in the run's order that answers. Records who wrote it and who failed."""
     task = open(task_path).read().strip()
     msgs = [{"role": "system", "content": REVIEW_SYSTEM},
@@ -436,7 +451,7 @@ def review(task_path, folder, c, privacy="privacy-first", builder_load=None, use
             if who == "strata":
                 if not builder_load:
                     raise RuntimeError("no way to bring the builder back afterwards, so Strata isn't used")
-                note, usage = ask_strata_iq3s(msgs, builder_load)
+                note, usage = ask_strata_iq3s(msgs, builder_load, builder_id)
                 by = "IQ3_S (Strata)"
             elif who == "cloud":
                 note, usage = ask_cloud(msgs)
@@ -522,53 +537,93 @@ def mcp_setup(task_path, folder):
             raise RuntimeError("Blender must be open with the Blender MCP add-on listening on :9876 (see agent_run.sh)")
 
 
-def run_segment(task_path, folder, model, prompt, seconds, log_path, who):
-    """One fresh omp session as one strata-gate job. Ends early when its context passes CONTEXT_TIGHTEN.
-    Returns {exit, seconds, peak_context, ended_early, finished_itself, rewrites}."""
+VRAM_LIMIT_MIB = 14300
+
+
+def vram_mib():
+    try:
+        out = subprocess.run(["rocm-smi", "--showmeminfo", "vram"], capture_output=True, text=True, timeout=10).stdout
+        m = re.search(r"GPU\[0\].*Used.*?(\d+)\s*$", out, re.M)
+        return int(m.group(1)) // 1048576 if m else None
+    except Exception:
+        return None
+
+
+def context_of(ev):
+    """Tokens in the model's context after one omp event (omp's message usage: input, plus cache reads)."""
+    u = ((ev.get("message") or {}).get("usage") or {}) if isinstance(ev, dict) else {}
+    return (u.get("input") or 0) + (u.get("cacheRead") or 0)
+
+
+def run_segment(task_path, folder, model, prompt, seconds, log_path, who, omp="omp", poll=30):
+    """One fresh omp session as one strata-gate job (thinking left on auto). Ends it early (SIGINT to the whole
+    group, which is strata-gate and omp; then TERM, KILL) when its context passes CONTEXT_TIGHTEN or its time is
+    up. Returns {exit, seconds, peak_context, ended_early, finished_itself, rewrites, peak_vram}."""
     gate = os.environ.get("STRATA_GATE") or shutil.which("strata-gate") or "strata-gate"
     cmd = [gate, "job", "--who", who, "--reason", f"guided build {os.path.basename(folder)}", "--",
-           "timeout", str(int(seconds) + 60), "omp", "-p", "--mode", "json", "--model", model, "--cwd", folder,
-           "--max-time", str(int(seconds)), "--no-session", prompt]
+           omp, "-p", "--mode", "json", "--model", model, "--cwd", folder, "--max-time", str(int(seconds)),
+           "--no-session", prompt]
     env = dict(os.environ)
     if kind_of(task_path) == "web":
         env.pop("DISPLAY", None)
         env.pop("WAYLAND_DISPLAY", None)
     t0 = time.time()
-    before = snapshot(folder)
-    writes = {}
+    state = {"peak": 0, "early": None, "vram": 0, "edits": {}, "last": snapshot(folder), "prev": set()}
+    p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                         text=True, env=env, start_new_session=True)
+
+    def end(why):
+        if state["early"] is None:
+            state["early"] = why
+        for sig, wait in ((signal.SIGINT, 20), (signal.SIGTERM, 10), (signal.SIGKILL, 5)):
+            try:
+                os.killpg(p.pid, sig)
+            except ProcessLookupError:
+                return
+            try:
+                p.wait(timeout=wait)
+                return
+            except subprocess.TimeoutExpired:
+                continue
+
     stop = threading.Event()
 
-    def watch():                     # count rewrites: a file whose mtime changes again
-        last = dict(before)
-        while not stop.wait(10):
+    def watch():
+        # Rewrites: an edit burst is a poll in which a file changed after a poll in which it didn't (so one long
+        # edit counts once). Also the wall clock and peak VRAM.
+        while not stop.wait(poll):
             now = snapshot(folder)
-            for p in changed(last, now):
-                writes[p] = writes.get(p, 0) + 1
-            last = now
+            ch = set(changed(state["last"], now))
+            for f in ch - state["prev"]:
+                state["edits"][f] = state["edits"].get(f, 0) + 1
+            state["prev"], state["last"] = ch, now
+            v = vram_mib()
+            if v:
+                state["vram"] = max(state["vram"], v)
+            if time.time() - t0 > seconds + 60:
+                end("time")
+                return
     threading.Thread(target=watch, daemon=True).start()
-    peak, early = 0, False
     with open(log_path, "a") as log:
-        p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                             text=True, env=env, start_new_session=True)
         for line in p.stdout:
             log.write(line)
             try:
                 ev = json.loads(line)
             except ValueError:
                 continue
-            u = ((ev.get("message") or {}).get("usage") or {}) if isinstance(ev, dict) else {}
-            ctx = (u.get("input") or 0) + (u.get("cacheRead") or 0) + (u.get("output") or 0)
-            peak = max(peak, ctx)
-            if ctx > CONTEXT_TIGHTEN and not early:
-                early = True
+            ctx = context_of(ev)
+            state["peak"] = max(state["peak"], ctx)
+            if ctx > CONTEXT_TIGHTEN and state["early"] is None:
                 log.write(f"\n== guided_run: context {ctx} tokens > {CONTEXT_TIGHTEN}: ending this session\n")
-                os.killpg(p.pid, signal.SIGINT)
+                log.flush()
+                threading.Thread(target=end, args=("context",), daemon=True).start()
         code = p.wait()
     stop.set()
     took = time.time() - t0
-    return {"exit": code, "seconds": round(took), "peak_context": peak, "ended_early": early,
-            "finished_itself": code == 0 and not early and took < seconds - 5,
-            "rewrites": {k: v for k, v in writes.items() if v >= 2}}
+    return {"exit": code, "seconds": round(took), "peak_context": state["peak"],
+            "ended_early": state["early"] == "context", "timed_out": state["early"] == "time",
+            "finished_itself": code == 0 and state["early"] is None and took < seconds - 5,
+            "rewrites": {k: v for k, v in state["edits"].items() if v >= 2}, "peak_vram": state["vram"] or None}
 
 
 def next_level(n, level, why, left):
@@ -579,8 +634,7 @@ def next_level(n, level, why, left):
         return 2
     if n == 1:
         return 1 if why else 0
-    base = max(level, 1)
-    return min(base + 1, 2) if why else base
+    return min(level + 1, 2) if why else max(level, 1)
 
 
 def run(task_path, folder, label, total=TOTAL_S, segment=SEGMENT_S, privacy="privacy-first", model=None, dry=False,
@@ -611,6 +665,7 @@ def run(task_path, folder, label, total=TOTAL_S, segment=SEGMENT_S, privacy="pri
                "thinking": "omp auto", "context_tighten": CONTEXT_TIGHTEN}}
     save = lambda: json.dump(summary, open(os.path.join(gdir, "summary.json"), "w"), indent=1)
     c, rv, level, last_errors, snap = None, None, 0, None, {}
+    reviewers = []
     n = 0
     while True:
         n += 1
@@ -629,6 +684,8 @@ def run(task_path, folder, label, total=TOTAL_S, segment=SEGMENT_S, privacy="pri
         else:
             seg.update(run_segment(task_path, folder, model, prompt, seconds, os.path.join(gdir, f"seg{n}.jsonl"),
                                    f"{label} (guided_run)"))
+        if (seg.get("peak_vram") or 0) > VRAM_LIMIT_MIB:
+            summary["stopped"] = f"peak VRAM {seg['peak_vram']} MiB, over the {VRAM_LIMIT_MIB} MiB limit"
         c, snap = run_checks(task_path, folder, snap)
         json.dump(c, open(os.path.join(gdir, f"checks{n}.json"), "w"), indent=1)
         seg["checks"] = {"ok": c.get("ok"), "errors": c.get("error_count"), "changed": len(c.get("changed", []))}
@@ -641,6 +698,9 @@ def run(task_path, folder, label, total=TOTAL_S, segment=SEGMENT_S, privacy="pri
         if seg["ended_early"]:
             why.append(f"context passed {CONTEXT_TIGHTEN} tokens")
         last_errors = c.get("error_count", 0)
+        if summary.get("stopped"):
+            summary["segments"].append(seg)
+            break
         if c.get("ok") and seg["finished_itself"]:
             seg["stop"] = "the builder finished and the checks pass"
             summary["segments"].append(seg)
@@ -653,7 +713,10 @@ def run(task_path, folder, label, total=TOTAL_S, segment=SEGMENT_S, privacy="pri
         seg["next_level"] = level
         if level >= 1:
             try:
-                rv = review(task_path, folder, c, privacy, builder_load, use_strata=not dry)
+                left = total - (time.time() - start)
+                rv = review(task_path, folder, c, privacy, builder_load, builder_id=model.split("/", 1)[1],
+                            use_strata=not dry and left > STRATA_REVIEW_MIN_LEFT)
+                reviewers.append(rv["by"])
                 open(os.path.join(gdir, f"note{n}.md"), "w").write(rv["note"])
                 seg["review"] = {k: rv[k] for k in ("by", "seconds", "prompt_tokens", "next_fix", "confidence",
                                                     "skipped", "code")}
@@ -667,11 +730,17 @@ def run(task_path, folder, label, total=TOTAL_S, segment=SEGMENT_S, privacy="pri
             break
         summary["segments"].append(seg)
         save()
+    short = {CLOUD_REVIEWER: "Nemotron", "IQ3_S (Strata)": "IQ3_S", REVIEWER + " (Ollama box)": "Gemma"}
+    used = list(dict.fromkeys(short.get(r, r) for r in reviewers))
+    builder = "Ornith" if "ornith" in model.lower() else model.split("/", 1)[1]
+    summary["label"] = label or (f"{builder} + {used[0]} guide" if len(used) == 1 else
+                                 f"{builder} + mixed guide ({', '.join(used)})" if used else f"{builder} + checks guide")
+    summary["reviewers_used"] = used
     summary.update(ended=time.time(), seconds=round(time.time() - start), final_checks=c and {
         "ok": c.get("ok"), "errors": c.get("error_count"), "summary": c.get("summary")})
     save()
     with open(os.path.join(folder, "_run.log"), "a") as f:
-        f.write(f"== guided_run {label}: {len(summary['segments'])} session(s), {summary['seconds']} s; "
+        f.write(f"== guided_run {summary['label']}: {len(summary['segments'])} session(s), {summary['seconds']} s; "
                 f"final checks: {(c or {}).get('summary')}\n")
     return summary
 
@@ -684,7 +753,7 @@ def main(argv=None):
         s.add_argument("task")
         s.add_argument("folder")
         if name == "run":
-            s.add_argument("--label", help='default "Ornith + <first reviewer> guide"')
+            s.add_argument("--label", help='default: from who reviewed, e.g. "Ornith + IQ3_S guide"')
             s.add_argument("--builder-load", help="how to load the builder back after an IQ3_S review: a strata-model "
                            "name (default ornith for Ornith) or a config path")
             s.add_argument("--total", type=int, default=TOTAL_S)
@@ -714,9 +783,7 @@ def main(argv=None):
               + (f"; skipped: {rv['skipped']}" if rv["skipped"] else "")
               + (f"; CODE IN NOTE: {rv['code']}" if rv["code"] else "") + ")")
         return 0
-    first = NAMES[ORDERS[a.privacy][0]]
-    label = a.label or f"Ornith + {first} guide"
-    s = run(a.task, a.folder, label, a.total, a.segment, a.privacy, a.model, a.dry_run, a.builder_load)
+    s = run(a.task, a.folder, a.label, a.total, a.segment, a.privacy, a.model, a.dry_run, a.builder_load)
     print(json.dumps({k: s[k] for k in ("label", "seconds", "final_checks")}, indent=1))
     return 0
 
