@@ -1,5 +1,7 @@
 # ModelRouter
 
+[![license: MIT](https://img.shields.io/badge/license-MIT-e67e00)](LICENSE) [![dependencies: Renovate](https://img.shields.io/badge/dependencies-Renovate-1f6feb)](renovate.json) [![checks: gauntlet](https://img.shields.io/badge/checks-gauntlet-2da44e)](SECURITY.md#how-the-code-is-checked) ![Python: standard library only](https://img.shields.io/badge/python-standard%20library%20only-3776ab)
+
 Says which local model (Strata or Lemonade) suits a job, using AI Model Lab's test scores.
 It can also tell you on its own, before a prompt runs, when the job would clearly go better another way,
 and it runs a **batch queue** for side jobs: an agent hands a job over, keeps working, and collects the answer

@@ -1,0 +1,58 @@
+---
+name: ModelRouter
+description: "The batch dashboard (dashboard.py): a dark page in the COSMIC style. Tokens are CSS variables in dashboard.py's :root; sizes are CSS px and rem."
+colors:
+  bg: "#1b1b1b"
+  panel: "#242424"
+  panel_2: "#2b2b2b"
+  line: "#383838"
+  line_2: "#464646"
+  text: "#e8e8e8"
+  muted: "#a9a9a9"
+  faint: "#8a8a8a"
+  accent: "#e67e00"
+  accent_soft: "rgba(230,126,0,.14)"
+  accent_text: "#ffa53d"
+  on_accent: "#1b1b1b"
+  ok: "#6cc788"
+  bad: "#f07a6e"
+  wait: "#9fb4d6"
+  relay: "#c49be8"
+  switch: "#e8c76a"
+typography:
+  sans:
+    fontFamily: "Fira Sans, Open Sans, system-ui, sans-serif"
+  mono:
+    fontFamily: "Fira Mono, ui-monospace, monospace"
+    fontSize: ".8rem"
+rounded:
+  radius: "10px"
+---
+
+# Design System: ModelRouter
+
+## Overview
+
+One page, the batch dashboard. It is a working view for someone who has handed jobs over and wants to see where they
+are, so it stays calm: dark panels, one warm accent, and colour only where it means something.
+
+## Colors
+
+- **Accent `#e67e00`** (text on dark: `#ffa53d`): the one brand colour. Links, the current view, the focus ring, and
+  the README banner, social preview and posts.
+- **States:** `ok` green for done, `bad` red for failed or refused, `wait` blue-grey for waiting. Each has a `-soft`
+  background at about 13% for chips and rows.
+- **Callers on the Strata activity chart:** `relay` lavender and `switch` yellow, so a model switch never looks like
+  an ordinary job.
+- Text runs `text` > `muted` > `faint`. Never put body text in `faint`.
+
+## Type
+
+Fira Sans for text, Fira Mono for ids, model names, commands and numbers. Both fall back to system fonts; the page
+loads no web fonts.
+
+## Rules
+
+- New colours go into `:root` as variables first, then here.
+- Keep the page readable without colour: every state also has a word.
+- Prompts and answers can be private: screenshots and GIFs for docs or posts use demo data, never the live queue.
