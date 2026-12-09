@@ -554,17 +554,16 @@ class BatchUnits(unittest.TestCase):
         tb, sent = self._fake_tools()
         with tb.Server("web") as srv:
             defs = {d["function"]["name"]: d["function"]["parameters"] for d in srv.allowed_tools()}
-            self.assertEqual(set(defs), {"search", "fetch_content"})                 # create_repo is never shown
+            self.assertEqual(set(defs), {"search"})            # create_repo never shown; fetch_content held back
             self.assertNotIn("secret_mode", defs["search"]["properties"])            # nor an argument not allowed
             self.assertEqual(defs["search"]["required"], ["query"])
             for tool, args in (("create_repo", {"name": "x"}), ("search", {"query": "a", "secret_mode": True}),
-                               ("fetch_content", {"url": "file:///etc/passwd"}), ("health_check", {})):
+                               ("fetch_content", {"url": "https://example.com/"}), ("health_check", {})):
                 with self.assertRaises(tb.Denied):
                     srv.call(tool, args)
             for url in ("http://127.0.0.1:8170/api/state", "http://localhost:8170/", "http://192.168.1.50:30068/",
                         "http://100.64.0.1:30053/", "http://[::1]/", "http://10.0.0.1/", "http://box.local/"):
-                with self.assertRaises(tb.Denied):
-                    srv.call("fetch_content", {"url": url})          # never this PC, the LAN or the tailnet
+                self.assertIsNotNone(tb.public_url(url))             # kept for when fetch_content returns
             self.assertIsNone(tb.public_url("https://93.184.215.14/"))
             self.assertEqual(sent(), [])
             out = srv.call("search", {"query": "a"})

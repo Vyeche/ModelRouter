@@ -123,7 +123,7 @@ chats (Claude Code, OMP, OpenCode) that use the queue:
 
 ### Read-only tools (2026-12-08)
 A job submitted with `tools` set lets the model look things up while it works. There are two groups:
-- **`web`**: search and read pages, through the home SearXNG;
+- **`web`**: web search (titles, links and snippets) through the home SearXNG. Opening pages is held back until the SearXNG MCP server refuses redirects to local addresses itself;
 - **`gitea`**: read repos in the **Public** org (files, commits, issues, pull requests).
 
 ```

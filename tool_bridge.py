@@ -30,13 +30,15 @@ GITEA_OWNERS = {"Public"}          # private repos stay out until Vye says other
 
 GROUPS = {
     "web": {
-        "about": "web search and reading pages, through the home SearXNG",
+        "about": "web search (titles, links and snippets) through the home SearXNG; pages can't be opened yet",
         "cmd": [os.path.join(HOME, ".local/bin/node"), os.path.join(MCP_DIR, "searxng_mcp.ts")],
         "env": {},
         "tools": {
             "search": {"args": {"query": None, "language": None, "page": None, "time_range": None}},
             "get_suggestions": {"args": {"query": None, "limit": None}},
-            "fetch_content": {"args": {"url": r"^https?://", "max_length": None, "format": None}},
+            # fetch_content is left out (Nemotron's review of #17): the SearXNG MCP server does the fetch and follows
+            # redirects, so a public page that redirects to 127.0.0.1 or the LAN (or a host whose DNS changes after
+            # public_url checked it) would get through. Back only once that server refuses private addresses itself.
         },
     },
     "gitea": {

@@ -434,9 +434,9 @@ def submit(prompt, who, think=False, yesno=False, files=(), images=(), max_token
         seen = set(parent.get("tool_groups") or [])
         if tools:
             seen.add(tools)
-        if "web" in seen and len(seen) > 1:
-            raise ValueError(f"this chain would mix {' and '.join(sorted(seen))} tools: web access and private data "
-                             "never meet in one chain. Start a new chain")
+        if len(seen) > 1:
+            raise ValueError(f"this chain would mix {' and '.join(sorted(seen))} tools: one tool group per chain (web "
+                             "access and private data never meet). Start a new chain")
         if cloud_ok and parent.get("tool_groups"):
             raise ValueError(f"job {continue_from} used tools, so what it read stays on this PC: submit without cloud_ok")
         if cloud_ok and not parent.get("cloud_ok"):
