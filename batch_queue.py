@@ -144,7 +144,7 @@ def update(job_id, **kw):
 def all_jobs():
     out = []
     for name in os.listdir(jobs_dir()):
-        if name.endswith(".json") and ID.match(name[:-5]):
+        if name.endswith(".json") and ID.fullmatch(name[:-5]):
             try:
                 with open(os.path.join(jobs_dir(), name)) as f:
                     out.append(json.load(f))
@@ -428,7 +428,7 @@ def submit(prompt, who, think=False, yesno=False, files=(), images=(), max_token
     parent = None
     if continue_from:
         continue_from = str(continue_from).strip()
-        if not ID.match(continue_from):
+        if not ID.fullmatch(continue_from):
             raise ValueError(f"continue_from must be a job id (12 hex characters), not {continue_from!r}")
         try:
             parent = _settle(load(continue_from))
