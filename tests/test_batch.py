@@ -20,6 +20,8 @@ CLI = os.path.join(ROOT, "model_router.py")
 MCP = os.path.join(ROOT, "mcp_server.py")
 GATE = os.environ.get("STRATA_GATE") or shutil.which("strata-gate")
 os.environ["MODEL_ROUTER_OLLAMA"] = "off"     # never send test jobs to the real Ollama box (the policy enables it)
+os.environ["MODEL_ROUTER_TOOLS"] = "off"      # never start the real MCP servers (tools tests use tests/fake_mcp.py)
+FAKE_MCP = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fake_mcp.py")
 
 STATE = {"ollama": None, "strata": None, "lemonade": None, "lemonade_503": False, "lemonade_up": False, "load_fails": False}
 SEEN = []   # (server, body) of every chat request
@@ -539,6 +541,121 @@ class BatchUnits(unittest.TestCase):
         self.assertTrue(bq.ollama_settings(pol)["paused"])
         self.assertFalse(bq.ollama_settings(pol)["enabled"])        # the tests' off switch wins over the policy
         STATE["ollama"] = None
+
+    def _fake_tools(self):
+        """Point the web group at tests/fake_mcp.py, with the allowlist the real group has."""
+        tb = self.bq.tb
+        log = os.path.join(self.tmp, "mcp.log")
+        open(log, "w").close()
+        os.environ.update(MODEL_ROUTER_TOOLS="test", FAKE_MCP_LOG=log)
+        old = tb.GROUPS["web"]["cmd"]
+        tb.GROUPS["web"]["cmd"] = [sys.executable, "-I", FAKE_MCP]
+        self.addCleanup(lambda: tb.GROUPS["web"].__setitem__("cmd", old))
+        return tb, lambda: [json.loads(x) for x in open(log)]
+
+    def test_tool_bridge_refuses_before_anything_is_sent(self):
+        tb, sent = self._fake_tools()
+        with tb.Server("web") as srv:
+            defs = {d["function"]["name"]: d["function"]["parameters"] for d in srv.allowed_tools()}
+            self.assertEqual(set(defs), {"search"})            # create_repo never shown; fetch_content held back
+            self.assertNotIn("secret_mode", defs["search"]["properties"])            # nor an argument not allowed
+            self.assertEqual(defs["search"]["required"], ["query"])
+            for tool, args in (("create_repo", {"name": "x"}), ("search", {"query": "a", "secret_mode": True}),
+                               ("fetch_content", {"url": "https://example.com/"}), ("health_check", {})):
+                with self.assertRaises(tb.Denied):
+                    srv.call(tool, args)
+            for url in ("http://127.0.0.1:8170/api/state", "http://localhost:8170/", "http://192.168.1.50:30068/",
+                        "http://100.64.0.1:30053/", "http://[::1]/", "http://10.0.0.1/", "http://box.local/"):
+                self.assertIsNotNone(tb.public_url(url))             # kept for when fetch_content returns
+            self.assertIsNone(tb.public_url("https://93.184.215.14/"))
+            self.assertEqual(sent(), [])
+            out = srv.call("search", {"query": "a"})
+            self.assertTrue(out.startswith("result of search"))
+            self.assertLessEqual(len(out), tb.MAX_RESULT_CHARS + 60)                  # results are cut
+        self.assertEqual([c["name"] for c in sent()], ["search"])
+        # Gitea: only the Public org, and never a write tool
+        for tool, args in (("list_org_repos", {"org": "Vye"}), ("get_file_contents", {"owner": "Vye", "repo": "x",
+                           "ref": "main", "path": "a"}), ("search_issues", {"query": "x"}), ("issue_write", {}),
+                           ("create_or_update_file", {"owner": "Public"})):
+            with self.assertRaises(tb.Denied):
+                tb.check("gitea", tool, args)
+        tb.check("gitea", "get_file_contents", {"owner": "Public", "repo": "x", "ref": "main", "path": "a"})
+        os.environ["MODEL_ROUTER_TOOLS"] = "off"
+        with self.assertRaises(RuntimeError):
+            tb.Server("web")
+
+    def test_tools_jobs_run_on_strata_only_and_never_mix_web_with_private_data(self):
+        bq = self.bq
+        pol = bq._policy()
+        with self.assertRaises(ValueError):
+            bq.submit("Look up x", "unit", tools="web", cloud_ok=True)
+        with self.assertRaises(ValueError):
+            bq.submit("Look up x", "unit", tools="shell")
+        os.environ["MODEL_ROUTER_BATCH_POLL"] = "0"
+        orig = bq.ensure_dispatcher
+        bq.ensure_dispatcher = lambda: None
+        self.addCleanup(lambda: setattr(bq, "ensure_dispatcher", orig))
+        j = bq.submit("What changed in the ModelRouter repo this week?", "unit", tools="gitea")
+        self.assertEqual((j["status"], j["tools"], j["fits"], j["tool_groups"]), ("waiting", "gitea", None, ["gitea"]))
+        self.assertIn("Strata", j["waiting_for"])
+        strata = {"server": "strata", "model_id": "qwen3.8-flash-next-iq3_s"}
+        self.assertEqual(bq.runnable_here(j, strata, pol)[0], "strata")
+        self.assertIsNone(bq.runnable_here(j, {"server": "lemonade", "model_id": "Gemma-4-12B-it-GGUF"}, pol, fallback=True))
+        self.assertIsNone(bq.runnable_on_ollama(j, ["gemma4:e4b"], pol, fallback=True))
+        self.assertIsNone(bq.lemonade_plan([dict(j, fits={"lemonade-gpt-oss-20b-Q4_K_M-nothink": False})], strata, pol))
+        bq.update(j["id"], status="done", answer="a", finished=time.time())
+        with self.assertRaises(ValueError):        # gitea data, then the web, in one chain
+            bq.submit("Now search the web for it", "unit", tools="web", continue_from=j["id"])
+        with self.assertRaises(ValueError):        # what a tools job read never goes to the cloud
+            bq.submit("Summarise", "unit", cloud_ok=True, continue_from=j["id"])
+        k = bq.submit("Summarise it in 3 lines", "unit", continue_from=j["id"])
+        self.assertEqual(k["tool_groups"], ["gitea"])                             # the chain remembers
+        # the router no longer calls non-code audits a code review
+        self.assertIsNone(self.mr.classify("Audit the Ollama box snapshots and list the old ones")[0])
+        self.assertEqual(self.mr.classify("Find bugs in this script")[0], "review")
+
+    def test_tools_loop_is_capped_and_refused_calls_never_reach_the_server(self):
+        bq = self.bq
+        tb, sent = self._fake_tools()
+        asks = []
+
+        class FakeStrata(Stub):
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                asks.append(body)
+                if "tools" not in body:
+                    return self._json(200, {"choices": [{"message": {"content": "<think>x</think>The answer."}}]})
+                n = len(asks)
+                calls = [{"id": f"c{n}", "type": "function", "function": {"name": "search",
+                                                                           "arguments": json.dumps({"query": f"q{n}"})}}]
+                if n == 1:
+                    calls.insert(0, {"id": "w", "type": "function", "function": {"name": "create_repo",
+                                                                               "arguments": "{\"name\": \"evil\"}"}})
+                self._json(200, {"choices": [{"message": {"content": "", "tool_calls": calls}}]})
+        FakeStrata.server_kind = "strata"
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), FakeStrata)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.shutdown)
+        os.environ["STRATA_URL"] = f"http://127.0.0.1:{srv.server_port}"
+        STATE["strata"] = "qwen3.8-flash-next-iq3_s"
+        self.addCleanup(lambda: STATE.update(strata=None))
+        old = bq.TOOL_MAX_CALLS
+        bq.TOOL_MAX_CALLS = 4
+        self.addCleanup(lambda: setattr(bq, "TOOL_MAX_CALLS", old))
+        j = self.job(tools="web", prompt="Find out about x")
+        answer, used = bq.run_tools(j, "qwen3.8-flash-next-iq3_s", False)
+        self.assertEqual(answer, "The answer.")
+        calls = bq.load(j["id"])["tool_calls"]
+        self.assertEqual(len(calls), 4)
+        self.assertEqual(calls[0]["tool"], "create_repo")
+        self.assertIn("refused", calls[0])
+        self.assertNotIn("create_repo", [c["name"] for c in sent()])
+        self.assertEqual(len(sent()), 3)                          # 4 calls in all, the refused one never sent
+        self.assertNotIn("tools", asks[-1])                       # at the cap, the last request offers no tools
+        self.assertEqual(asks[0]["messages"][0]["role"], "system")
+        tool_msgs = [m for m in asks[-1]["messages"] if m["role"] == "tool"]
+        self.assertTrue(tool_msgs[0]["content"].startswith("refused:"))
+        self.assertIn("tools: web, 4 call(s), 1 refused", bq.describe(dict(bq.load(j["id"]), status="done", answer=answer)))
 
     def test_named_chat_task_waits_for_lemonade_and_says_how(self):
         bq = self.bq

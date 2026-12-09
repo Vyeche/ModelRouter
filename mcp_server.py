@@ -60,7 +60,8 @@ def tool_submit(args):
                     yesno=bool(args.get("yesno")), files=[str(p) for p in (args.get("file_paths") or [])],
                     images=[str(p) for p in (args.get("image_paths") or [])], max_tokens=args.get("max_tokens"),
                     cloud_ok=bool(args.get("cloud_ok")), description=args.get("description"),
-                    continue_from=args.get("continue_from") or None, task=args.get("task") or None)
+                    continue_from=args.get("continue_from") or None, task=args.get("task") or None,
+                    tools=args.get("tools") or None)
     if job["status"] not in bq.OPEN:
         return bq.describe(job)
     task = f" Guessed task: {job['task']} ({job.get('why')})." if job.get("task") else ""
@@ -104,7 +105,10 @@ TOOLS = [
                      "cloud_ok only when the prompt and files may leave this PC: then NVIDIA (or OpenRouter's free "
                      "tier) takes it if no local model fits or it waits more than 5 minutes. Collect it with result. "
                      "Each finished job gets a handoff note from the model that did it; to carry the work on (on "
-                     "any server, by any caller), submit a new job with continue_from set to that job's id."),
+                     "any server, by any caller), submit a new job with continue_from set to that job's id. "
+                     "With tools set, the model may call one group of read-only tools while it works (web: search "
+                     "and read pages; gitea: read the Public org's repos). Such jobs run on Strata only, and never "
+                     "change anything."),
      "inputSchema": {"type": "object", "properties": {
          "prompt": {"type": "string", "description": "The job, fully self-contained (the model can't see your context)."},
          "description": {"type": "string", "maxLength": 140,
@@ -122,6 +126,12 @@ TOOLS = [
                                   "already guessed as chat). 'chat' = a quick everyday answer (rewording, a short "
                                   "explanation, a list): Lemonade's models do it best, so it may wait up to 90 s for "
                                   "a batched Lemonade turn, else Strata answers it.")},
+         "tools": {"type": "string", "enum": list(bq.tb.GROUPS),
+                   "description": ("Let the model call one group of read-only tools: "
+                                   + "; ".join(f"{k} = {v}" for k, v in bq.tb.groups().items())
+                                   + ". One group per job and per chain (web never mixes with private data). "
+                                     "Runs on Strata only, at most 8 calls and 5 minutes; every call is listed with "
+                                     "the result. Nothing can write or change anything.")},
          "continue_from": {"type": "string", "pattern": "^[0-9a-f]{12}$",
                            "description": ("Carry on from this earlier job: it waits until that job is done, then gets "
                                            "its handoff note and answer before your prompt. Your prompt says what to "
