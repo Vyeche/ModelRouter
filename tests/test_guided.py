@@ -1,0 +1,210 @@
+"""Unit tests for guided_run.py: the checks, the no-code rule, the levels and the reviewer order. No model, no
+Strata, no Ollama box, no cloud: the reviewers are replaced by stand-ins.
+    python3 -I -m unittest tests.test_guided
+"""
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+import guided_run as g  # noqa: E402
+
+
+class Guided(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(prefix="guided-test-")
+        self.addCleanup(shutil.rmtree, self.dir, True)
+
+    def write(self, rel, text):
+        p = os.path.join(self.dir, rel)
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        open(p, "w").write(text)
+
+    def test_scene_files_used_before_defined_are_named_exactly(self):
+        self.write("scenes/P.tscn", '[gd_scene format=3]\n[ext_resource type="Script" path="res://p.gd" id="1"]\n'
+                   '[node name="P" type="Node3D"]\nscript = ExtResource("1")\nmesh = SubResource("m")\n'
+                   'shape = SubResource("gone")\n[sub_resource type="BoxMesh" id="m"]\n')
+        self.write("scenes/Ok.tscn", '[gd_scene format=3]\n[sub_resource type="BoxMesh" id="m"]\n'
+                   '[node name="Ok" type="Node3D"]\nmesh = SubResource("m")\n')
+        out = g.tscn_lint(self.dir)
+        self.assertEqual(len(out), 2)
+        self.assertIn('scenes/P.tscn:5: SubResource("m") is used before its section at line 7', out[0])
+        self.assertIn('scenes/P.tscn:6: SubResource("gone") is used but never defined', out[1])
+
+    def test_reviewer_never_gets_files_from_outside_the_build(self):
+        outside = tempfile.mkdtemp(prefix="guided-outside-")
+        self.addCleanup(shutil.rmtree, outside, True)
+        open(os.path.join(outside, "secret.txt"), "w").write("SECRET")
+        os.symlink(os.path.join(outside, "secret.txt"), os.path.join(self.dir, "link.txt"))
+        self.write("a.gd", "extends Node")
+        rel = os.path.relpath(os.path.join(outside, "secret.txt"), self.dir)
+        c = {"errors": [f"SCRIPT ERROR: x (res://{rel}:1)", "ERROR: y (res://../../../../etc/passwd:1)"],
+             "changed": ["link.txt", rel], "files": ["a.gd", "link.txt"]}
+        out = g.review_files(self.dir, c)
+        self.assertNotIn("SECRET", out)
+        self.assertNotIn("root:", out)
+        self.assertIn("a.gd", out)
+
+    def test_all_reviewers_failing_says_why(self):
+        task = os.path.join(self.dir, "godot_x.md")
+        open(task, "w").write("Build.")
+        saved = (g.ask_cloud, g.ask_nas)
+        self.addCleanup(lambda: (setattr(g, "ask_cloud", saved[0]), setattr(g, "ask_nas", saved[1])))
+
+        def down(*a, **k):
+            raise RuntimeError("down")
+        g.ask_cloud = g.ask_nas = down
+        with self.assertRaisesRegex(RuntimeError, "no reviewer answered: Nemotron: .*down; Gemma: .*down"):
+            g.review(task, self.dir, {"kind": "godot", "summary": "s", "errors": [], "files": [], "changed": []}, "cloud-ok",
+                     use_strata=False)
+
+    def test_notes_with_code_are_flagged(self):
+        self.assertEqual(g.code_in("NEXT FIX: move the sub_resource sections above the nodes in Player.tscn."), [])
+        self.assertEqual(g.code_in("NEXT FIX: rename the key in project.godot to `run/main_scene`."), [])
+        self.assertTrue(g.code_in("Fix:\n```gdscript\nvar x: int = 1\n```"))
+        self.assertTrue(g.code_in("BROKEN:\n- func _ready():"))
+        self.assertTrue(g.code_in("change it to `SubResource(1)`"))
+
+    def test_levels_tighten_the_screw(self):
+        self.assertEqual(g.next_level(1, 0, [], 3000), 0)          # after segment 1: check results only
+        self.assertEqual(g.next_level(1, 0, ["x"], 3000), 1)       # unless already a reason to tighten
+        self.assertEqual(g.next_level(2, 0, [], 2000), 1)          # then the reviewer's note
+        self.assertEqual(g.next_level(3, 1, ["rewrote Main.gd"], 2000), 2)
+        self.assertEqual(g.next_level(3, 1, [], g.FINISH_LEFT_S), 2)   # little time left: finish
+
+    def test_prompts(self):
+        task = "Build a thing."
+        c = {"kind": "godot", "summary": "2 error(s)", "errors": ["scenes/A.tscn:3: bad"], "changed": ["a.gd"]}
+        self.assertEqual(g.segment_prompt(task, 1, 0, None, None), task)
+        p0 = g.segment_prompt(task, 2, 0, c, None)
+        self.assertIn("scenes/A.tscn:3: bad", p0)
+        self.assertNotIn("reviewer", p0)
+        p1 = g.segment_prompt(task, 3, 1, c, {"note": "NEXT FIX: reorder A.tscn"})
+        self.assertIn("NEXT FIX: reorder A.tscn", p1)
+        self.assertIn("Don't start over", p1)
+        self.assertIn("FINISH NOW", g.segment_prompt(task, 4, 2, c, None))
+
+    def test_reviewer_order_and_privacy(self):
+        task = os.path.join(self.dir, "godot_x.md")
+        open(task, "w").write("Build a thing.")
+        calls = []
+        saved = (g.ask_strata_iq3s, g.ask_cloud, g.ask_nas)
+        self.addCleanup(lambda: (setattr(g, "ask_strata_iq3s", saved[0]), setattr(g, "ask_cloud", saved[1]),
+                                 setattr(g, "ask_nas", saved[2])))
+
+        def fail(name):
+            def f(*a, **k):
+                calls.append(name)
+                raise RuntimeError(f"{name} down")
+            return f
+
+        def ok(name):
+            def f(*a, **k):
+                calls.append(name)
+                return f"WORKS: x\nBROKEN:\n- a:1: y\nNEXT FIX: fix y\nCONFIDENCE: high, sure", {"prompt_tokens": 9}
+            return f
+        c = {"kind": "godot", "summary": "s", "errors": [], "files": [], "changed": []}
+        g.ask_strata_iq3s, g.ask_cloud, g.ask_nas = fail("strata"), ok("cloud"), ok("nas")
+        rv = g.review(task, self.dir, c, "privacy-first", builder_load="ornith")
+        self.assertEqual(calls, ["strata", "cloud"])                # Strata first; the cloud only when it can't
+        self.assertEqual(rv["by"], g.CLOUD_REVIEWER)
+        self.assertEqual((rv["next_fix"], rv["confidence"]), ("fix y", "high,"))
+        calls.clear()
+        rv = g.review(task, self.dir, c, "private", builder_load="ornith")
+        self.assertEqual(calls, ["strata", "nas"])                  # private: never the cloud
+        self.assertIn("gemma4", rv["by"])
+        calls.clear()
+        g.ask_cloud = fail("cloud")
+        rv = g.review(task, self.dir, c, "cloud-ok", builder_load="ornith")
+        self.assertEqual(calls, ["cloud", "strata", "nas"])
+        self.assertEqual(len(rv["skipped"]), 2)
+        calls.clear()
+        g.review(task, self.dir, c, "privacy-first", builder_load="ornith", use_strata=False)
+        self.assertNotIn("strata", calls)                           # dry runs never touch Strata
+        calls.clear()
+        g.review(task, self.dir, c, "private", builder_load=None)   # no way back to the builder: no swap
+        self.assertEqual(calls, ["nas"])
+
+    def test_cloud_review_sends_nothing_but_the_message(self):
+        # The lean omp command: no tools, no context files, no session, an empty folder, '@' defused.
+        import inspect
+        src = inspect.getsource(g.ask_cloud)
+        for flag in ("--no-tools", "--no-context-files", "--no-session", "--no-skills", "--no-extensions",
+                     "--system-prompt", "mkdtemp"):
+            self.assertIn(flag, src)
+        self.assertIn('replace("@", "@\\u200b")', src)
+
+    def test_builder_must_be_local(self):
+        task = os.path.join(self.dir, "godot_x.md")
+        open(task, "w").write("Build.")
+        with self.assertRaises(SystemExit):
+            g.run(task, os.path.join(self.dir, "w"), "x", model="nvidia/some-model", dry=True)
+
+
+FAKE_OMP = r"""#!/usr/bin/env python3
+import json, os, signal, sys, time
+if os.environ.get("FAKE_IGNORE_INT"):
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+open(os.path.join(os.environ["FAKE_DIR"], "omp.pid"), "w").write(str(os.getpid()))
+for i in range(1, 200):
+    print(json.dumps({"type": "message_end", "message": {"role": "assistant", "usage": {"input": 20000 * i,
+                                                                                       "cacheRead": 5}}}), flush=True)
+    time.sleep(0.2)
+"""
+
+
+@unittest.skipUnless(shutil.which("strata-gate") or os.environ.get("STRATA_GATE"), "strata-gate is not installed")
+class Segment(unittest.TestCase):
+    """run_segment with a fake omp under the real strata-gate (its locks in a temp runtime dir)."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(prefix="guided-seg-")
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        os.makedirs(os.path.join(self.dir, "run"), mode=0o700)
+        os.makedirs(os.path.join(self.dir, "w"))
+        self.omp = os.path.join(self.dir, "omp")
+        open(self.omp, "w").write(FAKE_OMP)
+        os.chmod(self.omp, 0o755)
+        self.old = dict(os.environ)
+        self.addCleanup(lambda: (os.environ.clear(), os.environ.update(self.old)))
+        os.environ.update(XDG_RUNTIME_DIR=os.path.join(self.dir, "run"), FAKE_DIR=self.dir)
+        self.task = os.path.join(self.dir, "godot_x.md")
+        open(self.task, "w").write("Build.")
+
+    def seg(self):
+        return g.run_segment(self.task, os.path.join(self.dir, "w"), "strata/x", "Build.", 600,
+                             os.path.join(self.dir, "seg.jsonl"), "test", omp=self.omp, poll=1)
+
+    def gone(self):
+        pid = int(open(os.path.join(self.dir, "omp.pid")).read())
+        try:
+            os.kill(pid, 0)
+            return False
+        except ProcessLookupError:
+            return True
+
+    def test_context_over_the_limit_ends_the_session_and_frees_the_gate(self):
+        t0 = time.time()
+        r = self.seg()
+        self.assertTrue(r["ended_early"])
+        self.assertGreater(r["peak_context"], g.CONTEXT_TIGHTEN)
+        self.assertLess(time.time() - t0, 30)
+        self.assertTrue(self.gone())
+        gate = os.environ.get("STRATA_GATE") or shutil.which("strata-gate")
+        st = subprocess.run([gate, "status"], capture_output=True, text=True).stdout
+        self.assertNotIn("test", st)                     # the turn is gone too
+
+    def test_an_omp_that_ignores_ctrl_c_is_still_stopped(self):
+        os.environ["FAKE_IGNORE_INT"] = "1"
+        r = self.seg()
+        self.assertTrue(r["ended_early"])
+        self.assertTrue(self.gone())
+
+
+if __name__ == "__main__":
+    unittest.main()
