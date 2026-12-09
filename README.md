@@ -13,6 +13,31 @@ Lemonade turn (see Batch queue).
 
 ![The ModelRouter dashboard on demo data. Two jobs wait in line while Review bot has Strata. A new job, "Summarise this week's release notes" from docs-chat, joins the line. Review bot finishes, the new job starts running on the loaded model, and CI runner waits its turn. The job finishes and shows in the Finished tab next to earlier jobs that ran on Strata, the Ollama box and NVIDIA. Last, the Stats view: 4 jobs done, 100% success, 75% kept local.](docs/images/tour.gif)
 
+## Install it with an AI agent
+
+Paste this into Claude Code, OMP or another coding agent on the machine that will run ModelRouter:
+
+```text
+Install ModelRouter for me from https://github.com/Vyeche/ModelRouter.
+
+1. Clone it to ~/ModelRouter (or a folder I name). It needs only Python 3 (standard library): don't install
+   any packages.
+2. Run the tests: python3 -W ignore -I -m unittest discover -s tests. Stop and tell me if any fail.
+3. Copy config.example.json to ~/.config/model-router/config.json (mode 600). Ask me for each value that
+   differs here: where my model scores file is, my Ollama address if I have a second box, my MCP server
+   commands, a docs link. Leave out what I don't have. Never put these values in the repo.
+4. Put a model-router command on my PATH (for example a link in ~/.local/bin to model_router.py).
+5. Install the dashboard as a user service: sed "s|%h/ModelRouter|$PWD|" systemd/model-router-dashboard.service
+   > ~/.config/systemd/user/model-router-dashboard.service, then systemctl --user daemon-reload and
+   systemctl --user enable --now model-router-dashboard. Tell me the address it prints.
+6. Add the MCP server mcp_server.py (name model-router) to my agent, as the wiki's Clients page shows.
+7. Check it: model-router status and model-router batch list. Show me the output.
+
+Don't switch, load or stop any model, don't send anything to the cloud, and ask before anything that needs sudo.
+```
+
+The agent asks you for the machine-specific values; they stay in your config file, not in the repo.
+
 ## Documentation
 
 The [wiki](../../wiki) has the how-to pages, for Vye and for the AI
