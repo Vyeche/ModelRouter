@@ -112,7 +112,11 @@ def jobs_dir():
 def _path(job_id):
     if not ID.fullmatch(str(job_id)):           # fullmatch: no trailing newline gets past "$"
         raise ValueError("job id must be 12 hex characters")
-    return os.path.join(jobs_dir(), job_id + ".json")
+    base = os.path.abspath(jobs_dir())
+    path = os.path.normpath(os.path.join(base, job_id + ".json"))
+    if not path.startswith(base + os.sep):      # belt and braces (and what CodeQL looks for): stay in the jobs folder
+        raise ValueError("job id must be 12 hex characters")
+    return path
 
 
 def load(job_id):
