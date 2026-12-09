@@ -77,10 +77,15 @@ report("no invisible or right-to-left control characters", hits,
 report("no symlinks", [f for mode, f in files if mode == "120000"],
        "commit the real file instead")
 
-# No binary files at all (ModelRouter is text: Python, JSON, Markdown, a unit
-# file), nothing is huge, and only scripts are executable.
-report("no binary files",
-       [f for mode, f in files if mode != "120000" and is_binary(data(f))],
+# No binary files (ModelRouter is text: Python, JSON, Markdown, a unit file),
+# except PNG screenshots in docs/images; nothing is huge, and only scripts are
+# executable.
+def screenshot(f):
+    return f.startswith("docs/images/") and f.endswith(".png") and data(f).startswith(b"\x89PNG\r\n\x1a\n")
+
+
+report("no binary files (PNGs in docs/images are allowed)",
+       [f for mode, f in files if mode != "120000" and is_binary(data(f)) and not screenshot(f)],
        "keep binaries out of the repo")
 report("no file over 2 MB",
        [f"{f} ({len(data(f)) // 1024} KB)" for mode, f in files
