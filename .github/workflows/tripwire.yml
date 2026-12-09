@@ -1,20 +1,25 @@
-# Tripwire (from Terminal Launcher, as in Lumina): a pull request from outside
-# the project that changes the files guarding the checks (the workflows, the
-# Renovate settings, review settings, .gitattributes) fails this check until a
-# maintainer has looked and added the label `gauntlet-ok`. The checks live in
-# those files, so without this a pull request could switch them off in the
-# same change. GitHub only: Gitea runs .gitea/workflows and ignores this folder.
+# Tripwire (from Terminal Launcher, as in Lumina and Audra): a pull request
+# from outside the project that changes the files guarding the checks (the
+# workflows, the public check scripts, the Renovate and review settings,
+# AGENTS.md, .gitattributes) or what installs on a user's machine (the systemd
+# units) fails this check until a maintainer has looked and added the label
+# `gauntlet-ok`. The checks live in those files, so without this a pull
+# request could switch them off in the same change. GitHub only: Gitea runs
+# .gitea/workflows and ignores this folder.
 #
-# Why pull_request_target here (and only here): it runs this file as it is on
-# main, so a pull request can't edit the tripwire away. That trigger is only
-# safe because this job never checks out or runs the pull request's code: it
-# reads the changed file names, the labels and when they were added, with a
-# read-only token. Keep it that way (never add a checkout step).
+# Why pull_request_target here (and only here): it runs this file as it is
+# on main, so a pull request can't edit the tripwire away. That trigger is
+# only safe because this job never checks out or runs the pull request's
+# code: it reads the changed file names and the labels with a read-only
+# token. Keep it that way (tools/checks/odd_things.py fails if this file
+# gains a checkout).
 #
 # gauntlet-ok approves only what the maintainer saw: it counts when it was
-# added after the latest push (a push never counts it), so a later push needs
-# a fresh look.
-name: tripwire
+# added after the latest push (a push never counts it), so a later push
+# needs a fresh look. All file names are read as JSON with jq, so a name
+# with a newline in it can't add or hide lines (both from CodeRabbit's
+# review of Terminal Launcher's Tripwire).
+name: Tripwire
 
 on:
   pull_request_target:
@@ -46,24 +51,30 @@ jobs:
           ASSOCIATION: ${{ github.event.pull_request.author_association }}
           LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
         run: |
-          set -o pipefail   # a failed gh call fails the check, never empties a list
+          # A failing gh call inside a pipe must fail the check, not leave the guarded list empty
+          # and pass (Lumina's finding): GitHub's default shell has -e but not pipefail.
+          set -o pipefail
           case "$ASSOCIATION" in
             OWNER|MEMBER|COLLABORATOR) echo "From the project ($ASSOCIATION): nothing to check."; exit 0 ;;
           esac
           # Everything below reads JSON with jq: a file name with a newline in it can't add lines.
           files="repos/$REPO/pulls/$PR/files?per_page=100"
+          # GitHub lists at most 3,000 files; a longer list can't prove the guard files are untouched.
           listed="$(gh api --paginate "$files" --jq 'length' | awk '{n += $1} END {print n + 0}')"
           total="$(gh api "repos/$REPO/pulls/$PR" --jq '.changed_files')"
-          guard='^(\\.github/|\\.gitea/|renovate\\.json$|\\.coderabbit\\.yaml$|AGENTS\\.md$|\\.gitattributes$)'
+          guard='^(\\.github/|\\.gitea/|tools/checks/|systemd/|renovate\\.json$|\\.coderabbit\\.yaml$|AGENTS\\.md$|\\.gitattributes$)'
           guarded="$(gh api --paginate "$files" --jq ".[] | .filename, (.previous_filename // empty) | select(test(\"$guard\")) | @json" | sort -u)"
-          # GitHub lists at most 3,000 files; a longer list can't prove the guard files are untouched.
           if [ "$listed" -eq "$total" ] && [ -z "$guarded" ]; then echo "No guard files changed."; exit 0; fi
 
-          # gauntlet-ok counts only if it was added after the latest push. The push time is when the
-          # pull_request runs for this commit were made (labels don't start those runs).
+          # gauntlet-ok counts only if it was added after the latest push. The push time is the latest
+          # run of merge-freeze.yml for this commit: that workflow runs on opened, synchronize and
+          # reopened only, never on a label (the gauntlet listens for labels, so its runs can't mark
+          # a push). Any push, force-push back to an older commit or reopen, even of a commit first
+          # pushed to another pull request, makes a new run there, after the label, so it fails
+          # closed (Terminal Launcher's and Lumina's reviews; Audra's timing). No run found: not approved.
           approved=no
           if [ "$ACTION" != synchronize ] && printf '%s' "$LABELS" | jq -e 'index("gauntlet-ok")' >/dev/null; then
-            pushed="$(gh api --paginate "repos/$REPO/actions/runs?head_sha=$HEAD_SHA&event=pull_request&per_page=100" --jq '.workflow_runs[].created_at' | sort | tail -1)"
+            pushed="$(gh api --paginate "repos/$REPO/actions/workflows/merge-freeze.yml/runs?head_sha=$HEAD_SHA&event=pull_request&per_page=100" --jq '.workflow_runs[].created_at' | sort | tail -1)"
             labeled="$(gh api --paginate "repos/$REPO/issues/$PR/timeline?per_page=100" --jq '.[] | select(.event == "labeled" and .label.name == "gauntlet-ok") | .created_at' | sort | tail -1)"
             echo "Latest push: ${pushed:-unknown}; gauntlet-ok added: ${labeled:-never}"
             if [ -n "$pushed" ] && [ -n "$labeled" ] && [[ "$labeled" > "$pushed" ]]; then approved=yes; fi
@@ -75,10 +86,10 @@ jobs:
             echo "This pull request changes $total files, more than GitHub lists ($listed), so the Tripwire can't check them all."
           fi
           if [ -n "$guarded" ]; then
-            echo "This pull request changes files that guard the checks:"
+            echo "This pull request changes files that guard the checks or install on a user's machine:"
             printf '  %s\n' "$guarded"
           fi
           echo "::$marker::"
           if [ "$approved" = yes ]; then echo "A maintainer added gauntlet-ok after the latest push: passing."; exit 0; fi
-          echo "::error::This pull request changes the checks' own files (or too many to list). That's fine, a maintainer just needs to look at this version first: they'll add the gauntlet-ok label (again, after a new push), and this check passes."
+          echo "::error::This pull request changes the checks' own files or what installs on a user's machine (or too many files to list). That's fine, a maintainer just needs to look at this version first: they'll add the gauntlet-ok label (again, after a new push), and this check passes."
           exit 1

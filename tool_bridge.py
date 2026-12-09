@@ -20,8 +20,30 @@ import sys
 import threading
 import time
 
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import model_router as mr  # noqa: E402  (one config loader for every module)
+
 HOME = os.path.expanduser("~")
-MCP_DIR = os.path.join(HOME, "MCP")
+
+
+def _mcp_commands():
+    """Each group's MCP server command, from config.json's "mcp" (machine-specific, kept out of the repo)."""
+    c = mr.CONFIG.get("mcp")
+    if not isinstance(c, dict):
+        return {}
+    out = {}
+    for k, v in c.items():
+        if isinstance(v, str) and v:
+            v = [v]                                   # one word: a command with no arguments
+        if isinstance(v, list) and v:
+            out[k] = [os.path.expanduser(str(a)) for a in v]
+        else:
+            print(f"model-router: config mcp.{k} must be a command list like [\"server\", \"arg\"]; using the default",
+                  file=sys.stderr)
+    return out
+
+
+MCP_CMDS = _mcp_commands()
 
 # Each group: one server, the tools it may use, and a check on each tool's arguments.
 # "args": {name: rule}; a rule is a set of allowed values, a regex string, or None (any value).
@@ -31,7 +53,7 @@ GITEA_OWNERS = {"Public"}          # private repos stay out until Vye says other
 GROUPS = {
     "web": {
         "about": "web search (titles, links and snippets) through the home SearXNG; pages can't be opened yet",
-        "cmd": [os.path.join(HOME, ".local/bin/node"), os.path.join(MCP_DIR, "searxng_mcp.ts")],
+        "cmd": MCP_CMDS.get("web") or ["searxng-mcp"],
         "env": {},
         "tools": {
             "search": {"args": {"query": None, "language": None, "page": None, "time_range": None}},
@@ -43,7 +65,7 @@ GROUPS = {
     },
     "gitea": {
         "about": "reading repos in Gitea's Public org: files, commits, issues and pull requests",
-        "cmd": [os.path.join(HOME, ".local/bin/gitea-mcp-claude")],
+        "cmd": MCP_CMDS.get("gitea") or ["gitea-mcp"],
         "env": {},
         "owner_arg": "owner",
         "tools": {},       # filled from READ_ONLY_GITEA below

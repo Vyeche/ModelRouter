@@ -1,0 +1,21 @@
+{
+  "_about": "Copy to ~/.config/model-router/config.json (or point MODEL_ROUTER_CONFIG at it) and change what differs on your machine. Every key is optional; ~ means your home folder. Keys starting with _ are notes and are ignored.",
+  "lab_path": "~/.config/model-router/lab.json",
+  "_lab_path": "AI Model Lab's scores (lab-ours.json): the measured results the router picks models from. MODEL_ROUTER_LAB overrides it.",
+  "ollama_url": "http://127.0.0.1:11434",
+  "_ollama_url": "A second Ollama box that keeps one model loaded. The queue only ever asks for that model. OLLAMA_URL overrides it.",
+  "mcp": {
+    "web": [
+      "searxng-mcp"
+    ],
+    "gitea": [
+      "gitea-mcp"
+    ]
+  },
+  "_mcp": "The command that starts each read-only tool group's MCP server (stdio). Leave a group out to use the command shown here.",
+  "docs_url": "https://example.com/ModelRouter/wiki",
+  "_docs_url": "The dashboard footer links here. Leave it out to hide the footer.",
+  "evalkit_path": "~/Strata/tests/evalkit",
+  "strata_terminal_path": "~/Strata/terminal",
+  "_strata_paths": "Strata's eval kit and terminal checkouts, for guided runs (guided_run.py)."
+}

@@ -5,7 +5,7 @@
     then open http://127.0.0.1:8170
 
 It listens on 127.0.0.1 and, unless --local-only, on this PC's Tailscale address (tailscale ip -4), so Vye can
-open it from the tailnet: http://my-pc:8170 or http://100.64.0.2:8170. Prompts and answers can hold private
+open it from the tailnet: http://<this-pc>:8170. Prompts and answers can hold private
 text, so a tailnet visitor signs in once with the token in ~/.config/model-router/dashboard-token (made on first
 run, mode 600); the browser then keeps an HttpOnly, SameSite=Strict cookie for 30 days. On 127.0.0.1 no sign-in
 is needed. Every request's Host header must be one of this PC's own names (no DNS rebinding); cancel also needs
@@ -26,6 +26,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.parse
 from urllib.parse import parse_qs
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -242,6 +243,16 @@ def nas_state(policy):
             "fits": [n for n in (_nas["v"] or []) if mr.loaded_key(n, policy)]}
 
 
+def docs_url():
+    """The footer's documentation link: config.json's docs_url, if it is an http(s) address; else none (hidden)."""
+    u = mr.config_str("docs_url")
+    if not u or any(c in u for c in "\"'<>\\ \t\r\n"):
+        return None
+    p = urllib.parse.urlsplit(u)
+    # No user@ part: "https://docs.example@elsewhere/" would read as one site and open another.
+    return u if p.scheme in ("http", "https") and p.netloc and "@" not in p.netloc else None
+
+
 def state():
     policy = mr.load_json(mr.POLICY)
     st = mr.live_state(timeout=2)
@@ -298,6 +309,7 @@ def state():
         "gate": gate_state(),
         "per_model": per_model,
         "cloud_skips": bq.cloud_skips(),
+        "docs_url": docs_url(),
         "cloud_order": bq.cloud_models(None, policy),
         "batch_rule": policy.get("batch_rule", ""),
         "jobs": out_jobs,
@@ -480,7 +492,7 @@ button:hover { background: #ff9216; }
 </style></head><body>
 <form method="post" action="/login">
   <h1>Batch queue</h1>
-  <p>Sign in once on this device. The token is in <code>~/.config/model-router/dashboard-token</code> on my-pc.</p>
+  <p>Sign in once on this device. The token is in <code>~/.config/model-router/dashboard-token</code> on the PC that runs the dashboard.</p>
   <label for="t">Token</label>
   <input id="t" name="token" type="password" autocomplete="current-password" required autofocus>
   <button type="submit">Sign in</button>
@@ -906,11 +918,7 @@ model-router batch result &lt;job id&gt;</pre>
         <kbd>Esc</kbd> back to the queue.</p></section>
   </div>
   <section class="box faq"><h3 class="h">Questions</h3><div id="faq"></div></section>
-  <p class="foot">Full documentation: the <a href="https://github.com/Vyeche/ModelRouter/wiki/Home">ModelRouter wiki</a>
-    (<a href="https://github.com/Vyeche/ModelRouter/wiki/Batch-Queue">Batch Queue</a>,
-    <a href="https://github.com/Vyeche/ModelRouter/wiki/Handoff-Notes-and-Chains">Handoff notes and chains</a>,
-    <a href="https://github.com/Vyeche/ModelRouter/wiki/Dashboard">Dashboard</a>,
-    <a href="https://github.com/Vyeche/ModelRouter/wiki/Troubleshooting">Troubleshooting</a>).</p>
+  <p class="foot" id="docs-foot" hidden>Full documentation: the <a id="docs-link" href="#">ModelRouter wiki</a>.</p>
 </main>
 <div id="tip" role="tooltip" hidden></div>
 <script>
@@ -1636,6 +1644,7 @@ async function refresh() {
     const d = await r.json();
     if (!r.ok) throw new Error(d.error || r.status);
     data = d; lastOk = Date.now(); alertBanner("");
+    $("docs-foot").hidden = !d.docs_url; if (d.docs_url) $("docs-link").href = d.docs_url;
     const ids = new Set(d.jobs.map(j => j.id)); for (const id of openIds) if (!ids.has(id)) openIds.delete(id);
     render();
   } catch (e) {

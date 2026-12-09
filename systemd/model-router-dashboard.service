@@ -5,6 +5,7 @@ Wants=network-online.target
 
 [Service]
 # Bind to the Tailscale address only if it's up when the service starts; restart picks it up later.
+# Where your checkout is: the README's install line writes it in for you.
 ExecStart=/usr/bin/python3 -I %h/ModelRouter/dashboard.py
 Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
 Restart=on-failure

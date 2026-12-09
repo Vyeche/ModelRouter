@@ -13,7 +13,7 @@ The advice part sends GET requests and reads files only. Nothing here switches, 
 calls strata-model or lemond; switching stays with Vye. `model-router batch` (batch_queue.py) runs side jobs on
 the model that is already loaded, through strata-gate.
 
-Data: AI Model Lab's lab-ours.json (MODEL_ROUTER_LAB, default ~/AIModelLab/data/lab-ours.json)
+Data: AI Model Lab's lab-ours.json (MODEL_ROUTER_LAB, else config.json lab_path, else ~/.config/model-router/lab.json)
 and policy.json next to this script (hand-kept rules: denylist, RAM, mounts, VRAM). Each advice is appended to
 ~/.local/state/model-router/decisions.jsonl, to see how often a switch would have helped.
 Standard library only.
@@ -27,14 +27,46 @@ import time
 import urllib.request
 
 HERE = os.path.dirname(os.path.realpath(__file__))
-LAB = os.environ.get("MODEL_ROUTER_LAB") or os.path.expanduser(
-    "~/AIModelLab/data/lab-ours.json")
+# Machine-specific settings (addresses, paths) live outside the repo, in this file; see config.example.json.
+CONFIG_PATH = os.environ.get("MODEL_ROUTER_CONFIG") or os.path.expanduser("~/.config/model-router/config.json")
+
+
+def _load_config():
+    """config.json as a dict; {} when it's missing or empty. A file that is there but unreadable says so on stderr
+    (never stdout: the MCP server speaks JSON-RPC there), so a typo doesn't fail silently."""
+    try:
+        with open(CONFIG_PATH) as f:
+            text = f.read()
+    except OSError:
+        return {}
+    if not text.strip():
+        return {}
+    try:
+        c = json.loads(text)
+    except ValueError as e:
+        print(f"model-router: ignoring {CONFIG_PATH}: not valid JSON ({e})", file=sys.stderr)
+        return {}
+    if not isinstance(c, dict):
+        print(f"model-router: ignoring {CONFIG_PATH}: it must hold a JSON object", file=sys.stderr)
+        return {}
+    return c
+
+
+def config_str(key, default=None):
+    """A text setting from config.json; default when it's missing or not text."""
+    v = CONFIG.get(key)
+    return v if isinstance(v, str) and v else default
+
+
+CONFIG = _load_config()
+LAB = os.path.expanduser(os.environ.get("MODEL_ROUTER_LAB") or config_str("lab_path")
+                         or "~/.config/model-router/lab.json")
 POLICY = os.environ.get("MODEL_ROUTER_POLICY") or os.path.join(HERE, "policy.json")
 LOG = os.path.expanduser("~/.local/state/model-router/decisions.jsonl")
 LEMONADE = os.environ.get("LEMONADE_URL") or "http://127.0.0.1:13305"
-# The Ollama box (its own RTX 3060, so it runs beside Strata; AI Model Lab tested it 2026-12-08). It keeps one
-# model loaded for good; asking for another name would swap it, so callers only ever name the loaded one.
-OLLAMA = os.environ.get("OLLAMA_URL") or "http://100.64.0.1:30068"
+# A second Ollama box (here the Ollama box's RTX 3060, so it runs beside Strata; AI Model Lab tested it 2026-12-08). It
+# keeps one model loaded for good; asking for another name would swap it, so callers only ever name the loaded one.
+OLLAMA = os.environ.get("OLLAMA_URL") or config_str("ollama_url") or "http://127.0.0.1:11434"
 TASKS = ("code", "reasoning", "long", "vision", "chat", "agent", "review")
 
 
