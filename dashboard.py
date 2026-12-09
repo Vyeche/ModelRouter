@@ -242,6 +242,12 @@ def nas_state(policy):
             "fits": [n for n in (_nas["v"] or []) if mr.loaded_key(n, policy)]}
 
 
+def docs_url():
+    """The footer's documentation link: config.json's docs_url, if it is an http(s) address; else none (hidden)."""
+    u = mr.CONFIG.get("docs_url")
+    return u if isinstance(u, str) and u.startswith(("https://", "http://")) else None
+
+
 def state():
     policy = mr.load_json(mr.POLICY)
     st = mr.live_state(timeout=2)
@@ -298,6 +304,7 @@ def state():
         "gate": gate_state(),
         "per_model": per_model,
         "cloud_skips": bq.cloud_skips(),
+        "docs_url": docs_url(),
         "cloud_order": bq.cloud_models(None, policy),
         "batch_rule": policy.get("batch_rule", ""),
         "jobs": out_jobs,
@@ -480,7 +487,7 @@ button:hover { background: #ff9216; }
 </style></head><body>
 <form method="post" action="/login">
   <h1>Batch queue</h1>
-  <p>Sign in once on this device. The token is in <code>~/.config/model-router/dashboard-token</code> on my-pc.</p>
+  <p>Sign in once on this device. The token is in <code>~/.config/model-router/dashboard-token</code> on the PC that runs the dashboard.</p>
   <label for="t">Token</label>
   <input id="t" name="token" type="password" autocomplete="current-password" required autofocus>
   <button type="submit">Sign in</button>
@@ -1632,6 +1639,7 @@ async function refresh() {
     const d = await r.json();
     if (!r.ok) throw new Error(d.error || r.status);
     data = d; lastOk = Date.now(); alertBanner("");
+    $("docs-foot").hidden = !d.docs_url; if (d.docs_url) $("docs-link").href = d.docs_url;
     const ids = new Set(d.jobs.map(j => j.id)); for (const id of openIds) if (!ids.has(id)) openIds.delete(id);
     render();
   } catch (e) {

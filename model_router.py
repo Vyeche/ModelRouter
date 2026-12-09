@@ -13,7 +13,7 @@ The advice part sends GET requests and reads files only. Nothing here switches, 
 calls strata-model or lemond; switching stays with Vye. `model-router batch` (batch_queue.py) runs side jobs on
 the model that is already loaded, through strata-gate.
 
-Data: AI Model Lab's lab-ours.json (MODEL_ROUTER_LAB, default ~/AIModelLab/data/lab-ours.json)
+Data: AI Model Lab's lab-ours.json (MODEL_ROUTER_LAB, else config.json lab_path, else ~/.config/model-router/lab.json)
 and policy.json next to this script (hand-kept rules: denylist, RAM, mounts, VRAM). Each advice is appended to
 ~/.local/state/model-router/decisions.jsonl, to see how often a switch would have helped.
 Standard library only.

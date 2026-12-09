@@ -1,0 +1,16 @@
+# Paths a pull request to the public copy may not add (the hygiene check):
+# agents' and editors' working state, machine-specific settings, and the
+# working repo's own CI. Gitea (the working repo) keeps .gitea/; the GitHub
+# export drops it (AGENTS.md, "The public copy on GitHub").
+.agent/
+.claude/
+.opencode/
+.omp/
+CLAUDE.md
+.mcp.json
+.gitea/
+config.json
+lab.json
+lab-ours.json
+dashboard-token
+*.jsonl

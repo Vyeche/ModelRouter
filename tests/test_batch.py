@@ -19,6 +19,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CLI = os.path.join(ROOT, "model_router.py")
 MCP = os.path.join(ROOT, "mcp_server.py")
 GATE = os.environ.get("STRATA_GATE") or shutil.which("strata-gate")
+os.environ["MODEL_ROUTER_CONFIG"] = os.devnull  # never read this machine's config.json (real hosts, MCP commands)
 os.environ["MODEL_ROUTER_OLLAMA"] = "off"     # never send test jobs to the real Ollama box (the policy enables it)
 os.environ["MODEL_ROUTER_TOOLS"] = "off"      # never start the real MCP servers (tools tests use tests/fake_mcp.py)
 FAKE_MCP = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fake_mcp.py")
@@ -116,6 +117,12 @@ LAB = {"rows": [
     row("iq3s-nothink", "iq3s", "Strata", "off", reasoning_expert=5, write_short=82),
     row("lemonade-gemma4-12b-it-Q4_K_M-nothink", "lemonade-gemma4-12b-it-Q4_K_M-nothink",
         "Lemonade (llama.cpp vulkan)", "off", humaneval=120, reasoning_expert=2, write_short=150),
+]}
+# The unit tests' lab adds a Lemonade model that passes the chat floor (policy chat_floor_humaneval) and is much
+# faster than Strata, so a chat job waits for a Lemonade turn. (The end-to-end test runs chat on Strata.)
+UNIT_LAB = {"rows": LAB["rows"] + [
+    row("lemonade-gemma4-e4b-it-nothink", "lemonade-gemma4-e4b-it-nothink",
+        "Lemonade (llama.cpp vulkan)", "off", humaneval=157, write_short=200, memory_ctx_k=32),
 ]}
 
 FAKE_OMP = r'''#!/usr/bin/env python3
@@ -373,11 +380,14 @@ class BatchUnits(unittest.TestCase):
         os.environ.update(MODEL_ROUTER_BATCH_DIR=os.path.join(self.tmp, "jobs"), STRATA_GATE=GATE,
                           XDG_RUNTIME_DIR=os.path.join(self.tmp, "run"))
         self.lemon = serve("lemonade")
-        self.old_lemonade, self.old_policy = mr.LEMONADE, mr.POLICY
+        self.old_lemonade, self.old_policy, self.old_lab = mr.LEMONADE, mr.POLICY, mr.LAB
         mr.LEMONADE = f"http://127.0.0.1:{self.lemon.server_port}"
+        mr.LAB = os.path.join(self.tmp, "lab.json")       # the test lab, never a file from the home folder
+        with open(mr.LAB, "w") as f:
+            json.dump(UNIT_LAB, f)
 
     def tearDown(self):
-        self.mr.LEMONADE, self.mr.POLICY = self.old_lemonade, self.old_policy
+        self.mr.LEMONADE, self.mr.POLICY, self.mr.LAB = self.old_lemonade, self.old_policy, self.old_lab
         os.environ.clear()
         os.environ.update(self.old_env)
         self.lemon.shutdown()
@@ -656,6 +666,15 @@ class BatchUnits(unittest.TestCase):
         tool_msgs = [m for m in asks[-1]["messages"] if m["role"] == "tool"]
         self.assertTrue(tool_msgs[0]["content"].startswith("refused:"))
         self.assertIn("tools: web, 4 call(s), 1 refused", bq.describe(dict(bq.load(j["id"]), status="done", answer=answer)))
+
+    def test_docs_link_comes_from_config_and_is_hidden_without_it(self):
+        import dashboard
+        old = self.mr.CONFIG
+        self.addCleanup(lambda: setattr(self.mr, "CONFIG", old))
+        for value, want in (({}, None), ({"docs_url": "https://example.com/wiki"}, "https://example.com/wiki"),
+                            ({"docs_url": "javascript:alert(1)"}, None), ({"docs_url": 5}, None)):
+            self.mr.CONFIG = value
+            self.assertEqual(dashboard.docs_url(), want)
 
     def test_named_chat_task_waits_for_lemonade_and_says_how(self):
         bq = self.bq

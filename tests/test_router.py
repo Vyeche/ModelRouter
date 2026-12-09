@@ -5,6 +5,7 @@ import sys
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+os.environ["MODEL_ROUTER_CONFIG"] = os.devnull  # never read this machine's config.json
 sys.path.insert(0, ROOT)
 import model_router as mr  # noqa: E402
 

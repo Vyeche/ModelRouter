@@ -1,2 +1,27 @@
+# Byte-compiled / optimized
 __pycache__/
-*.pyc
+*.py[cod]
+
+# Test caches
+.pytest_cache/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+
+# OS
+.DS_Store
+
+# Machine-specific settings and data: they live in ~/.config/model-router/
+# and ~/.local/state/model-router/, never in the repo (see config.example.json).
+/config.json
+/lab.json
+dashboard-token
+*.jsonl
+
+# Agent/editor session state (not part of ModelRouter)
+.claude/
+.opencode/
+.omp/
+.agent/

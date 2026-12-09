@@ -100,7 +100,7 @@ chats (Claude Code, OMP, OpenCode) that use the queue:
     unloads it, stops `lemond` and starts Strata's model again. At most 10 minutes; whatever is left runs on
     Strata, or NVIDIA with `cloud_ok`. Each turn is logged in `lemonade-turns.jsonl`; the dashboard and `queue`
     show the last one, and say so loudly if Strata did not come back.
-  - `lemonade-strata-guard` (the private config repo) lets Lemonade load during that one named switch.
+  - `lemonade-strata-guard` (in the private config repo) lets Lemonade load during that one named switch.
   Settings: `policy.json` `lemonade_turn`.
 - **Not now ≠ failed.** Server down, a switch or hold in progress, the guard's 503, or a different model loaded
   now: the job goes back to waiting, with a pause that doubles from 30 s up to 10 min. A job expires after
@@ -190,7 +190,7 @@ MCP server `mcp_server.py` (name `model-router`): `advise`, `submit` (with optio
 
 `model-router batch dashboard` (or `python3 -I dashboard.py`) serves a page on port 8170:
 - **On this PC:** http://127.0.0.1:8170, no sign-in.
-- **From the tailnet:** http://my-pc:8170 (or the Tailscale IP). Sign in once per device with the token in
+- **From the tailnet:** http://<this-pc>:8170 (or its Tailscale IP). Sign in once per device with the token in
   `~/.config/model-router/dashboard-token` (made on first run, mode 600). The browser keeps an HttpOnly,
   SameSite=Strict cookie for 30 days. `--local-only` skips the tailnet address.
 - **Shows:** what Strata and Lemonade have loaded; jobs (waiting and running, finished, all) with what each waits
@@ -214,7 +214,7 @@ MCP server `mcp_server.py` (name `model-router`): `advise`, `submit` (with optio
   or writing the answer, with tokens and speed).
 - **Request checks:** the Host header must be one of this PC's own names; cancel also needs a matching Origin and
   a custom header.
-- **Service (installed on my-pc 2026-12-08, starts at login):**
+- **Service (a systemd user unit, starts at login):**
 
   | Do | Command | Or with systemctl |
   |---|---|---|
@@ -225,18 +225,19 @@ MCP server `mcp_server.py` (name `model-router`): `advise`, `submit` (with optio
   | Logs | `model-router batch service logs` | `journalctl --user -u model-router-dashboard -n 50` |
   | Start at login / stop doing that | `model-router batch service enable` / `disable` | `systemctl --user enable --now …` / `disable --now …` |
 
-  First install: `cp systemd/model-router-dashboard.service ~/.config/systemd/user/ && systemctl --user daemon-reload
-  && systemctl --user enable --now model-router-dashboard`. Stopping the dashboard doesn't stop the queue: jobs
+  First install, from your checkout: `sed "s|%h/ModelRouter|$PWD|" systemd/model-router-dashboard.service >
+  ~/.config/systemd/user/model-router-dashboard.service && systemctl --user daemon-reload && systemctl --user
+  enable --now model-router-dashboard`. Stopping the dashboard doesn't stop the queue: jobs
   keep running.
 
 ## Where it runs
 
 | Where | How | What you see |
 |---|---|---|
-| **OMP** | Extension `~/.omp/agent/extensions/model-hint.ts` (source: the private config repo `configs/omp/model-hint.ts`), on `before_agent_start`. Only when the session model is on this PC's Strata or Lemonade. | A notice before the model starts; the model also gets the line as hidden context. |
+| **OMP** | Extension `~/.omp/agent/extensions/model-hint.ts` (source: the private config repo), on `before_agent_start`. Only when the session model is on this PC's Strata or Lemonade. | A notice before the model starts; the model also gets the line as hidden context. |
 | **Claude Code / OMP / CI runner: StrataPilot `ask`** | Public/MCP `StrataPilot/mcp_server.py` loads the router as a module. Through the relay, the Strata host works out the hint. | The hint in `[brackets]` above the answer. |
 | **StrataPilot `advise_model`** | The same MCP server; through the relay, `GET /advise`. | Full advice when an agent asks. |
-| **`strata-ask`** | the private config repo `scripts/strata-ask` runs `model-router suggest`, or `hint --task` when you pass `--task`. | One line on stderr; the answer is on stdout. |
+| **`strata-ask`** | `strata-ask` (a script in the private config repo) runs `model-router suggest`, or `hint --task` when you pass `--task`. | One line on stderr; the answer is on stdout. |
 | **Batch queue** | `mcp_server.py` (MCP `model-router`) for Claude Code and OMP, or `model-router batch …` | A job id at once; the answer later from `result`. |
 | **Terminal** | `model-router …` | See below. |
 
@@ -262,8 +263,26 @@ model-router batch service start|stop|restart|status|logs|enable|disable
 
 Tasks: `code`, `reasoning`, `long`, `vision`, `chat`, `agent`, `review`. Add `--no-log` to keep a call out of the decision log.
 
+## Configuration
+Settings that differ from machine to machine (addresses, paths, MCP commands) live outside the repo, in
+`~/.config/model-router/config.json` (or the file `MODEL_ROUTER_CONFIG` names). Copy
+[config.example.json](config.example.json) there and change what differs. Every key is optional, `~` means your
+home folder, and keys starting with `_` are notes.
+
+| Key | What it is | Default | Overridden by |
+|---|---|---|---|
+| `lab_path` | AI Model Lab's scores (`lab-ours.json`) | `~/.config/model-router/lab.json` | `MODEL_ROUTER_LAB` |
+| `ollama_url` | The Ollama box that keeps one model loaded | `http://127.0.0.1:11434` | `OLLAMA_URL` |
+| `mcp.web` | Command that starts the web tools' MCP server | `searxng-mcp` | |
+| `mcp.gitea` | Command that starts the Gitea tools' MCP server | `gitea-mcp` | |
+| `docs_url` | Where the dashboard footer's documentation link goes | none: the footer is hidden | |
+| `evalkit_path` | Strata's eval kit (guided runs load models with its configs) | `~/Strata/tests/evalkit` | |
+| `strata_terminal_path` | Strata's terminal checkout (guided runs start its server) | `~/Strata/terminal` | |
+
+The same folder holds `dashboard-token` (made on first run). Restart the dashboard after changing `config.json`.
+
 ## Data and settings
-- **Scores:** `~/AIModelLab/data/lab-ours.json` (AI Model Lab), read live, so new runs count straight away. Override with `MODEL_ROUTER_LAB`.
+- **Scores:** the lab file (`lab_path` above), read live, so new runs count straight away.
 - **Rules:** `policy.json`, kept by hand. Edit it when a model is added, a rule changes, or a switch time is measured. It holds:
   - `deny`: Qwen4, Swift, Coder and SC117, matched on Strata rows only;
   - `refuse_tasks`: review;
@@ -284,11 +303,16 @@ Tasks: `code`, `reasoning`, `long`, `vision`, `chat`, `agent`, `review`. Add `--
 2. **Batch queue (now):** side jobs wait for a suitable loaded model; cloud overflow with `cloud_ok`. Replaces StrataPilot's `handoff` draft (Public/MCP #83, closed).
 3. **Later:** batched switching through `strata-gate switch`, only if Vye changes the "only Vye switches" rule; `queue` and the decision log show whether it's worth it. Multi-step jobs.
 
-The design notes are in the private config repo `documents/ModelRouter.md`.
+The design notes are kept in the private config repo.
 
 ## Tests
-`python3 -I -m unittest discover -s tests` (32 tests).
+`python3 -W ignore -I -m unittest discover -s tests` (66 tests). They never touch real servers or files in the home
+folder: `MODEL_ROUTER_CONFIG` points at an empty file, and the lab is a small test lab.
 - `test_router.py` (26): scoring, denylist, context limits, thinking variants, switch target, task guessing, and a check that the router itself never runs commands.
 - `test_batch.py` story (1 ordered end-to-end story with a fake Strata, a fake Lemonade and a fake omp): runs on Strata; refuses a review; waits for the right model while Lemonade is loaded and runs an unplaced job on Lemonade by exact name with thinking off; a guard 503 sends a job back to waiting; cancel; thinking on where the good score needs it; cloud only with `cloud_ok`, skipping a 410 model and remembering it; images never to the cloud; `@` neutralised for omp; bad ids; the per-caller limit; the MCP server.
 - `test_batch.py` dashboard (1): sign-in redirect, wrong token, wrong Host, cookie flags, and cancel refused without the custom header, from another Origin, or when not signed in.
 - `test_batch.py` units (4): description fallback, moving jobs (top, up, down, bottom; only waiting jobs); a Lemonade job never posts to a model that isn't loaded; a waiting job expires; a cloud chain that fails sends the job back to waiting.
+
+## License
+MIT: see [LICENSE](LICENSE). Contributions: [CONTRIBUTING.md](CONTRIBUTING.md); security reports:
+[SECURITY.md](SECURITY.md).
