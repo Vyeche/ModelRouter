@@ -78,13 +78,18 @@ report("no symlinks", [f for mode, f in files if mode == "120000"],
        "commit the real file instead")
 
 # No binary files (ModelRouter is text: Python, JSON, Markdown, a unit file),
-# except PNG screenshots in docs/images; nothing is huge, and only scripts are
+# except PNG and GIF images directly in docs/images; nothing is huge, and only scripts are
 # executable.
 def screenshot(f):
-    return f.startswith("docs/images/") and f.endswith(".png") and data(f).startswith(b"\x89PNG\r\n\x1a\n")
+    """A PNG or GIF directly in docs/images (no subfolders), checked by its first bytes."""
+    m = re.fullmatch(r"docs/images/[A-Za-z0-9._-]+\.(png|gif)", f)
+    if not m:
+        return False
+    head = data(f)[:8]
+    return head == b"\x89PNG\r\n\x1a\n" if m.group(1) == "png" else head[:6] in (b"GIF87a", b"GIF89a")
 
 
-report("no binary files (PNGs in docs/images are allowed)",
+report("no binary files (PNG and GIF images in docs/images are allowed)",
        [f for mode, f in files if mode != "120000" and is_binary(data(f)) and not screenshot(f)],
        "keep binaries out of the repo")
 report("no file over 2 MB",
