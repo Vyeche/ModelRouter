@@ -147,8 +147,8 @@ How it's kept safe (`tool_bridge.py`):
 
 `python3 tool_bridge.py list gitea` shows what a server offers and what the allowlist lets through.
 
-### The Ollama box (2026-12-08)
-The Ollama box runs Ollama on its own RTX 3060 (its address is `ollama_url` in the config file), so it works beside Strata, with no
+### A second Ollama box (2026-12-08)
+A second local machine runs Ollama on its own GPU (here an RTX 3060) (its address is `ollama_url` in the config file), so it works beside Strata, with no
 switching. AI Model Lab tested two models there:
 - **gemma4:e4b**: vision 15/16, chat 76 tok/s, reasoning 6/12. It is the Ollama box's resident model.
 - **nemotron-3-nano:4b**: fast but weak.
@@ -237,7 +237,7 @@ MCP server `mcp_server.py` (name `model-router`): `advise`, `submit` (with optio
 | Where | How | What you see |
 |---|---|---|
 | **OMP** | Extension `~/.omp/agent/extensions/model-hint.ts` (source: the private config repo), on `before_agent_start`. Only when the session model is on this PC's Strata or Lemonade. | A notice before the model starts; the model also gets the line as hidden context. |
-| **Claude Code / OMP / CI runner: StrataPilot `ask`** | Public/MCP `StrataPilot/mcp_server.py` loads the router as a module. Through the relay, the Strata host works out the hint. | The hint in `[brackets]` above the answer. |
+| **Claude Code / OMP: StrataPilot `ask`** | Public/MCP `StrataPilot/mcp_server.py` loads the router as a module. Through the relay, the Strata host works out the hint. | The hint in `[brackets]` above the answer. |
 | **StrataPilot `advise_model`** | The same MCP server; through the relay, `GET /advise`. | Full advice when an agent asks. |
 | **`strata-ask`** | `strata-ask` (a script in the private config repo) runs `model-router suggest`, or `hint --task` when you pass `--task`. | One line on stderr; the answer is on stdout. |
 | **Batch queue** | `mcp_server.py` (MCP `model-router`) for Claude Code and OMP, or `model-router batch …` | A job id at once; the answer later from `result`. |

@@ -59,3 +59,7 @@ the pieces do.
   address, and old file versions scrubbed of hosts and addresses. Commit ids on GitHub differ from Gitea's.
 - Before any push to GitHub, scan every blob and every commit's author, committer and message for private strings
   (hosts, addresses, emails, home paths). If anything turns up, stop and tell the maintainer.
+- **Never put this repo in a plain mirror** (GitSync, a push mirror, `git push --mirror`): it would push the raw
+  Gitea history over the scrubbed one. Syncing means rerunning the maintainer's private scrub on a fresh clone of
+  Gitea `main`. The rewrite is deterministic, so commits already on GitHub keep their ids and the sync is a plain
+  fast-forward push. If the push isn't a fast-forward, stop: never force-push GitHub `main`.

@@ -178,7 +178,7 @@
                 "nvidia/nvidia/nemotron-3-nano-omni-30b-a3b-reasoning", "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free"]
   },
   "ollama": {
-    "_about": "The Ollama box (RTX 3060), tested by AI Model Lab 2026-12-08. The queue sends a job there only when the model already loaded fits it (or is its fallback), never asks for another model (that would swap the Ollama box's resident model), one job at a time, thinking off (reasoning_effort none). Touch ~/.local/state/model-router/ollama-paused to keep jobs off it (for example during lab tests). qwen3:14b is not listed on purpose: it spills to the CPU on the 3060 (5.4 tok/s).",
+    "_about": "A second Ollama box (an RTX 3060), tested by AI Model Lab 2026-12-08. The queue sends a job there only when the model already loaded fits it (or is its fallback), never asks for another model (that would swap the Ollama box's resident model), one job at a time, thinking off (reasoning_effort none). Touch ~/.local/state/model-router/ollama-paused to keep jobs off it (for example during lab tests). qwen3:14b is not listed on purpose: it spills to the CPU on the 3060 (5.4 tok/s).",
     "parallel": 1, "enabled": true
   },
   "lemonade_turn": {

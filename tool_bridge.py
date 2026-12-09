@@ -168,7 +168,6 @@ class Server:
         for k, v in g["env"].items():
             if v != "inherit":
                 env[k] = v
-        env.update(LOCALSERVER_ACCESS="read", CONTAINERS_ACCESS="read")      # a second layer, for later groups
         self.group, self.timeout, self._id = group, timeout, 0
         self.proc = subprocess.Popen(g["cmd"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                      stderr=subprocess.DEVNULL, env=env, text=True, bufsize=1)

@@ -484,7 +484,7 @@ def review(task_path, folder, c, privacy="privacy-first", builder_load=None, use
                 by = CLOUD_REVIEWER
             else:
                 note, usage = ask_nas(msgs)
-                by = REVIEWER + " (Ollama box)"
+                by = REVIEWER + " (Ollama)"
             break
         except Exception as e:
             tried.append(f"{NAMES[who]}: {type(e).__name__}: {e}"[:200])
@@ -773,7 +773,7 @@ def run(task_path, folder, label, total=TOTAL_S, segment=SEGMENT_S, privacy="pri
             break
         summary["segments"].append(seg)
         save()
-    short = {CLOUD_REVIEWER: "Nemotron", "IQ3_S (Strata)": "IQ3_S", REVIEWER + " (Ollama box)": "Gemma"}
+    short = {CLOUD_REVIEWER: "Nemotron", "IQ3_S (Strata)": "IQ3_S", REVIEWER + " (Ollama)": "Gemma"}
     used = list(dict.fromkeys(short.get(r, r) for r in reviewers))
     builder = "Ornith" if "ornith" in model.lower() else model.split("/", 1)[1]
     summary["label"] = label or (f"{builder} + {used[0]} guide" if len(used) == 1 else
