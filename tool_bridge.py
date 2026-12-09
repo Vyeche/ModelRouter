@@ -45,6 +45,18 @@ def _mcp_commands():
 
 MCP_CMDS = _mcp_commands()
 
+
+def _readonly_env():
+    """config.json's "mcp_readonly_env": variables set on every tool server a job starts, after the group's own env,
+    so MCP servers that honour them start read-only whatever the allowlist says (a second layer)."""
+    c = mr.CONFIG.get("mcp_readonly_env")
+    if not isinstance(c, dict):
+        return {}
+    return {str(k): str(v) for k, v in c.items() if isinstance(k, str) and isinstance(v, (str, int))}
+
+
+READONLY_ENV = _readonly_env()
+
 # Each group: one server, the tools it may use, and a check on each tool's arguments.
 # "args": {name: rule}; a rule is a set of allowed values, a regex string, or None (any value).
 # Arguments not listed are refused, so a new write flag in a server update is refused until added here.
@@ -168,6 +180,7 @@ class Server:
         for k, v in g["env"].items():
             if v != "inherit":
                 env[k] = v
+        env.update(READONLY_ENV)        # last, so no group can switch a server back to writing
         self.group, self.timeout, self._id = group, timeout, 0
         self.proc = subprocess.Popen(g["cmd"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                      stderr=subprocess.DEVNULL, env=env, text=True, bufsize=1)

@@ -61,5 +61,7 @@ the pieces do.
   (hosts, addresses, emails, home paths). If anything turns up, stop and tell the maintainer.
 - **Never put this repo in a plain mirror** (GitSync, a push mirror, `git push --mirror`): it would push the raw
   Gitea history over the scrubbed one. Syncing means rerunning the maintainer's private scrub on a fresh clone of
-  Gitea `main`. The rewrite is deterministic, so commits already on GitHub keep their ids and the sync is a plain
-  fast-forward push. If the push isn't a fast-forward, stop: never force-push GitHub `main`.
+  Gitea `main`. With the same patterns the rewrite is deterministic, so commits already on GitHub keep their ids and
+  the sync is a plain fast-forward push. If the patterns change, scrub only the new commits and add them on top of
+  GitHub `main`. Never rewrite what is already public: ids are what links, forks and review tasks point at. If a
+  push isn't a fast-forward, stop: never force-push GitHub `main` without the maintainer's yes.

@@ -668,6 +668,16 @@ class BatchUnits(unittest.TestCase):
         self.assertTrue(tool_msgs[0]["content"].startswith("refused:"))
         self.assertIn("tools: web, 4 call(s), 1 refused", bq.describe(dict(bq.load(j["id"]), status="done", answer=answer)))
 
+    def test_readonly_env_from_config_is_set_last(self):
+        import tool_bridge as tb
+        old = self.mr.CONFIG
+        self.addCleanup(lambda: setattr(self.mr, "CONFIG", old))
+        self.mr.CONFIG = {"mcp_readonly_env": {"X_ACCESS": "read", "N": 1, "bad": None}}
+        self.assertEqual(tb._readonly_env(), {"X_ACCESS": "read", "N": "1"})
+        for v in (None, [], "read"):
+            self.mr.CONFIG = {"mcp_readonly_env": v}
+            self.assertEqual(tb._readonly_env(), {})
+
     def test_docs_link_comes_from_config_and_is_hidden_without_it(self):
         import dashboard
         old = self.mr.CONFIG

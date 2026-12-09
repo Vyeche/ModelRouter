@@ -13,6 +13,8 @@
     ]
   },
   "_mcp": "The command that starts each read-only tool group's MCP server (stdio). Leave a group out to use the command shown here.",
+  "mcp_readonly_env": {"EXAMPLE_ACCESS": "read"},
+  "_mcp_readonly_env": "Set on every tool server a job starts, after the group's own settings: list the variables your MCP servers read to stay read-only.",
   "docs_url": "https://example.com/ModelRouter/wiki",
   "_docs_url": "The dashboard footer links here. Leave it out to hide the footer.",
   "evalkit_path": "~/Strata/tests/evalkit",
