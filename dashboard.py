@@ -652,7 +652,7 @@ aside { display: grid; grid-template-columns: minmax(0, 1fr); gap: 24px; positio
 .srv.busy { background: var(--accent-soft); color: var(--text); }
 .srv.busy .dot { background: var(--accent); animation: blink 1.6s ease-in-out infinite; }
 @keyframes blink { 50% { opacity: .35; } }
-@media (prefers-reduced-motion: reduce) { .srv.busy .dot, .tl b.live { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .srv.busy .dot { animation: none; } }
 .srv.strata { color: var(--text); padding-right: 14px; }
 .srv { white-space: nowrap; min-width: 0; max-width: 100%; }
 .srv .state { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
@@ -673,7 +673,7 @@ aside { display: grid; grid-template-columns: minmax(0, 1fr); gap: 24px; positio
   background: var(--bg) repeating-linear-gradient(to right, transparent 0 calc(100% / 6 - 1px), var(--line) calc(100% / 6 - 1px) calc(100% / 6)); }
 .tl b { flex: 1; min-width: 0; border-radius: 2px 2px 0 0; }
 .tl b.idle { height: 2px; background: var(--line); border-radius: 1px; }
-.tl b.live { animation: blink 1.6s ease-in-out infinite; }
+.tl b.live, .kd.holds { background-image: repeating-linear-gradient(135deg, rgba(0,0,0,.38) 0 2px, transparent 2px 5px); }
 .tl-axis { display: flex; justify-content: space-between; margin-top: 4px; font-size: .72rem; color: var(--faint);
   font-variant-numeric: tabular-nums; }
 .legend { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 8px 0 14px; padding: 0; list-style: none; font-size: .76rem; color: var(--muted); }
@@ -1305,10 +1305,15 @@ function renderGate() {
   const g = data.gate;
   if (!g) { nowBox.append(el("li", {class: "side", text: "strata-gate isn't installed here, so turns can't be shown."})); return; }
   if (!g.now.length) nowBox.append(el("li", {class: "side", text: "Nobody is using Strata right now."}));
-  for (const q of g.now)
-    nowBox.append(el("li", {}, el("span", {class: "who"}, el("span", {class: "kd " + (q.doing === "using" ? "k-live" : "k-" + kindOf(q))}),
+  // Each caller keeps its own colour (as in the legend); who has Strata is said in words, not by colour.
+  const holding = g.now.filter(q => q.doing === "using"), queued = g.now.filter(q => q.doing !== "using");
+  for (const q of holding.concat(queued)) {
+    const has = q.doing === "using";
+    nowBox.append(el("li", {}, el("span", {class: "who"}, el("span", {class: "kd k-" + kindOf(q) + (has ? " holds" : "")}),
         el("span", {class: "mono", text: shortWho(q.who), title: q.who + " · " + q.kind + (q.reason ? " · " + q.reason : "")})),
-      el("span", {class: q.doing === "using" ? "t on" : "t", text: q.doing + " · " + secs(q.seconds)})));
+      el("span", {class: has ? "t on" : "t", title: has ? "Strata is answering this caller now" : "Waiting for its turn",
+        text: (has ? "has Strata" : "waiting") + " · " + secs(q.seconds)})));
+  }
 
   // Last hour: one mark per turn, placed by when it ran.
   const SPAN = 3600, t0 = data.now - SPAN, pct = (t) => Math.max(0, Math.min(100, 100 * (t - t0) / SPAN));
@@ -1329,13 +1334,13 @@ function renderGate() {
     }
   };
   for (const r of hour) spread(r.started || r.ended, r.ended, r.outcome === "done" ? kindOf(r) : "fail", r.who, false);
-  for (const q of g.now.filter(q => q.doing === "using")) spread(data.now - (q.seconds || 0), data.now, "live", q.who, true);
+  for (const q of g.now.filter(q => q.doing === "using")) spread(data.now - (q.seconds || 0), data.now, kindOf(q), q.who, true);
   const top = Math.max(1, ...bins.map(b => b.busy));
   const strip = el("div", {class: "tl", role: "img",
     "aria-label": hour.length + " Strata turns in the last hour, busy " + secs(busy)});
   bins.forEach((b, i) => {
     if (!b.busy) { strip.append(el("b", {class: "idle"})); return; }
-    const k = b.live ? "live" : (b.by.fail ? "fail" : Object.entries(b.by).sort((x, y) => y[1] - x[1])[0][0]);
+    const k = b.by.fail && !b.live ? "fail" : Object.entries(b.by).sort((x, y) => y[1] - x[1])[0][0];
     const mins = 59 - i;
     strip.append(el("b", {class: "k-" + k + (b.live ? " live" : ""),
       style: "height:" + Math.max(18, Math.round(100 * Math.min(1, b.busy / top))) + "%",
@@ -1344,10 +1349,11 @@ function renderGate() {
   });
   tl.append(strip, el("div", {class: "tl-axis"}, el("span", {text: "60 min ago"}), el("span", {text: "30"}), el("span", {text: "now"})));
   const kinds = new Set(hour.map(r => r.outcome === "done" ? kindOf(r) : "fail"));
-  if (g.now.some(q => q.doing === "using")) kinds.add("live");
-  const LEG = [["batch", "batch job"], ["relay", "AI Git Bot, CI runner runner"], ["switch", "model switch"], ["live", "using now"], ["fail", "failed or gave up"]];
+  for (const q of holding) kinds.add(kindOf(q));
+  const LEG = [["batch", "batch job"], ["relay", "AI Git Bot, CI runner runner"], ["switch", "model switch"], ["fail", "failed or gave up"]];
   const leg = el("ul", {class: "legend"});
   for (const [k, label] of LEG) if (kinds.has(k)) leg.append(el("li", {}, el("span", {class: "kd k-" + k}), label));
+  if (holding.length) leg.append(el("li", {}, el("span", {class: "kd k-" + kindOf(holding[0]) + " holds"}), "striped: still running"));
   if (leg.children.length) tl.append(leg); else tl.append(el("div", {style: "height:14px"}));
 
   // Recent turns, with back-to-back turns by the same caller folded into one line.
