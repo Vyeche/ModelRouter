@@ -478,7 +478,7 @@ def submit(prompt, who, think=False, yesno=False, files=(), images=(), max_token
                                      cloud_ok=bool(cloud_ok) and not tools)
     except ValueError as e:
         job.update(status="refused", finished=time.time(), error=str(e).replace("refused: ", "not run: ", 1)
-                   + " Do it with Claude.")
+                   + ("" if "cloud_ok" in str(e) else " Do it with Claude."))
         save(job)
         return job
     if tools:
