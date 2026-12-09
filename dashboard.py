@@ -279,6 +279,10 @@ def state():
             "continued_by": children.get(j["id"], []),
             "handoff": {k: (j.get("handoff") or {}).get(k) for k in ("note", "by", "auto")} if j.get("handoff") else None,
             "handoff_pending": bool(j.get("handoff_pending")),
+            "tools": j.get("tools"),
+            "tool_calls": [{"tool": c.get("tool"), "args": json.dumps(c.get("args"), ensure_ascii=False)[:240],
+                            "refused": c.get("refused"), "error": c.get("error"), "chars": c.get("chars")}
+                           for c in (j.get("tool_calls") or [])[:20]],
         })
     return {
         "now": time.time(),
@@ -623,6 +627,8 @@ pre { margin: 0; padding: 12px 14px; background: var(--bg); border: 1px solid va
 .linkish:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 3px; }
 .err { color: var(--bad); }
 .note { margin: 0; font-size: .84rem; color: var(--muted); overflow-wrap: anywhere; }
+.calls { margin: 0; padding-left: 1.4em; display: grid; gap: 4px; font-size: .84rem; }
+.calls .mono { overflow-wrap: anywhere; }
 .meta > span, .banner { overflow-wrap: anywhere; min-width: 0; }
 .meta .clip { max-width: 32ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
@@ -1231,6 +1237,8 @@ function jobRow(j) {
         j.task ? el("span", {class: "clip", title: j.task}, el("span", {class: "k"}, "task "), j.task) : el("span", {class: "k", text: "any model"}),
         w ? el("span", {}, el("span", {class: "k"}, w[0] + " "), el("span", {class: "mono", text: w[1]})) : null,
         j.cloud_ok ? el("span", {class: "k", text: "cloud allowed"}) : null,
+        j.tools ? el("span", {title: "May call read-only " + j.tools + " tools (runs on Strata only)"},
+          el("span", {class: "k"}, "tools "), j.tools + (j.tool_calls.length ? " · " + j.tool_calls.length + " call" + (j.tool_calls.length > 1 ? "s" : "") : "")) : null,
         j.continue_from ? el("span", {class: "chain"},
           el("span", {class: "k"}, "step " + (j.step || 2) + " · continues "),
           jumpLink(j.continue_from, j.parent_description || j.continue_from)) : null,
@@ -1245,7 +1253,14 @@ function jobRow(j) {
     const extra = [j.files.length ? "files: " + j.files.join(", ") : "", j.images.length ? "images: " + j.images.join(", ") : "",
       j.think ? "thinking on" : "", j.yesno ? "yes/no" : "", j.why ? "guess: " + j.why : "", "id " + j.id].filter(Boolean);
     parts.push(el("p", {class: "note", text: extra.join(" · ")}));
+    if (j.tool_calls.length) parts.push(el("div", {},
+      el("h3", {text: "Tool calls (read-only, " + j.tools + ")"}),
+      el("ol", {class: "calls"}, j.tool_calls.map(c => el("li", {},
+        el("span", {class: "mono", text: c.tool + " " + c.args}),
+        el("span", {class: c.refused || c.error ? "note err" : "note",
+          text: c.refused ? " refused: " + c.refused : c.error ? " error: " + c.error : " " + (c.chars || 0) + " characters back"}))))));
     if (j.answer) parts.push(answerView(j));
+    if (j.answer && j.tools) parts.push(el("p", {class: "note", text: "Built from tool results (outside content): check facts that matter."}));
     if (j.handoff && j.handoff.note) parts.push(el("div", {},
       el("h3", {text: "Handoff note"}), noteView(j.handoff.note, "note:" + j.id),
       el("p", {class: "note"}, "Written by " + (j.handoff.by || "?") + ". To carry this on, submit with ",

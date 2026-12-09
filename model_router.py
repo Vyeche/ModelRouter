@@ -427,7 +427,10 @@ def render(res):
 
 # ---------- automatic task guess (no model involved) ----------
 
-_REVIEW = re.compile(r"\b(code review|review (this|the|my)\b|audit|find (the |any )?bugs?|security review|look for bugs)", re.I)
+_REVIEW = re.compile(r"\b(code review|review (this|the|my)\b|security review|look for bugs)", re.I)
+# "audit" and "find bugs" alone also fit non-code work ("audit the Ollama box snapshots"): review only with code nearby
+_REVIEW_WEAK = re.compile(r"\b(audit|find (the |any )?bugs?)\b", re.I)
+_CODE_NEAR = re.compile(r"\b(diff|patch|pull request|PR|commit|code|codebase)\b", re.I)
 _REASON = re.compile(r"\b(prove|proof|derive|derivation|probability|theorem|equation|explain why|why does|why is|"
                      r"logic puzzle|step by step|calculate|solve for)\b", re.I)
 _CODE = re.compile(r"```|\b(refactor|stack ?trace|traceback|compile|implement|function|regex|unit tests?|"
@@ -444,7 +447,8 @@ def classify(prompt, images=0, extra_chars=0):
         return "vision", tokens or None, f"{images} image(s) attached"
     if tokens >= LONG_TOKENS:
         return "long", tokens, f"about {tokens // 1000}K tokens of input"
-    if _REVIEW.search(prompt or ""):
+    if _REVIEW.search(prompt or "") or (_REVIEW_WEAK.search(prompt or "")
+                                        and (_CODE.search(prompt or "") or _CODE_NEAR.search(prompt or ""))):
         return "review", tokens or None, "asks for a review"
     if _REASON.search(prompt or ""):
         return "reasoning", tokens or None, "looks like reasoning or maths"
