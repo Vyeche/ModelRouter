@@ -147,8 +147,8 @@ How it's kept safe (`tool_bridge.py`):
 
 `python3 tool_bridge.py list gitea` shows what a server offers and what the allowlist lets through.
 
-### The Ollama box (2026-12-08)
-The Ollama box runs Ollama on its own RTX 3060 (its address is `ollama_url` in the config file), so it works beside Strata, with no
+### A second Ollama box (2026-12-08)
+A second local machine runs Ollama on its own GPU (here an RTX 3060) (its address is `ollama_url` in the config file), so it works beside Strata, with no
 switching. AI Model Lab tested two models there:
 - **gemma4:e4b**: vision 15/16, chat 76 tok/s, reasoning 6/12. It is the Ollama box's resident model.
 - **nemotron-3-nano:4b**: fast but weak.

@@ -515,7 +515,7 @@ class BatchUnits(unittest.TestCase):
         nas_model = "ollama-gemma4-e4b-nothink"
         lab = {"rows": [
             row("iq3s-think", "iq3s", "Strata", "on (high)", humaneval=161, reasoning_expert=9, vision=16, write_short=82),
-            row(nas_model, nas_model, "Ollama (Ollama box RTX 3060)", "off", reasoning_expert=6, vision=15, write_short=76,
+            row(nas_model, nas_model, "Ollama (RTX 3060)", "off", reasoning_expert=6, vision=15, write_short=76,
                 memory=14, memory_of=14, memory_ctx_k=7),
             row("lemonade-gpt-oss-20b-Q4_K_M-nothink", "lemonade-gpt-oss-20b-Q4_K_M-nothink",
                 "Lemonade (llama.cpp vulkan)", "off", humaneval=150, write_short=180)]}
@@ -622,7 +622,7 @@ class BatchUnits(unittest.TestCase):
         k = bq.submit("Summarise it in 3 lines", "unit", continue_from=j["id"])
         self.assertEqual(k["tool_groups"], ["gitea"])                             # the chain remembers
         # the router no longer calls non-code audits a code review
-        self.assertIsNone(self.mr.classify("Audit the Ollama box snapshots and list the old ones")[0])
+        self.assertIsNone(self.mr.classify("Audit the backup snapshots and list the old ones")[0])
         self.assertEqual(self.mr.classify("Find bugs in this script")[0], "review")
 
     def test_tools_loop_is_capped_and_refused_calls_never_reach_the_server(self):

@@ -1004,11 +1004,11 @@ function renderServers() {
   if (nas) {
     const name = (nas.loaded || [])[0], on = !!name && !nas.paused;
     box.append(el("div", {class: "srv lemon" + (on ? " on" : ""),
-        title: "The Ollama box (its own RTX 3060), beside Strata. The queue sends it jobs that the model it already has loaded " +
+        title: "The Ollama box (its own GPU), beside Strata. The queue sends it jobs that the model it already has loaded " +
           "does well (AI Model Lab's scores), one at a time, and never asks it for another model." +
           (nas.paused ? " Paused: ollama-paused is set, so no jobs go there." : "") +
           (name && !(nas.fits || []).length ? " The loaded model has no lab scores, so only jobs with an unclear task go there." : "")},
-      el("span", {class: "dot"}), "Ollama box",
+      el("span", {class: "dot"}), "Ollama",
       nas.loaded == null ? el("span", {class: "c", text: "not answering"}) :
         nas.paused ? el("span", {class: "c", text: "paused"}) :
         name ? el("b", {text: name}) : el("span", {class: "c", text: "no model loaded"})));
@@ -1541,7 +1541,7 @@ function renderStats() {
       el("ul", {class: "mixlist"}, ...items.map(([k, n], i) => el("li", {}, el("span", {class: "kd c" + (i % 6)}), el("span", {class: "nm", text: k, title: k}),
         el("span", {class: "n", text: String(n)}), el("span", {class: "pc", text: Math.round(100 * n / sum) + "%"})))));
   };
-  const SERVER = {strata: "Strata", lemonade: "Lemonade", ollama: "Ollama box (Ollama)", nvidia: "NVIDIA", openrouter: "OpenRouter"};
+  const SERVER = {strata: "Strata", lemonade: "Lemonade", ollama: "Ollama box", nvidia: "NVIDIA", openrouter: "OpenRouter"};
   mix(w.by_who || [], $("mix-who")); mix((w.by_server || []).map(([k, n]) => [SERVER[k] || k, n]), $("mix-srv"));
   $("st-foot").textContent = "Counts come from a ledger that keeps only numbers (never prompts or answers), plus the jobs still on this page. " +
     "Token counts are estimates (answer characters ÷ 4). Work handed off is real model time, not a measured saving against another way of working.";

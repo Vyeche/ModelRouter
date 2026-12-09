@@ -64,7 +64,7 @@ LAB = os.path.expanduser(os.environ.get("MODEL_ROUTER_LAB") or config_str("lab_p
 POLICY = os.environ.get("MODEL_ROUTER_POLICY") or os.path.join(HERE, "policy.json")
 LOG = os.path.expanduser("~/.local/state/model-router/decisions.jsonl")
 LEMONADE = os.environ.get("LEMONADE_URL") or "http://127.0.0.1:13305"
-# A second Ollama box (here the Ollama box's RTX 3060, so it runs beside Strata; AI Model Lab tested it 2026-12-08). It
+# A second Ollama box (here an RTX 3060 machine, so it runs beside Strata; AI Model Lab tested it 2026-12-08). It
 # keeps one model loaded for good; asking for another name would swap it, so callers only ever name the loaded one.
 OLLAMA = os.environ.get("OLLAMA_URL") or config_str("ollama_url") or "http://127.0.0.1:11434"
 TASKS = ("code", "reasoning", "long", "vision", "chat", "agent", "review")
@@ -460,7 +460,7 @@ def render(res):
 # ---------- automatic task guess (no model involved) ----------
 
 _REVIEW = re.compile(r"\b(code review|review (this|the|my)\b|security review|look for bugs)", re.I)
-# "audit" and "find bugs" alone also fit non-code work ("audit the Ollama box snapshots"): review only with code nearby
+# "audit" and "find bugs" alone also fit non-code work ("audit the backup snapshots"): review only with code nearby
 _REVIEW_WEAK = re.compile(r"\b(audit|find (the |any )?bugs?)\b", re.I)
 _CODE_NEAR = re.compile(r"\b(diff|patch|pull request|PR|commit|code|codebase)\b", re.I)
 _REASON = re.compile(r"\b(prove|proof|derive|derivation|probability|theorem|equation|explain why|why does|why is|"

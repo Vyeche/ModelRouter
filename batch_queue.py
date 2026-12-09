@@ -388,7 +388,7 @@ def waiting_for(job, policy):
         parts = []
         if strata or nas:
             parts.append("one of: " + ", ".join(strata[:4]) + (" …" if len(strata) > 4 else "")
-                         + (", " if strata and nas else "") + ", ".join(n + " (Ollama box)" for n in nas))
+                         + (", " if strata and nas else "") + ", ".join(n + " (Ollama)" for n in nas))
         if lemon:
             parts.append(("or " if strata else "") + f"{len(lemon)} Lemonade model" + ("s" if len(lemon) > 1 else "")
                          + " (only while Strata has no model)")
