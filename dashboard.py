@@ -446,15 +446,23 @@ def wait_for_tailnet(port, tok, interval=30, find=None, sleep=time.sleep):
                 return srv
 
 
-def _serve_tailnet_later(port, tok, servers):
-    srv = wait_for_tailnet(port, tok)
-    servers.append(srv)
-    srv.serve_forever()
+def _serve_tailnet_later(port, tok, servers, lock):
+    """Never dies silently: an unexpected error is logged and the wait starts again."""
+    while True:
+        try:
+            srv = wait_for_tailnet(port, tok)
+            with lock:
+                servers.append(srv)
+            srv.serve_forever()
+            return
+        except Exception as e:
+            print(f"  The tailnet listener stopped ({type(e).__name__}: {e}); looking again in 30 s.", flush=True)
 
 
 def serve(port=PORT, local_only=False):
     tok = token()
     servers = [make_server("127.0.0.1", port, ["127.0.0.1", "localhost"], True, tok)]
+    lock = threading.Lock()                          # the late tailnet listener joins the list from its thread
     print(f"Batch dashboard on http://127.0.0.1:{port} (no sign-in on this PC)", flush=True)
     if not local_only:
         ip, names = tailnet()
@@ -467,14 +475,15 @@ def serve(port=PORT, local_only=False):
     for srv in servers[1:]:
         threading.Thread(target=srv.serve_forever, daemon=True).start()
     if not local_only and len(servers) == 1:         # started after the loop, so its server is served once
-        threading.Thread(target=_serve_tailnet_later, args=(port, tok, servers), daemon=True).start()
+        threading.Thread(target=_serve_tailnet_later, args=(port, tok, servers, lock), daemon=True).start()
     try:
         servers[0].serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
-        for srv in servers:
-            srv.server_close()
+        with lock:
+            for srv in servers:
+                srv.server_close()
     return 0
 
 
