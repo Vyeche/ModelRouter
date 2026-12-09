@@ -218,3 +218,15 @@ class Segment(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class OmpEventShapes(unittest.TestCase):
+    def test_context_of_takes_any_event_shape(self):
+        # Real omp --mode json lines (AI Model Lab's crash, 2026-12-08): a notice's "message" is a string.
+        for ev in ({"type": "session", "id": "x"},
+                   {"type": "notice", "level": "info", "message": "Tool commands: added ...", "source": "toolCommands"},
+                   {"type": "message_end", "message": {"usage": "n/a"}}, {"message": None}, "text", 7, None, [],
+                   {"type": "message_end", "message": {"usage": {"input": "12", "cacheRead": True}}}):
+            self.assertEqual(g.context_of(ev), 0)
+        self.assertEqual(g.context_of({"type": "message_end", "message": {"usage": {"input": 900, "cacheRead": 100}}}), 1000)
+
