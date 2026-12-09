@@ -255,6 +255,9 @@ class BatchE2E(unittest.TestCase):
         calls = [json.loads(line) for line in open(self.omp_log)]
         self.assertEqual([c["model"] for c in calls[:2]], ["nvidia/gone-model", "nvidia/good-model"])
         self.assertIn("--no-tools", calls[0]["args"])
+        for flag in ("--no-skills", "--no-context-files", "--no-extensions", "--no-lsp", "--no-session"):
+            self.assertIn(flag, calls[0]["args"])          # nothing of omp's agent setup comes along
+        self.assertTrue(calls[0]["args"][calls[0]["args"].index("--system-prompt") + 1].startswith("You are a careful assistant"))
         self.assertIn("@\u200b/etc/hostname", calls[0]["prompt"])   # omp must not attach local files
         self.assertNotEqual(calls[0]["cwd"], os.getcwd())
         skips = json.load(open(os.path.join(self.tmp, "jobs", "cloud-skip.json")))
