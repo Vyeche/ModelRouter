@@ -868,6 +868,12 @@ def omp_cmd():
     return os.environ.get("MODEL_ROUTER_OMP") or shutil.which("omp") or "omp"
 
 
+# omp's own system prompt is a whole coding agent's; a cloud job needs only this (Vye, 2026-12-08).
+CLOUD_SYSTEM = ("You are a careful assistant answering one self-contained task. You have no tools and no other "
+                "context: work only from the text you are given, say so if something needed is missing, and answer "
+                "directly without preamble.")
+
+
 def run_cloud(job):
     """NVIDIA through omp (it keeps the key), no tools, no project context. Tries each model in turn."""
     g = gate()
@@ -886,6 +892,7 @@ def run_cloud(job):
                 continue
             cmd = [omp_cmd(), "-p", "--mode", "json", "--model", model, "--no-tools", "--no-session",
                    "--no-extensions", "--no-skills", "--no-rules", "--no-context-files", "--offline", "--no-title",
+                   "--no-lsp", "--system-prompt", CLOUD_SYSTEM,
                    "--thinking", "medium" if job["think"] else "off"]
             try:
                 p = subprocess.run(cmd, input=text, capture_output=True, text=True, timeout=CLOUD_TIMEOUT,
