@@ -393,10 +393,10 @@ def strata_load(how, label, timeout=900):
                f"--port 8160 > /tmp/guided-strata-{label}.out 2>&1 < /dev/null &")
     else:
         cmd = f"setsid nohup strata-model {how} > /tmp/guided-strata-{label}.out 2>&1 < /dev/null &"
-    subprocess.run(["strata-model", "stop"], capture_output=True, timeout=120)
-    time.sleep(5)
+    # The stop goes inside the switch turn, so it never cuts off someone else's running job.
     subprocess.run(["strata-gate", "switch", "--who", "guided_run", "--reason", f"guided review: load {label}", "--",
-                    "bash", "-c", cmd], capture_output=True, timeout=600, stdin=subprocess.DEVNULL)
+                    "bash", "-c", f"strata-model stop; sleep 5; {cmd}"], capture_output=True, timeout=900,
+                   stdin=subprocess.DEVNULL)
     deadline = time.time() + timeout
     while time.time() < deadline:
         sid = _strata_id()
@@ -618,6 +618,9 @@ def run(task_path, folder, label, total=TOTAL_S, segment=SEGMENT_S, privacy="pri
         if left < 120:
             break
         seconds = min(segment, left - 90)           # room for the last checks
+        if not dry and n > 1 and _strata_id() != model.split("/", 1)[1]:
+            summary["stopped"] = f"Strata serves {_strata_id() or 'nothing'}, not the builder {model}"
+            break
         prompt = segment_prompt(task, n, level, c, rv)
         open(os.path.join(gdir, f"prompt{n}.txt"), "w").write(prompt)
         seg = {"n": n, "level": level if n > 1 else None, "seconds_given": round(seconds)}
