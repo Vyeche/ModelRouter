@@ -121,6 +121,30 @@ chats (Claude Code, OMP, OpenCode) that use the queue:
   `~/.local/state/model-router/batch/` (`MODEL_ROUTER_BATCH_DIR`). Jobs with a handoff note or in a chain are kept
   7 days.
 
+### Read-only tools (2026-12-08)
+A job submitted with `tools` set lets the model look things up while it works. There are two groups:
+- **`web`**: search and read pages, through the home SearXNG;
+- **`gitea`**: read repos in the **Public** org (files, commits, issues, pull requests).
+
+```
+model-router batch submit --tools gitea --desc "Recent ModelRouter changes" "What changed in Public/ModelRouter this week?"
+```
+
+How it's kept safe (`tool_bridge.py`):
+- **Default deny.** Every call is checked in code before anything reaches a server. Only listed tools and
+  arguments are allowed, taken from the servers' own schemas. The model is never shown the rest, and anything else
+  it asks for is refused without being sent. No write tool is on any list.
+- **No secrets stored here.** The servers are the ones Claude Code uses, and each brings its own credentials.
+- **One group per job, and per chain.** Web access never meets private data in one job. Nothing a tools job read
+  goes to the cloud, even in a follow-up job.
+- **Strata only, in one strata-gate turn.** At most 8 calls and 300 s per job, and results are cut at 6000
+  characters. AI Model Lab has no tool-use scores yet, so Lemonade and the Ollama box are left out.
+- **Every call is recorded.** Calls are saved in the job and listed by `result` and on the dashboard. The answer
+  is marked as built from outside content.
+- **Off switch.** `MODEL_ROUTER_TOOLS=off` stops it; the tests set it and use `tests/fake_mcp.py` instead.
+
+`python3 tool_bridge.py list gitea` shows what a server offers and what the allowlist lets through.
+
 ### The Ollama box (2026-12-08)
 The Ollama box runs Ollama on its own RTX 3060 (`http://100.64.0.1:30068`), so it works beside Strata, with no
 switching. AI Model Lab tested two models there:
