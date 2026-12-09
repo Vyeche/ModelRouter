@@ -22,7 +22,13 @@ Every pull request goes through the gauntlet (`.github/workflows/gauntlet.yml`):
 secrets, internal files or big files), `tools/checks/odd_things.py` (hidden characters, symlinks, binaries,
 standard-library-only imports, pinned actions) and the full test suite. A pull request from outside the project
 that changes the checks themselves waits for a maintainer (the Tripwire). Library updates for the workflow actions
-come from Renovate ([renovate.json](renovate.json)). ModelRouter uses the Python standard library only.
+come from Renovate ([renovate.json](renovate.json)), and Dependabot opens security updates. ModelRouter uses
+the Python standard library only.
+
+On GitHub, these also run:
+- **CodeQL** code scanning, for Python and the Actions workflows;
+- **OpenSSF Scorecard**, weekly and on every push to `main`;
+- **secret scanning** with push protection.
 
 ## Supported versions
 
@@ -30,12 +36,20 @@ Only the latest `main` gets fixes. Please reproduce a problem there first.
 
 ## Reporting a vulnerability
 
-- **GitHub:** use [private vulnerability reporting](../../security/advisories/new) on this repository (preferred:
-  it stays private until fixed), or open a regular issue if you're comfortable with it being public.
+- **Where:** use GitHub's private vulnerability reporting:
+  https://github.com/Vyeche/ModelRouter/security/advisories/new. Please don't open a public issue, pull request
+  or discussion for a vulnerability.
 - **What to include:** the commit you ran, your Python version and OS, steps to reproduce, and any output. Remove
   prompts, your user name, paths, hostnames and addresses from logs.
-- **What to expect:** a reply within a week, a fix for anything confirmed, and credit in the commit or release
-  notes unless you'd rather not.
+
+### How disclosure works
+
+- We acknowledge a report within 7 days.
+- We confirm or rule it out, and agree a fix plan with you, within 14 days.
+- We aim to release a fix within 90 days (usually much sooner). Then we publish a GitHub Security Advisory, with a
+  CVE when one applies, crediting you unless you'd rather not.
+- Please keep the details private until the advisory is out (coordinated disclosure). If the 90 days run out with
+  no fix, we'll agree on a date with you.
 
 Out of scope: the model servers themselves (Ollama, llama.cpp, Lemonade, the cloud providers), and anything that
 needs an attacker to already run code as your user.
