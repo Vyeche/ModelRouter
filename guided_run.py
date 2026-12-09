@@ -13,7 +13,10 @@ context fills with their own thinking. Here the build runs in segments instead:
        privacy-first (default): IQ3_S on Strata (swapped in for the break), NVIDIA Nemotron, the Ollama box's Gemma
        private: IQ3_S, then Gemma (never the cloud)
        cloud-ok: Nemotron, IQ3_S, Gemma
-     The cloud gets only the task, the checks and the build's own files; the builder always stays local;
+     The cloud gets only the task, the checks and the build's own files; the builder always stays local.
+     The cloud is used ONLY with --cloud-approved "<who, when, what>" (Vye, 2026-12-08: an explicit OK per run,
+     asked before it starts; recorded in summary.json and _run.log). Without it privacy-first goes IQ3_S -> Gemma
+     and cloud-ok refuses to start. IQ3_S swaps only when strata-busy shows nobody else's job or hold;
   4. the next fresh session gets the task, the guidance and "your files are in this folder".
 
 Tightening the screw: level 0 after segment 1 passes check results only; level 1 adds the reviewer's note; level
@@ -421,8 +424,8 @@ def strata_loaded():
 def ask_strata_iq3s(messages, builder_load, builder_id=None):
     """IQ3_S as the reviewer: swap the builder out in the segment break, ask, swap it back. The next segment is a
     fresh session, so no cache is lost; the swaps count toward the 60 minutes."""
-    if not strata_free():
-        raise RuntimeError("Strata is busy with someone else's job or hold")
+    if not strata_free(wait=0):          # Vye: swap only when nobody else is using Strata; else the next reviewer
+        raise RuntimeError("Strata is busy with someone else's job or hold, so no swap")
     import batch_queue as bq
     try:
         sid = strata_load(IQ3S_LOAD, "iq3s")
@@ -436,7 +439,8 @@ def ask_strata_iq3s(messages, builder_load, builder_id=None):
 STRATA_REVIEW_MIN_LEFT = 12 * 60    # two swaps and a review: skip IQ3_S when less than this is left
 
 
-def review(task_path, folder, c, privacy="privacy-first", builder_load=None, use_strata=True, builder_id=None):
+def review(task_path, folder, c, privacy="privacy-first", builder_load=None, use_strata=True, builder_id=None,
+           cloud_approved=None):
     """One note, from the first reviewer in the run's order that answers. Records who wrote it and who failed."""
     task = open(task_path).read().strip()
     msgs = [{"role": "system", "content": REVIEW_SYSTEM},
@@ -445,6 +449,9 @@ def review(task_path, folder, c, privacy="privacy-first", builder_load=None, use
     t0 = time.time()
     tried = []
     for who in ORDERS[privacy]:
+        if who == "cloud" and not cloud_approved:
+            tried.append("Nemotron: skipped, no cloud approval for this run")
+            continue
         if who == "strata" and not use_strata:
             continue
         try:
@@ -638,7 +645,12 @@ def next_level(n, level, why, left):
 
 
 def run(task_path, folder, label, total=TOTAL_S, segment=SEGMENT_S, privacy="privacy-first", model=None, dry=False,
-        builder_load=None):
+        builder_load=None, cloud_approved=None):
+    cloud_approved = (cloud_approved or "").strip() or None
+    if privacy == "cloud-ok" and not cloud_approved:
+        raise SystemExit("cloud-ok needs --cloud-approved \"<who, when, what>\": Vye approves each use of the cloud")
+    if model and not model.startswith("strata/"):
+        raise SystemExit("guided mode is local only: the builder must be a strata/ model")
     task_path, folder = os.path.abspath(task_path), os.path.abspath(folder)
     task = open(task_path).read().strip()
     os.makedirs(folder, exist_ok=True)
@@ -660,6 +672,7 @@ def run(task_path, folder, label, total=TOTAL_S, segment=SEGMENT_S, privacy="pri
     if not builder_load and "ornith" in model.lower():
         builder_load = "ornith"
     summary = {"label": label, "task": os.path.basename(task_path), "builder": model, "privacy": privacy,
+               "cloud_approved": cloud_approved,
                "reviewer_order": [NAMES[r] for r in ORDERS[privacy]],
                "started": start, "segments": [], "rules": {"total_s": total, "segment_s": segment,
                "thinking": "omp auto", "context_tighten": CONTEXT_TIGHTEN}}
@@ -715,6 +728,7 @@ def run(task_path, folder, label, total=TOTAL_S, segment=SEGMENT_S, privacy="pri
             try:
                 left = total - (time.time() - start)
                 rv = review(task_path, folder, c, privacy, builder_load, builder_id=model.split("/", 1)[1],
+                            cloud_approved=cloud_approved,
                             use_strata=not dry and left > STRATA_REVIEW_MIN_LEFT)
                 reviewers.append(rv["by"])
                 open(os.path.join(gdir, f"note{n}.md"), "w").write(rv["note"])
@@ -741,6 +755,7 @@ def run(task_path, folder, label, total=TOTAL_S, segment=SEGMENT_S, privacy="pri
     save()
     with open(os.path.join(folder, "_run.log"), "a") as f:
         f.write(f"== guided_run {summary['label']}: {len(summary['segments'])} session(s), {summary['seconds']} s; "
+                f"cloud: {('approved: ' + cloud_approved) if cloud_approved else 'not approved, not used'}; "
                 f"final checks: {(c or {}).get('summary')}\n")
     return summary
 
@@ -761,6 +776,10 @@ def main(argv=None):
             s.add_argument("--model", help="strata/<id>; default: Strata's loaded model")
             s.add_argument("--dry-run", action="store_true", help="no builder sessions: checks and prompts only")
         if name in ("run", "review"):
+            s.add_argument("--cloud-approved", metavar="WHO_WHEN_WHAT",
+                           help="Vye's explicit OK to send this run's task, checks and build files to NVIDIA, e.g. "
+                                "'Vye 2026-12-08: lab agent tasks, nothing private'. Without it the cloud is never "
+                                "used (privacy-first skips it; cloud-ok refuses to start). Ask Vye first.")
             s.add_argument("--privacy", choices=tuple(ORDERS), default="privacy-first",
                            help="reviewer order: privacy-first IQ3_S, NVIDIA, Gemma; private IQ3_S, Gemma; "
                                 "cloud-ok NVIDIA, IQ3_S, Gemma")
@@ -777,13 +796,16 @@ def main(argv=None):
         print(checks_text(c) + "\n")
         if a.only:
             ORDERS["_only"] = (a.only,)
-        rv = review(a.task, a.folder, c, "_only" if a.only else a.privacy, None)
+        if (a.only == "cloud" or (not a.only and a.privacy == "cloud-ok")) and not a.cloud_approved:
+            raise SystemExit("the cloud needs --cloud-approved \"<who, when, what>\": ask Vye first")
+        rv = review(a.task, a.folder, c, "_only" if a.only else a.privacy, None, cloud_approved=a.cloud_approved)
         print(rv["note"])
         print(f"\n(by {rv['by']} in {rv['seconds']} s, {rv['prompt_tokens']} prompt tokens"
               + (f"; skipped: {rv['skipped']}" if rv["skipped"] else "")
               + (f"; CODE IN NOTE: {rv['code']}" if rv["code"] else "") + ")")
         return 0
-    s = run(a.task, a.folder, a.label, a.total, a.segment, a.privacy, a.model, a.dry_run, a.builder_load)
+    s = run(a.task, a.folder, a.label, a.total, a.segment, a.privacy, a.model, a.dry_run, a.builder_load,
+            a.cloud_approved)
     print(json.dumps({k: s[k] for k in ("label", "seconds", "final_checks")}, indent=1))
     return 0
 
