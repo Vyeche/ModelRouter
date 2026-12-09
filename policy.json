@@ -11,6 +11,7 @@
     ],
     "why": "Qwen4 crashes mid-run (upstream #8005/#8135, open in Strata 0.2.29); Swift, Coder and SC117 are left alone by Vye's choice."
   },
+  "cloud_only_tasks": ["review"],
   "refuse_tasks": {
     "review": "Every local model is weak at real code review (best 3 of 10 key bugs found). Use Claude for reviews; a local model may only pre-filter."
   },
@@ -172,6 +173,7 @@
   "batch_rule": "Switch only when the gate is idle and the waiting work outweighs the switch: about 3+ tasks, or 10+ minutes of expected work, for the other model.",
   "cloud": {
     "_note": "Batch jobs submitted with cloud_ok only, through omp (it keeps the keys). Tried in order until one answers; a model answering 404/410 is skipped for a day, 429 until its retry time. Checked 2026-12-08: most NVIDIA catalog models answer 410 Gone. OpenCode Zen free models work only inside OpenCode's own editor, so they are not used. OpenRouter free models may log prompts: last resort.",
+    "review": ["nvidia/nvidia/nemotron-3-ultra-550b-a55b", "nvidia/moonshotai/kimi-k3.1-pro"],
     "default": ["nvidia/nvidia/nemotron-3-ultra-550b-a55b", "nvidia/moonshotai/kimi-k3.1-pro",
                 "nvidia/nvidia/nemotron-3-nano-omni-30b-a3b-reasoning", "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free"]
   },

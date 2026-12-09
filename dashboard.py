@@ -283,6 +283,7 @@ def state():
             "tool_calls": [{"tool": c.get("tool"), "args": json.dumps(c.get("args"), ensure_ascii=False)[:240],
                             "refused": c.get("refused"), "error": c.get("error"), "chars": c.get("chars")}
                            for c in (j.get("tool_calls") or [])[:20]],
+            "external": bool(j.get("external")),
         })
     return {
         "now": time.time(),
@@ -1236,9 +1237,10 @@ function jobRow(j) {
         el("span", {class: "clip", title: j.who}, el("span", {class: "k"}, "by "), j.who),
         j.task ? el("span", {class: "clip", title: j.task}, el("span", {class: "k"}, "task "), j.task) : el("span", {class: "k", text: "any model"}),
         w ? el("span", {}, el("span", {class: "k"}, w[0] + " "), el("span", {class: "mono", text: w[1]})) : null,
-        j.cloud_ok ? el("span", {class: "k", text: "cloud allowed"}) : null,
         j.tools ? el("span", {title: "May call read-only " + j.tools + " tools (runs on Strata only)"},
           el("span", {class: "k"}, "tools "), j.tools + (j.tool_calls.length ? " · " + j.tool_calls.length + " call" + (j.tool_calls.length > 1 ? "s" : "") : "")) : null,
+        j.external ? el("span", {class: "k", title: "A cloud call made outside the queue (for example guided mode's reviewer), recorded here so every cloud use shows", text: "ran outside the queue"})
+          : j.cloud_ok ? el("span", {class: "k", text: "cloud allowed"}) : null,
         j.continue_from ? el("span", {class: "chain"},
           el("span", {class: "k"}, "step " + (j.step || 2) + " · continues "),
           jumpLink(j.continue_from, j.parent_description || j.continue_from)) : null,

@@ -188,7 +188,7 @@ def stats_line(job):
     return {"id": job.get("id"), "who": job.get("who"), "task": job.get("task"), "status": job.get("status"),
             "created": job.get("created"), "started": job.get("started"), "finished": job.get("finished"),
             "server": ran.get("server"), "model": ran.get("model"), "tries": job.get("tries") or 0,
-            "cloud_ok": bool(job.get("cloud_ok")), "step": job.get("step"), "note": bool(job.get("handoff")),
+            "cloud_ok": bool(job.get("cloud_ok")), "external": bool(job.get("external")), "step": job.get("step"), "note": bool(job.get("handoff")),
             "prompt_chars": len(job.get("prompt") or ""), "answer_chars": len(job.get("answer") or "")}
 
 
@@ -252,17 +252,24 @@ def _policy():
     return mr.load_json(mr.POLICY)
 
 
-TASKS_YOU_CAN_NAME = tuple(t for t in mr.TASKS if t != "review")
+TASKS_YOU_CAN_NAME = tuple(mr.TASKS)      # "review" only runs with cloud_ok (match)
 
 
-def match(prompt, images, extra_chars, lab=None, policy=None, task=None):
+def match(prompt, images, extra_chars, lab=None, policy=None, task=None, cloud_ok=False):
     """(task, context, why, fits) where fits is {lab_key: thinking_on} of good-enough local models, or None for
     'any loaded model' (task unclear). Raises ValueError('refused: ...') for refused tasks. A task named by the
     caller replaces the guess (the guess never says 'chat', the one task only Lemonade's models do well)."""
     policy = policy or _policy()
     guess, ctx, why = mr.classify(prompt, images, extra_chars)
-    if guess in policy.get("refuse_tasks", {}):          # naming another task can't get round a refusal
-        raise ValueError("refused: " + policy["refuse_tasks"][guess])
+    # A task refused locally (code review) may still run in the cloud, if the sender allowed the cloud: it then
+    # goes there and nowhere else (fits {}), so it shows in the queue like any other job (Vye, 2026-12-08).
+    cloud_only = set(policy.get("cloud_only_tasks") or [])
+    for t in (guess, task):
+        if t in policy.get("refuse_tasks", {}):
+            if cloud_ok and t in cloud_only and not images:
+                return t, ctx, why + "; runs only in the cloud (no local model is good enough at it)", {}
+            raise ValueError("refused: " + policy["refuse_tasks"][t]
+                             + (" With cloud_ok it would go to the cloud instead." if t in cloud_only else ""))
     if task and task not in TASKS_YOU_CAN_NAME:
         raise ValueError(f"task must be one of {', '.join(TASKS_YOU_CAN_NAME)}, not {task!r}")
     if task and guess in ("vision", "long") and task != guess:
@@ -279,8 +286,6 @@ def match(prompt, images, extra_chars, lab=None, policy=None, task=None):
         task = guess
     if task is None:
         return None, ctx, why, None
-    if task in policy.get("refuse_tasks", {}):
-        raise ValueError("refused: " + policy["refuse_tasks"][task])
     lab = lab or mr.load_json(mr.LAB)
     cands = mr.candidates(lab, policy, task, ctx)
     if not cands:
@@ -469,7 +474,8 @@ def submit(prompt, who, think=False, yesno=False, files=(), images=(), max_token
     if task and str(task) not in TASKS_YOU_CAN_NAME:
         raise ValueError(f"task must be one of {', '.join(TASKS_YOU_CAN_NAME)}, not {task!r}")
     try:
-        task, ctx, why, fits = match(prompt, len(images), extra, policy=policy, task=task or None)
+        task, ctx, why, fits = match(prompt, len(images), extra, policy=policy, task=task or None,
+                                     cloud_ok=bool(cloud_ok) and not tools)
     except ValueError as e:
         job.update(status="refused", finished=time.time(), error=str(e).replace("refused: ", "not run: ", 1)
                    + " Do it with Claude.")
@@ -870,6 +876,21 @@ def run_tools(job, model_id, think):
                 calls.append(rec)
                 msgs.append({"role": "tool", "tool_call_id": tc.get("id") or name, "content": text})
             update(job["id"], tool_calls=calls)
+
+def record_external(who, description, prompt, answer=None, model="", started=None, finished=None, task=None,
+                    error=None, server="nvidia", notes=()):
+    """Show a cloud call that ran outside the queue (guided_run's reviewer, a one-off review) on the batch
+    dashboard and in the stats, as a finished job. Nothing is run here."""
+    now = time.time()
+    job = {"id": secrets.token_hex(6), "who": who, "prompt": str(prompt or "")[:20000], "files": [], "images": [],
+           "think": False, "yesno": False, "max_tokens": None, "cloud_ok": True, "external": True,
+           "status": "done" if answer else "failed", "created": started or now, "started": started or now,
+           "finished": finished or now, "tries": 1, "answer": answer, "error": error, "task": task, "fits": {},
+           "ran_on": {"server": server, "model": model, "notes": list(notes)}, "why": "ran outside the queue",
+           "description": short_description(description, prompt), "described_by": "submitter"}
+    job["order"] = job["created"]
+    save(job)
+    return job
 
 
 def lemonade_loaded():
