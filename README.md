@@ -1,6 +1,6 @@
 # ModelRouter
 
-[![license: MIT](https://img.shields.io/badge/license-MIT-e67e00)](LICENSE) [![dependencies: Renovate](https://img.shields.io/badge/dependencies-Renovate-1f6feb)](renovate.json) [![checks: gauntlet](https://img.shields.io/badge/checks-gauntlet-2da44e)](SECURITY.md#how-the-code-is-checked) ![Python: standard library only](https://img.shields.io/badge/python-standard%20library%20only-3776ab) [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/Vyeche/ModelRouter/badge)](https://scorecard.dev/viewer/?uri=github.com/Vyeche/ModelRouter) [![CodeQL](https://github.com/Vyeche/ModelRouter/actions/workflows/github-code-scanning/codeql/badge.svg)](https://github.com/Vyeche/ModelRouter/security/code-scanning) [![CodeRabbit Pull Request Reviews](https://img.shields.io/coderabbit/prs/github/Vyeche/ModelRouter?utm_source=oss&utm_medium=github&utm_campaign=Vyeche%2FModelRouter&labelColor=171717&color=FF570A&link=https%3A%2F%2Fcoderabbit.ai&label=CodeRabbit+Reviews)](https://coderabbit.ai) [![release](https://img.shields.io/github/v/release/Vyeche/ModelRouter?include_prereleases&sort=semver)](https://github.com/Vyeche/ModelRouter/releases) [![Sponsor](https://img.shields.io/github/sponsors/Vyeche?label=Sponsor&logo=GitHub)](https://github.com/sponsors/Vyeche)
+[![license: MIT](https://img.shields.io/badge/license-MIT-e67e00)](LICENSE) [![dependencies: Renovate](https://img.shields.io/badge/dependencies-Renovate-1f6feb)](renovate.json) [![checks: gauntlet](https://img.shields.io/badge/checks-gauntlet-2da44e)](SECURITY.md#how-the-code-is-checked) ![Python: standard library only](https://img.shields.io/badge/python-standard%20library%20only-3776ab) [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/Vyeche/ModelRouter/badge)](https://scorecard.dev/viewer/?uri=github.com/Vyeche/ModelRouter) [![CodeQL](https://github.com/Vyeche/ModelRouter/actions/workflows/github-code-scanning/codeql/badge.svg)](https://github.com/Vyeche/ModelRouter/actions/workflows/github-code-scanning/codeql) [![CodeRabbit Pull Request Reviews](https://img.shields.io/coderabbit/prs/github/Vyeche/ModelRouter?utm_source=oss&utm_medium=github&utm_campaign=Vyeche%2FModelRouter&labelColor=171717&color=FF570A&link=https%3A%2F%2Fcoderabbit.ai&label=CodeRabbit+Reviews)](https://coderabbit.ai) [![release](https://img.shields.io/github/v/release/Vyeche/ModelRouter?include_prereleases&sort=semver)](https://github.com/Vyeche/ModelRouter/releases) [![Sponsor](https://img.shields.io/github/sponsors/Vyeche?label=Sponsor&logo=GitHub)](https://github.com/sponsors/Vyeche)
 
 ModelRouter sends AI jobs to the right local model. It reads measured test scores for each model you run, knows what
 is loaded right now, and:
@@ -332,6 +332,13 @@ folder: `MODEL_ROUTER_CONFIG` points at an empty file, and the lab is a small te
 - `test_batch.py` story (1 ordered end-to-end story with a fake Strata, a fake Lemonade and a fake omp): runs on Strata; refuses a review; waits for the right model while Lemonade is loaded and runs an unplaced job on Lemonade by exact name with thinking off; a guard 503 sends a job back to waiting; cancel; thinking on where the good score needs it; cloud only with `cloud_ok`, skipping a 410 model and remembering it; images never to the cloud; `@` neutralised for omp; bad ids; the per-caller limit; the MCP server.
 - `test_batch.py` dashboard (1): sign-in redirect, wrong token, wrong Host, cookie flags, and cancel refused without the custom header, from another Origin, or when not signed in.
 - `test_batch.py` units (4): description fallback, moving jobs (top, up, down, bottom; only waiting jobs); a Lemonade job never posts to a model that isn't loaded; a waiting job expires; a cloud chain that fails sends the job back to waiting.
+
+## Contributors
+
+Thanks to everyone who helps with ModelRouter.
+
+<!-- ALL-CONTRIBUTORS-LIST:START - Do not remove or modify this section -->
+<!-- ALL-CONTRIBUTORS-LIST:END -->
 
 ## License
 MIT: see [LICENSE](LICENSE). Contributions: [CONTRIBUTING.md](CONTRIBUTING.md); security reports:

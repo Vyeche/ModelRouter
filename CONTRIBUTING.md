@@ -40,6 +40,11 @@ maintainer's `gauntlet-ok` label (the Tripwire), given again after any new push.
 Small, focused pull requests against `main`, with tests for behaviour changes and a note on how you checked it.
 Issues are just as welcome.
 
+## Credit
+
+Contributors are listed in the README by the All Contributors bot. A maintainer adds someone by commenting
+`@all-contributors please add @name for code, doc` on an issue or pull request; the bot then opens a pull request.
+
 ## Working with an AI helper
 
 AI-assisted pull requests are welcome; say so in the description. Follow AGENTS.md: run the tests and paste their
