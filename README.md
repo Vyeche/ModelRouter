@@ -79,7 +79,7 @@ chats (Claude Code, OMP, OpenCode) that use the queue:
 
 - **Matching.** A job the router can place (code, reasoning, long, vision) waits for a local model within the
   `good_enough` margin of the best. A job it can't place (most drafts and summaries) runs on whatever local
-  model is loaded. Code reviews are refused.
+  model is loaded. Code reviews never run locally: with `cloud_ok` they go to the cloud only (Nemotron Ultra, then Kimi), otherwise they are refused. Cloud calls made outside the queue (guided mode's reviewer) are recorded on the dashboard as finished jobs marked "ran outside the queue", so every cloud use shows there.
 - **Batches.** One dispatcher runs the waiting jobs that fit the loaded model, one after another, oldest first.
   `queue` shows how many jobs wait for each model, so Vye can see when a switch is worth it.
 - **Strata jobs** go through `strata-gate` like `strata-ask`. **Lemonade jobs** re-read Lemonade's health just

@@ -674,10 +674,24 @@ class BatchUnits(unittest.TestCase):
             lr = bq.lemonade_ready(bq.all_jobs())
             self.assertEqual(lr["count"], 2)
             self.assertEqual(lr["strata_can"], 2)
-            with self.assertRaises(ValueError):
-                bq.submit("x", "unit", task="review")           # reviews can't be named past the policy
+            r = bq.submit("x", "unit", task="review")             # without cloud_ok a named review is refused
+            self.assertEqual(r["status"], "refused")
+            self.assertIn("cloud_ok", r["error"])
             r = bq.submit("Please do a code review of this diff.", "unit", task="code")
             self.assertEqual(r["status"], "refused")            # nor by calling them something else
+            # With cloud_ok a review goes to the cloud and nowhere else, so it shows in the queue (Vye 2026-12-08).
+            for r in (bq.submit("Please do a code review of this diff.", "unit", cloud_ok=True),
+                      bq.submit("x", "unit", task="review", cloud_ok=True)):
+                self.assertEqual((r["status"], r["task"], r["fits"]), ("waiting", "review", {}))
+            self.assertEqual(bq.cloud_models("review", bq._policy())[0], "nvidia/nvidia/nemotron-3-ultra-550b-a55b")
+            with self.assertRaises(ValueError):
+                bq.submit("Please do a code review of this diff.", "unit", cloud_ok=True, tools="web")
+            # A cloud call made outside the queue is recorded as a finished job, in the stats too.
+            ext = bq.record_external("guided_run (reviewer)", "Guided-mode review note", "the prompt", "the note",
+                                     "nvidia/x", time.time() - 9, time.time(), task="review")
+            self.assertEqual(bq.load(ext["id"])["status"], "done")
+            row = [x for x in bq.stats_records() if x["id"] == ext["id"]][0]
+            self.assertEqual((row["server"], row["external"]), ("nvidia", True))
         finally:
             bq.ensure_dispatcher = old
 

@@ -349,6 +349,7 @@ def ask_cloud(messages, timeout=CLOUD_TIMEOUT):
     import batch_queue as bq
     text = messages[1]["content"].replace("@", "@\u200b")
     work = tempfile.mkdtemp(prefix="guided-review-")
+    t0 = time.time()
     try:
         cmd = [bq.omp_cmd(), "-p", "--mode", "json", "--model", CLOUD_REVIEWER, "--no-tools", "--no-session",
                "--no-extensions", "--no-skills", "--no-rules", "--no-context-files", "--offline", "--no-title",
@@ -367,8 +368,23 @@ def ask_cloud(messages, timeout=CLOUD_TIMEOUT):
                 raise RuntimeError(f"NVIDIA: {str(m.get('errorMessage'))[:200]}")
             out = "".join(c.get("text", "") for c in m.get("content") or [] if c.get("type") == "text").strip()
             if out:
+                _show_in_queue(text, out, t0)
                 return out, {"prompt_tokens": (m.get("usage") or {}).get("input")}
     raise RuntimeError(f"NVIDIA gave no answer (omp exit {p.returncode}): {(p.stderr or '')[-200:]}")
+
+
+REVIEW_LABEL = {"task": None}
+
+
+def _show_in_queue(prompt, answer, started):
+    """Vye: cloud calls show on the batch queue dashboard too. Recorded as a finished job; never fatal."""
+    try:
+        import batch_queue as bq
+        bq.record_external("guided_run (reviewer)", f"Guided-mode review note: {REVIEW_LABEL['task'] or 'a build'}",
+                           prompt, answer, CLOUD_REVIEWER, started, time.time(), task="review")
+    except Exception:
+        pass
+
 
 
 def _strata_id():
@@ -443,6 +459,7 @@ def review(task_path, folder, c, privacy="privacy-first", builder_load=None, use
            cloud_approved=None):
     """One note, from the first reviewer in the run's order that answers. Records who wrote it and who failed."""
     task = open(task_path).read().strip()
+    REVIEW_LABEL["task"] = os.path.splitext(os.path.basename(task_path))[0] + " in " + os.path.basename(folder.rstrip("/"))
     msgs = [{"role": "system", "content": REVIEW_SYSTEM},
             {"role": "user", "content": REVIEW_ASK.format(task=task, checks=checks_text(c),
                                                           files=review_files(folder, c))}]
