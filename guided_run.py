@@ -370,7 +370,7 @@ def ask_cloud(messages, timeout=CLOUD_TIMEOUT):
             out = "".join(str(c.get("text") or "") for c in map(_obj, parts) if c.get("type") == "text").strip()
             if out:
                 _show_in_queue(text, out, t0)
-                return out, {"prompt_tokens": (m.get("usage") or {}).get("input")}
+                return out, {"prompt_tokens": _num(_obj(m.get("usage")).get("input")) or None}
     raise RuntimeError(f"NVIDIA gave no answer (omp exit {p.returncode}): {(p.stderr or '')[-200:]}")
 
 
