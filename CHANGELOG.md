@@ -18,3 +18,4 @@ models behind your back.
 - **Guided runs:** a local model builds, checks run, and a reviewer reads the result.
 - **Configuration:** machine-specific settings live in `~/.config/model-router/config.json`
   (see `config.example.json`).
+
