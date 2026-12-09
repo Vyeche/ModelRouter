@@ -277,7 +277,6 @@ home folder, and keys starting with `_` are notes.
 | `ollama_url` | The Ollama box that keeps one model loaded | `http://127.0.0.1:11434` | `OLLAMA_URL` |
 | `mcp.web` | Command that starts the web tools' MCP server | `searxng-mcp` | |
 | `mcp.gitea` | Command that starts the Gitea tools' MCP server | `gitea-mcp` | |
-| `mcp_readonly_env` | Variables set on every tool server a job starts (last, so a group can't undo them): the ones your MCP servers read to stay read-only | none | |
 | `docs_url` | Where the dashboard footer's documentation link goes | none: the footer is hidden | |
 | `evalkit_path` | Strata's eval kit (guided runs load models with its configs) | `~/Strata/tests/evalkit` | |
 | `strata_terminal_path` | Strata's terminal checkout (guided runs start its server) | `~/Strata/terminal` | |
