@@ -83,7 +83,7 @@ class Router(unittest.TestCase):
     def test_switch_suggested_but_not_done(self):
         res = self.adv("chat")
         self.assertEqual(res["advice"], "switch")
-        self.assertIn("Vye", res["switch"]["who"])
+        self.assertIn("you", res["switch"]["who"])
         self.assertGreater(res["switch"]["cost_s"], 0)
 
     def test_agent_only_confirmed_passes_count(self):
@@ -163,7 +163,7 @@ class Router(unittest.TestCase):
 
     def test_hint_empty_when_staying(self):
         self.assertEqual(mr.hint(self.adv("code")), "")
-        self.assertIn("Vye", mr.hint(self.adv("chat")))
+        self.assertIn("your call", mr.hint(self.adv("chat")))
 
     def test_classify(self):
         self.assertEqual(mr.classify("what is this?", images=1)[0], "vision")

@@ -62,7 +62,7 @@ class Guided(unittest.TestCase):
         g.ask_cloud = g.ask_nas = down
         with self.assertRaisesRegex(RuntimeError, "no reviewer answered: Nemotron: .*down; Gemma: .*down"):
             g.review(task, self.dir, {"kind": "godot", "summary": "s", "errors": [], "files": [], "changed": []}, "cloud-ok",
-                     use_strata=False, cloud_approved="Vye: test")
+                     use_strata=False, cloud_approved="me: test")
 
     def test_notes_with_code_are_flagged(self):
         self.assertEqual(g.code_in("NEXT FIX: move the sub_resource sections above the nodes in Player.tscn."), [])
@@ -114,7 +114,7 @@ class Guided(unittest.TestCase):
         rv = g.review(task, self.dir, c, "privacy-first", builder_load="ornith")
         self.assertEqual(calls, ["strata", "nas"])                  # no approval: never the cloud
         calls.clear()
-        rv = g.review(task, self.dir, c, "privacy-first", builder_load="ornith", cloud_approved="Vye: test")
+        rv = g.review(task, self.dir, c, "privacy-first", builder_load="ornith", cloud_approved="me: test")
         self.assertEqual(calls, ["strata", "cloud"])                # Strata first; the cloud only when it can't
         self.assertEqual(rv["by"], g.CLOUD_REVIEWER)
         self.assertEqual((rv["next_fix"], rv["confidence"]), ("fix y", "high,"))
@@ -124,11 +124,11 @@ class Guided(unittest.TestCase):
         self.assertIn("gemma4", rv["by"])
         calls.clear()
         g.ask_cloud = fail("cloud")
-        rv = g.review(task, self.dir, c, "cloud-ok", builder_load="ornith", cloud_approved="Vye: test")
+        rv = g.review(task, self.dir, c, "cloud-ok", builder_load="ornith", cloud_approved="me: test")
         self.assertEqual(calls, ["cloud", "strata", "nas"])
         self.assertEqual(len(rv["skipped"]), 2)
         calls.clear()
-        g.review(task, self.dir, c, "privacy-first", builder_load="ornith", use_strata=False, cloud_approved="Vye: t")
+        g.review(task, self.dir, c, "privacy-first", builder_load="ornith", use_strata=False, cloud_approved="me: t")
         self.assertNotIn("strata", calls)                           # dry runs never touch Strata
         calls.clear()
         g.review(task, self.dir, c, "private", builder_load=None)   # no way back to the builder: no swap

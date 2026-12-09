@@ -9,7 +9,7 @@
       "coder",
       "sc117"
     ],
-    "why": "Qwen4 crashes mid-run (upstream #8005/#8135, open in Strata 0.2.29); Swift, Coder and SC117 are left alone by Vye's choice."
+    "why": "Qwen4 crashes mid-run (upstream #8005/#8135, open in Strata 0.2.29); Swift, Coder and SC117 are left alone on purpose."
   },
   "cloud_only_tasks": ["review"],
   "refuse_tasks": {
@@ -53,7 +53,7 @@
       ],
       "need_ram_gb": 60,
       "max_ctx_k": 128,
-      "needs_ok": "VRAM headroom depends on config: reserve3072 is 12.5 GB used, but other configs leave about 0.8 GB free (under Vye's 2 GB rule). Needs Vye's OK.",
+      "needs_ok": "VRAM headroom depends on config: reserve3072 is 12.5 GB used, but other configs leave about 0.8 GB free (under the 2 GB rule). Needs your OK.",
       "warn": "Model files exceed RAM; slows down when other jobs take RAM."
     },
     "ornith": {
@@ -182,11 +182,11 @@
     "parallel": 1, "enabled": true
   },
   "lemonade_turn": {
-    "_about": "Vye, 2026-12-08: the batch queue may take a Lemonade turn itself. It holds a strata-gate switch (AI Git Bot and other Strata callers wait), stops Strata's model, starts lemond with the Lemonade model most waiting jobs score best on, runs them, then always unloads and starts Strata's model again with its 'switch' command. When it goes: see _batch below; also when a job only Lemonade can do has waited lonely_wait_s. Leftovers run on Strata (or NVIDIA with cloud_ok).",
+    "_about": "2026-12-08: the batch queue may take a Lemonade turn itself. It holds a strata-gate switch (AI Git Bot and other Strata callers wait), stops Strata's model, starts lemond with the Lemonade model most waiting jobs score best on, runs them, then always unloads and starts Strata's model again with its 'switch' command. When it goes: see _batch below; also when a job only Lemonade can do has waited lonely_wait_s. Leftovers run on Strata (or NVIDIA with cloud_ok).",
     "who": "model-router (Lemonade turn)",
     "max_s": 600, "restore_s": 150, "lonely_wait_s": 1800, "min_gap_s": 1800, "gate_wait_s": 900,
     "chat_guess_max_chars": 1500, "run_s_default": 30,
     "batch_min": 4, "collect_s": 90, "idle_s": 45,
-    "_batch": "Vye chose 'batch of N, when idle' (2026-12-08): a turn when batch_min jobs that score best on one Lemonade model wait and Strata has been idle idle_s. Such jobs wait up to collect_s for a batch to form (only while a turn is possible), then run on Strata. A strictly time-saving rule needed ~38 quick jobs at once (median Strata run 4.9 s, swap ~101 s)."
+    "_batch": "'Batch of N, when idle' (2026-12-08): a turn when batch_min jobs that score best on one Lemonade model wait and Strata has been idle idle_s. Such jobs wait up to collect_s for a batch to form (only while a turn is possible), then run on Strata. A strictly time-saving rule needed ~38 quick jobs at once (median Strata run 4.9 s, swap ~101 s)."
   }
 }

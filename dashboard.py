@@ -4,7 +4,7 @@
     model-router batch dashboard [--port 8170]        (or: python3 -I dashboard.py [--port 8170])
     then open http://127.0.0.1:8170
 
-It listens on 127.0.0.1 and, unless --local-only, on this PC's Tailscale address (tailscale ip -4), so Vye can
+It listens on 127.0.0.1 and, unless --local-only, on this PC's Tailscale address (tailscale ip -4), so you can
 open it from the tailnet: http://<this-pc>:8170. Prompts and answers can hold private
 text, so a tailnet visitor signs in once with the token in ~/.config/model-router/dashboard-token (made on first
 run, mode 600); the browser then keeps an HttpOnly, SameSite=Strict cookie for 30 days. On 127.0.0.1 no sign-in

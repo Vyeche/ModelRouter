@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Guided mode: a thinking model builds in short fresh sessions, with checks and a reviewer between them.
 
-Vye's idea (2026-12-08, brief: Strata/tests/evalkit/GUIDED-MODE-BRIEF.md). Thinking models like Ornith overthink
+Guided mode (2026-12-08). Thinking models like Ornith overthink
 in long agent builds: they write everything early, then rework the same files until time runs out, while their
 context fills with their own thinking. Here the build runs in segments instead:
 
@@ -9,12 +9,12 @@ context fills with their own thinking. Here the build runs in segments instead:
   2. checks, in code: Godot headless errors, web console errors, Blender outputs, files changed;
   3. a reviewer reads the task, the check results and the changed files (about 8K tokens) and writes a
      one-screen note: what works, what's broken (file, line, error), the ONE next fix in words, how confident it
-     is. It never writes code (a note with code in it is flagged in summary.json). Order, per run (Vye):
+     is. It never writes code (a note with code in it is flagged in summary.json). Order, per run:
        privacy-first (default): IQ3_S on Strata (swapped in for the break), NVIDIA Nemotron, the Ollama box's Gemma
        private: IQ3_S, then Gemma (never the cloud)
        cloud-ok: Nemotron, IQ3_S, Gemma
      The cloud gets only the task, the checks and the build's own files; the builder always stays local.
-     The cloud is used ONLY with --cloud-approved "<who, when, what>" (Vye, 2026-12-08: an explicit OK per run,
+     The cloud is used ONLY with --cloud-approved "<who, when, what>" (an explicit OK per run,
      asked before it starts; recorded in summary.json and _run.log). Without it privacy-first goes IQ3_S -> Gemma
      and cloud-ok refuses to start. IQ3_S swaps only when strata-busy shows nobody else's job or hold;
   4. the next fresh session gets the task, the guidance and "your files are in this folder".
@@ -332,18 +332,18 @@ def ask_nas(messages, max_tokens=900, timeout=300):
 
 
 CLOUD_REVIEWER = "nvidia/nvidia/nemotron-3-ultra-550b-a55b"
-CLOUD_TIMEOUT = 120               # Vye: past ~2 minutes, the next reviewer takes it
+CLOUD_TIMEOUT = 120               # past ~2 minutes, the next reviewer takes it
 # Strata's eval kit and terminal checkouts: config.json's evalkit_path and strata_terminal_path.
 EVALKIT = os.path.expanduser(mr.config_str("evalkit_path", "~/Strata/tests/evalkit"))
 STRATA_TERMINAL = os.path.expanduser(mr.config_str("strata_terminal_path", "~/Strata/terminal"))
 IQ3S_LOAD = os.path.join(EVALKIT, "configs/iq3s-reserve3072.json")     # about 10.1 GB, under the VRAM limit
-# Reviewer order per run (Vye, 2026-12-08: privacy first by default).
+# Reviewer order per run (privacy first by default).
 ORDERS = {"privacy-first": ("strata", "cloud", "nas"), "private": ("strata", "nas"), "cloud-ok": ("cloud", "strata", "nas")}
 NAMES = {"strata": "IQ3_S", "cloud": "Nemotron", "nas": "Gemma"}
 
 
 def ask_cloud(messages, timeout=CLOUD_TIMEOUT):
-    """NVIDIA through omp, lean. Cloud is allowed for the reviewer step only (Vye): what goes out is just this
+    """NVIDIA through omp, lean. Cloud is allowed for the reviewer step only: what goes out is just this
     message (the task, the check results and the build's own files). No tools, no context files, no session, an
     empty working folder, and '@' defused so omp attaches no local file. Ornith itself stays local."""
     import tempfile
@@ -379,7 +379,7 @@ REVIEW_LABEL = {"task": None}
 
 
 def _show_in_queue(prompt, answer, started):
-    """Vye: cloud calls show on the batch queue dashboard too. Recorded as a finished job; never fatal."""
+    """Cloud calls show on the batch queue dashboard too. Recorded as a finished job; never fatal."""
     try:
         import batch_queue as bq
         bq.record_external("guided_run (reviewer)", f"Guided-mode review note: {REVIEW_LABEL['task'] or 'a build'}",
@@ -398,7 +398,7 @@ def _strata_id():
 
 
 def strata_free(wait=60):
-    """True when Strata has no one else's job or hold within about a minute (Vye: don't wait longer)."""
+    """True when Strata has no one else's job or hold within about a minute (don't wait longer)."""
     deadline = time.time() + wait
     while True:
         out = subprocess.run(["strata-busy"], capture_output=True, text=True).stdout.splitlines()[:1]
@@ -442,7 +442,7 @@ def strata_loaded():
 def ask_strata_iq3s(messages, builder_load, builder_id=None):
     """IQ3_S as the reviewer: swap the builder out in the segment break, ask, swap it back. The next segment is a
     fresh session, so no cache is lost; the swaps count toward the 60 minutes."""
-    if not strata_free(wait=0):          # Vye: swap only when nobody else is using Strata; else the next reviewer
+    if not strata_free(wait=0):          # swap only when nobody else is using Strata; else the next reviewer
         raise RuntimeError("Strata is busy with someone else's job or hold, so no swap")
     import batch_queue as bq
     try:
@@ -677,7 +677,7 @@ def run(task_path, folder, label, total=TOTAL_S, segment=SEGMENT_S, privacy="pri
         builder_load=None, cloud_approved=None):
     cloud_approved = (cloud_approved or "").strip() or None
     if privacy == "cloud-ok" and not cloud_approved:
-        raise SystemExit("cloud-ok needs --cloud-approved \"<who, when, what>\": Vye approves each use of the cloud")
+        raise SystemExit("cloud-ok needs --cloud-approved \"<who, when, what>\": you approve each use of the cloud")
     if model and not model.startswith("strata/"):
         raise SystemExit("guided mode is local only: the builder must be a strata/ model")
     task_path, folder = os.path.abspath(task_path), os.path.abspath(folder)
@@ -806,9 +806,9 @@ def main(argv=None):
             s.add_argument("--dry-run", action="store_true", help="no builder sessions: checks and prompts only")
         if name in ("run", "review"):
             s.add_argument("--cloud-approved", metavar="WHO_WHEN_WHAT",
-                           help="Vye's explicit OK to send this run's task, checks and build files to NVIDIA, e.g. "
-                                "'Vye 2026-12-08: lab agent tasks, nothing private'. Without it the cloud is never "
-                                "used (privacy-first skips it; cloud-ok refuses to start). Ask Vye first.")
+                           help="Your explicit OK to send this run's task, checks and build files to NVIDIA, e.g. "
+                                "'me 2026-12-08: lab agent tasks, nothing private'. Without it the cloud is never "
+                                "used (privacy-first skips it; cloud-ok refuses to start).")
             s.add_argument("--privacy", choices=tuple(ORDERS), default="privacy-first",
                            help="reviewer order: privacy-first IQ3_S, NVIDIA, Gemma; private IQ3_S, Gemma; "
                                 "cloud-ok NVIDIA, IQ3_S, Gemma")
@@ -826,7 +826,7 @@ def main(argv=None):
         if a.only:
             ORDERS["_only"] = (a.only,)
         if (a.only == "cloud" or (not a.only and a.privacy == "cloud-ok")) and not a.cloud_approved:
-            raise SystemExit("the cloud needs --cloud-approved \"<who, when, what>\": ask Vye first")
+            raise SystemExit("the cloud needs --cloud-approved \"<who, when, what>\": your OK for this run")
         rv = review(a.task, a.folder, c, "_only" if a.only else a.privacy, None, cloud_approved=a.cloud_approved)
         print(rv["note"])
         print(f"\n(by {rv['by']} in {rv['seconds']} s, {rv['prompt_tokens']} prompt tokens"

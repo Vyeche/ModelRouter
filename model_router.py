@@ -10,7 +10,7 @@
 Tasks: code, reasoning, long, vision, chat, agent, review (review is refused: every local model is weak at it).
 
 The advice part sends GET requests and reads files only. Nothing here switches, stops or starts a model, or
-calls strata-model or lemond; switching stays with Vye. `model-router batch` (batch_queue.py) runs side jobs on
+calls strata-model or lemond; switching stays with you. `model-router batch` (batch_queue.py) runs side jobs on
 the model that is already loaded, through strata-gate.
 
 Data: AI Model Lab's lab-ours.json (MODEL_ROUTER_LAB, else config.json lab_path, else ~/.config/model-router/lab.json)
@@ -399,13 +399,13 @@ def advise(task, context=None, lab=None, policy=None, state=None, thinking=None)
         res["switch"] = {"to": tkey, "score": ts[2], "thinking": trow.get("thinking"),
                          "how": policy["models"].get(tkey, {}).get("switch", "Lemonade load"),
                          "cost_s": switch_cost_s(tkey, state.get("server"), policy),
-                         "checks": preflight(tkey, policy), "who": "Vye (v1 never switches)"}
+                         "checks": preflight(tkey, policy), "who": "you (v1 never switches)"}
         res["notes"].append(policy.get("batch_rule", ""))
     if res["best"]["server"] == "lemonade" and state.get("server") == "strata":
         res["notes"].append("Lemonade scores are with thinking off/low; Strata's with thinking on. "
                             "Using Lemonade means stopping Strata first.")
     if task == "agent":
-        res["notes"].append("Agent verdicts other than 'pass' are drafts until Vye confirms.")
+        res["notes"].append("Agent verdicts other than 'pass' are drafts until you confirm them.")
     res["notes"].append("Scores are from Strata 0.2.23/0.2.28 runs; tests are paused, so treat them as provisional.")
     res["alternatives"] = [{"model": k, "score": s[2], "thinking": r.get("thinking")} for k, (r, s) in cands[1:4]]
     return res
@@ -519,7 +519,7 @@ def hint(res):
         sw = res["switch"]
         return (f"model-router: for {res['task']}, {sw['to']} scores {sw['score']}"
                 + (f" vs loaded {res['loaded_score']}" if res.get("loaded_score") else "")
-                + ". Switching is Vye's call.")
+                + ". Switching is your call.")
     return ""
 
 

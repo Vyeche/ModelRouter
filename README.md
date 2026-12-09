@@ -2,14 +2,21 @@
 
 [![license: MIT](https://img.shields.io/badge/license-MIT-e67e00)](LICENSE) [![dependencies: Renovate](https://img.shields.io/badge/dependencies-Renovate-1f6feb)](renovate.json) [![checks: gauntlet](https://img.shields.io/badge/checks-gauntlet-2da44e)](SECURITY.md#how-the-code-is-checked) ![Python: standard library only](https://img.shields.io/badge/python-standard%20library%20only-3776ab) [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/Vyeche/ModelRouter/badge)](https://scorecard.dev/viewer/?uri=github.com/Vyeche/ModelRouter) [![CodeQL](https://github.com/Vyeche/ModelRouter/actions/workflows/github-code-scanning/codeql/badge.svg)](https://github.com/Vyeche/ModelRouter/security/code-scanning) [![CodeRabbit Pull Request Reviews](https://img.shields.io/coderabbit/prs/github/Vyeche/ModelRouter?utm_source=oss&utm_medium=github&utm_campaign=Vyeche%2FModelRouter&labelColor=171717&color=FF570A&link=https%3A%2F%2Fcoderabbit.ai&label=CodeRabbit+Reviews)](https://coderabbit.ai) [![release](https://img.shields.io/github/v/release/Vyeche/ModelRouter?include_prereleases&sort=semver)](https://github.com/Vyeche/ModelRouter/releases) [![Sponsor](https://img.shields.io/github/sponsors/Vyeche?label=Sponsor&logo=GitHub)](https://github.com/sponsors/Vyeche)
 
-Says which local model (Strata or Lemonade) suits a job, using AI Model Lab's test scores.
-It can also tell you on its own, before a prompt runs, when the job would clearly go better another way,
-and it runs a **batch queue** for side jobs: an agent hands a job over, keeps working, and collects the answer
-later, while the job waits for a model that suits it.
+ModelRouter sends AI jobs to the right local model. It reads measured test scores for each model you run, knows what
+is loaded right now, and:
 
-**It never switches models for you**; switching stays with Vye. The advice part only reads files and sends GET
-requests. The batch queue sends jobs to the model that is loaded, with one exception Vye chose: a short, batched
-Lemonade turn (see Batch queue).
+- **advises:** says which local model suits a task (code, reasoning, long context, vision, chat, agent), and can
+  speak up on its own before a prompt runs when another model or thinking mode would clearly do better;
+- **queues side jobs:** an agent hands a job over and keeps working; the job waits for a model that suits it, runs
+  there, and the answer waits for the agent to collect it;
+- **shows it all** on a small dashboard: what's loaded, the queue, who is using the GPU, and stats.
+
+It works with [Strata](https://github.com/Vyeche/Strata) (llama.cpp-based), Lemonade and Ollama, and uses a cloud
+model only for jobs that allow it.
+
+**It never switches models behind your back.** Switching stays with you. The advice part only reads files and sends
+GET requests. The queue runs jobs on the model that is loaded, with one built-in exception: a short, batched Lemonade
+turn that always puts your Strata model back (see below).
 
 ![The ModelRouter dashboard on demo data. Two jobs wait in line while Review bot has Strata. A new job, "Summarise this week's release notes" from docs-chat, joins the line. Review bot finishes, the new job starts running on the loaded model, and CI runner waits its turn. The job finishes and shows in the Finished tab next to earlier jobs that ran on Strata, the Ollama box and NVIDIA. Last, the Stats view: 4 jobs done, 100% success, 75% kept local.](docs/images/tour.gif)
 
@@ -38,25 +45,6 @@ Don't switch, load or stop any model, don't send anything to the cloud, and ask 
 
 The agent asks you for the machine-specific values; they stay in your config file, not in the repo.
 
-## Documentation
-
-The [wiki](../../wiki) has the how-to pages, for Vye and for the AI
-chats (Claude Code, OMP, OpenCode) that use the queue:
-
-- [Home](../../wiki/Home): what it is and how the pieces fit.
-- [Batch Queue](../../wiki/Batch-Queue): submit, result, list,
-  cancel, move, retry; matching, waiting, retries, expiry, limits, cloud, refusals.
-- [Handoff Notes and Chains](../../wiki/Handoff-Notes-and-Chains):
-  notes, `continue_from`, the order rule, the cloud rule, examples.
-- [Clients](../../wiki/Clients): connecting Claude Code, OMP and
-  OpenCode; caller names; strict arguments; `mcp-calls.log`.
-- [Strata Gate and Activity](../../wiki/Strata-Gate-and-Activity):
-  turns, "using" vs "in line", history, the AI Git Bot path.
-- [Dashboard](../../wiki/Dashboard): URLs, sign-in, service
-  commands, what it shows.
-- [Troubleshooting](../../wiki/Troubleshooting): symptoms and what
-  to check.
-
 ## How it works
 
 ```
@@ -73,7 +61,7 @@ chats (Claude Code, OMP, OpenCode) that use the queue:
    - proof, maths or "why" wording → `reasoning`;
    - code words or code fences → `code`;
    - anything else → no guess, so no hint. Short chat is never guessed, because speed-only advice would nag on every question.
-2. **Score the options.** The router reads `lab-ours.json` live and takes each model's score for that task:
+2. **Score the options.** The router reads the lab file (`lab_path`) live and takes each model's score for that task:
 
    | Task | Score used |
    |---|---|
@@ -90,10 +78,10 @@ chats (Claude Code, OMP, OpenCode) that use the queue:
    - **stay:** the loaded model is within the margin of the best (code 3, reasoning 1, vision 1, long exact, chat half speed);
    - **think:** the loaded model is good enough with thinking on, so turn it on rather than switch;
    - **switch:** suggests a model. Among those within the margin of the best, it picks one with no needs-OK caveat, then one that switches in under a minute, then the higher score. It also gives the switch cost and the checks to make first;
-   - **refuse:** code review (the best local model found 3 of 10 real bugs), so use Claude;
+   - **refuse:** code review: local models are too weak at it (the best found 3 of 10 real bugs), so use a cloud model;
    - **none:** no tested model fits, for example input over 128K tokens;
    - **unknown:** the loaded model isn't in the lab data, or wasn't tested for this task.
-5. **Speak only when it matters.** `suggest` prints a line for refuse, think, switch, and long input over 128K; it stays quiet for stay and for unknown. Every answer is logged to `~/.local/state/model-router/decisions.jsonl`: time, task, loaded model, advice, best model and caller. That log shows whether v2 (batched switching) is worth building.
+5. **Speak only when it matters.** `suggest` prints a line for refuse, think, switch, and long input over 128K; it stays quiet for stay and for unknown. Every answer is logged to `~/.local/state/model-router/decisions.jsonl`: time, task, loaded model, advice, best model and caller. It shows how often a different model would have done better.
 
 ## Batch queue (side jobs)
 (details: wiki [Batch Queue](../../wiki/Batch-Queue))
@@ -110,13 +98,13 @@ chats (Claude Code, OMP, OpenCode) that use the queue:
   `good_enough` margin of the best. A job it can't place (most drafts and summaries) runs on whatever local
   model is loaded. Code reviews never run locally: with `cloud_ok` they go to the cloud only (Nemotron Ultra, then Kimi), otherwise they are refused. Cloud calls made outside the queue (guided mode's reviewer) are recorded on the dashboard as finished jobs marked "ran outside the queue", so every cloud use shows there.
 - **Batches.** One dispatcher runs the waiting jobs that fit the loaded model, one after another, oldest first.
-  `queue` shows how many jobs wait for each model, so Vye can see when a switch is worth it.
+  `queue` shows how many jobs wait for each model, so you can see when a switch is worth it.
 - **Strata jobs** go through `strata-gate` like `strata-ask`. **Lemonade jobs** re-read Lemonade's health just
   before sending and name the exact loaded model (any other name would make Lemonade load it), through the guard
   port `:13305`.
-- **Lemonade turns** (Vye, 2026-12-08). Only one model runs at a time, so Lemonade gets work in batches, decided
-  from AI Model Lab's scores and the queue's own stats:
-  - A job whose task only Lemonade models do well enough (today: *chat*, quick self-contained answers, where
+- **Lemonade turns.** Only one model runs at a time, so Lemonade gets work in batches, decided
+  from the lab scores and the queue's own stats:
+  - A job whose task only Lemonade models do well enough (for example *chat*: quick self-contained answers, where
     Lemonade's models are about 2x faster) prefers Lemonade. The queue guesses *chat* for short prompts with no
     files or images; callers can also say `task`. Strata stays the fallback, so nobody waits for a turn that
     isn't coming.
@@ -129,7 +117,7 @@ chats (Claude Code, OMP, OpenCode) that use the queue:
     unloads it, stops `lemond` and starts Strata's model again. At most 10 minutes; whatever is left runs on
     Strata, or NVIDIA with `cloud_ok`. Each turn is logged in `lemonade-turns.jsonl`; the dashboard and `queue`
     show the last one, and say so loudly if Strata did not come back.
-  - `lemonade-strata-guard` (in the private config repo) lets Lemonade load during that one named switch.
+  - A guard on the Lemonade port (`lemonade-strata-guard`) lets Lemonade load only during that one named switch.
   Settings: `policy.json` `lemonade_turn`.
 - **Not now ≠ failed.** Server down, a switch or hold in progress, the guard's 503, or a different model loaded
   now: the job goes back to waiting, with a pause that doubles from 30 s up to 10 min. A job expires after
@@ -150,13 +138,13 @@ chats (Claude Code, OMP, OpenCode) that use the queue:
   `~/.local/state/model-router/batch/` (`MODEL_ROUTER_BATCH_DIR`). Jobs with a handoff note or in a chain are kept
   7 days.
 
-### Read-only tools (2026-12-08)
+## Read-only tools for jobs
 A job submitted with `tools` set lets the model look things up while it works. There are two groups:
-- **`web`**: web search (titles, links and snippets) through the home SearXNG. Opening pages is held back until the SearXNG MCP server refuses redirects to local addresses itself;
-- **`gitea`**: read repos in the **Public** org (files, commits, issues, pull requests).
+- **`web`**: web search (titles, links and snippets) through a SearXNG instance. Opening pages is held back until the SearXNG MCP server refuses redirects to local addresses itself;
+- **`gitea`**: read public repos on a Gitea server (files, commits, issues, pull requests).
 
 ```
-model-router batch submit --tools gitea --desc "Recent ModelRouter changes" "What changed in Public/ModelRouter this week?"
+model-router batch submit --tools gitea --desc "Recent ModelRouter changes" "What changed in example/project this week?"
 ```
 
 How it's kept safe (`tool_bridge.py`):
@@ -167,18 +155,16 @@ How it's kept safe (`tool_bridge.py`):
 - **One group per job, and per chain.** Web access never meets private data in one job. Nothing a tools job read
   goes to the cloud, even in a follow-up job.
 - **Strata only, in one strata-gate turn.** At most 8 calls and 300 s per job, and results are cut at 6000
-  characters. AI Model Lab has no tool-use scores yet, so Lemonade and the Ollama box are left out.
+  characters. There are no tool-use scores for the other servers yet, so Lemonade and the Ollama box are left out.
 - **Every call is recorded.** Calls are saved in the job and listed by `result` and on the dashboard. The answer
   is marked as built from outside content.
 - **Off switch.** `MODEL_ROUTER_TOOLS=off` stops it; the tests set it and use `tests/fake_mcp.py` instead.
 
 `python3 tool_bridge.py list gitea` shows what a server offers and what the allowlist lets through.
 
-### A second Ollama box (2026-12-08)
-A second local machine runs Ollama on its own GPU (here an RTX 3060) (its address is `ollama_url` in the config file), so it works beside Strata, with no
-switching. AI Model Lab tested two models there:
-- **gemma4:e4b**: vision 15/16, chat 76 tok/s, reasoning 6/12. It is the Ollama box's resident model.
-- **nemotron-3-nano:4b**: fast but weak.
+## A second Ollama box
+If you have a second machine running Ollama on its own GPU (`ollama_url` in the config file), the queue uses it
+beside Strata, with no switching. Its models need lab scores like any other (`policy.json` lists them).
 
 The queue sends a job there only when all of these hold:
 - the model the Ollama box **already has loaded** fits the job, or is its fallback. The queue never asks for another
@@ -187,11 +173,11 @@ The queue sends a job there only when all of these hold:
 - nothing else from the queue is running there (one job at a time);
 - Strata is busy, or someone else holds strata-gate. A job then goes to the Ollama box instead of waiting in line, if it fits there.
 
-To keep jobs off it (for example while AI Model Lab tests it), create `~/.local/state/model-router/ollama-paused`.
+To keep jobs off it (for example while you benchmark it), create `~/.local/state/model-router/ollama-paused`.
 Turn it off for good with `"enabled": false` in policy.json's `ollama` section. The tests set `MODEL_ROUTER_OLLAMA=off`,
-so they never reach the real Ollama box. qwen3:14b is left out on purpose: it spills to the CPU on the 3060 (5.4 tok/s).
+so they never reach the real Ollama box.
 
-### Handoff notes and follow-up jobs
+## Handoff notes and follow-up jobs
 (details: wiki [Handoff Notes and Chains](../../wiki/Handoff-Notes-and-Chains))
 
 So the next model can take the work on:
@@ -214,18 +200,18 @@ So the next model can take the work on:
 MCP server `mcp_server.py` (name `model-router`): `advise`, `submit` (with optional `continue_from`), `result`,
 `queue`, `cancel`. (details: wiki [Clients](../../wiki/Clients))
 
-### Dashboard
+## Dashboard
+(details: wiki [Dashboard](../../wiki/Dashboard))
 
 ![The batch queue dashboard: three jobs waiting in line, each with Run next, move and Cancel buttons. On the right, Strata activity shows who has Strata and who is waiting, a bar chart of the last hour, and recent turns.](docs/images/dashboard-queue.png)
 
 ![The Stats view: jobs done, success rate, share kept local and work handed off, a jobs-per-hour chart, and breakdowns by caller and by where each job ran (Strata, the Ollama box, NVIDIA).](docs/images/dashboard-stats.png)
 
 The GIF and both screenshots use demo data.
-(details: wiki [Dashboard](../../wiki/Dashboard))
 
 `model-router batch dashboard` (or `python3 -I dashboard.py`) serves a page on port 8170:
 - **On this PC:** http://127.0.0.1:8170, no sign-in.
-- **From the tailnet:** http://<this-pc>:8170 (or its Tailscale IP). Sign in once per device with the token in
+- **From the tailnet:** http://<your-pc>:8170 (or its Tailscale IP). Sign in once per device with the token in
   `~/.config/model-router/dashboard-token` (made on first run, mode 600). The browser keeps an HttpOnly,
   SameSite=Strict cookie for 30 days. `--local-only` skips the tailnet address.
 - **Shows:** what Strata and Lemonade have loaded; jobs (waiting and running, finished, all) with what each waits
@@ -265,18 +251,16 @@ The GIF and both screenshots use demo data.
   enable --now model-router-dashboard`. Stopping the dashboard doesn't stop the queue: jobs
   keep running.
 
-## Where it runs
+## Where it plugs in
 
 | Where | How | What you see |
 |---|---|---|
-| **OMP** | Extension `~/.omp/agent/extensions/model-hint.ts` (source: the private config repo), on `before_agent_start`. Only when the session model is on this PC's Strata or Lemonade. | A notice before the model starts; the model also gets the line as hidden context. |
-| **Claude Code / OMP: StrataPilot `ask`** | Public/MCP `StrataPilot/mcp_server.py` loads the router as a module. Through the relay, the Strata host works out the hint. | The hint in `[brackets]` above the answer. |
-| **StrataPilot `advise_model`** | The same MCP server; through the relay, `GET /advise`. | Full advice when an agent asks. |
-| **`strata-ask`** | `strata-ask` (a script in the private config repo) runs `model-router suggest`, or `hint --task` when you pass `--task`. | One line on stderr; the answer is on stdout. |
-| **Batch queue** | `mcp_server.py` (MCP `model-router`) for Claude Code and OMP, or `model-router batch …` | A job id at once; the answer later from `result`. |
-| **Terminal** | `model-router …` | See below. |
+| **Claude Code, OMP, OpenCode** | The MCP server `mcp_server.py` (name `model-router`): `advise`, `submit`, `result`, `queue`, `cancel` (details: wiki [Clients](../../wiki/Clients)) | A job id at once; the answer later from `result`. |
+| **A prompt hook** | Your agent's start-of-turn hook runs `model-router suggest` | One line before the model starts, or nothing. |
+| **Your own scripts** | `model-router hint` / `suggest` / `advise --json` | One line, or full advice as JSON. |
+| **Terminal** | `model-router …` | See Commands. |
 
-Every caller treats the router as optional. If it's missing, slow (over 4 s) or fails, the job runs without a hint.
+Every caller should treat the router as optional: if it's missing, slow (over 4 s) or fails, run the job without a hint.
 
 ## Commands
 
@@ -306,7 +290,7 @@ home folder, and keys starting with `_` are notes.
 
 | Key | What it is | Default | Overridden by |
 |---|---|---|---|
-| `lab_path` | AI Model Lab's scores (`lab-ours.json`) | `~/.config/model-router/lab.json` | `MODEL_ROUTER_LAB` |
+| `lab_path` | The models' measured test scores (a lab JSON file) | `~/.config/model-router/lab.json` | `MODEL_ROUTER_LAB` |
 | `ollama_url` | The Ollama box that keeps one model loaded | `http://127.0.0.1:11434` | `OLLAMA_URL` |
 | `mcp.web` | Command that starts the web tools' MCP server | `searxng-mcp` | |
 | `mcp.gitea` | Command that starts the Gitea tools' MCP server | `gitea-mcp` | |
@@ -320,26 +304,26 @@ The same folder holds `dashboard-token` (made on first run). Settings are read w
 ## Data and settings
 - **Scores:** the lab file (`lab_path` above), read live, so new runs count straight away.
 - **Rules:** `policy.json`, kept by hand. Edit it when a model is added, a rule changes, or a switch time is measured. It holds:
-  - `deny`: Qwen4, Swift, Coder and SC117, matched on Strata rows only;
+  - `deny`: models never to recommend (for example ones that crash);
   - `refuse_tasks`: review;
   - per model: `server`, `switch` (how it's loaded), `health_ids` (exact `/health` ids), `need_ram_gb`, `max_ctx_k`, `needs_mount`, `needs_ok`, `warn`, and `load_s` for Lemonade;
   - `good_enough` margins, `strata_switch_s`, `server_swap_s`, `chat_floor_humaneval`.
 - **Other settings:** `STRATA_URL`, `LEMONADE_URL` (default `http://127.0.0.1:13305`), `MODEL_ROUTER_POLICY`, and `MODEL_ROUTER_CALLER` (the name logged).
 - **Batch settings:** `MODEL_ROUTER_BATCH_DIR`, `MODEL_ROUTER_WHO` (name in the queue), `STRATA_GATE` (default: `strata-gate` on PATH), `MODEL_ROUTER_OMP`, `MODEL_ROUTER_CLOUD_AFTER` (300 s), `MODEL_ROUTER_BATCH_MAX_WAIT` (12 h), `MODEL_ROUTER_RETRY_S` (30 s), `MODEL_ROUTER_CLOUD_TIMEOUT` (300 s per model). `policy.json` `cloud` holds the cloud model order.
 
-## Rules it follows (from the AI Model Lab and Strata AI Github chats, 2026-12-08)
-- Only one model runs on the machine at a time: Strata or Lemonade, never both. Moving to Lemonade means stopping Strata first. The batch queue does that itself only for a Lemonade turn (above).
-- It never recommends Qwen4 (it crashes, #8005/#8135), Swift, Coder or SC117.
-- IQ4_XS needs Vye's OK, because its VRAM headroom depends on the config. Ornith runs with at least 128K context. Hy4 needs 73 GB of free RAM.
-- q4kxl is on StrataNVMe2 and Ornith on StrataNVMe. The router checks that they are mounted before suggesting them.
-- The scores come from Strata 0.2.23/0.2.28 with tests paused, so treat them as provisional.
+## Documentation
 
-## Phases
-1. **v1:** advice, plus automatic hints.
-2. **Batch queue (now):** side jobs wait for a suitable loaded model; cloud overflow with `cloud_ok`. Replaces StrataPilot's `handoff` draft (Public/MCP #83, closed).
-3. **Later:** batched switching through `strata-gate switch`, only if Vye changes the "only Vye switches" rule; `queue` and the decision log show whether it's worth it. Multi-step jobs.
+The [wiki](../../wiki) has the how-to pages, for you and for the AI agents that use the queue:
 
-The design notes are kept in the private config repo.
+- [Home](../../wiki/Home): what it is and how the pieces fit.
+- [Batch Queue](../../wiki/Batch-Queue): submit, result, list, cancel, move, retry; matching, waiting, retries,
+  expiry, limits, cloud, refusals.
+- [Handoff Notes and Chains](../../wiki/Handoff-Notes-and-Chains): notes, `continue_from`, the order rule, the cloud
+  rule, examples.
+- [Clients](../../wiki/Clients): connecting Claude Code, OMP and OpenCode; caller names; strict arguments.
+- [Strata Gate and Activity](../../wiki/Strata-Gate-and-Activity): turns, "using" vs "in line", history.
+- [Dashboard](../../wiki/Dashboard): URLs, sign-in, service commands, what it shows.
+- [Troubleshooting](../../wiki/Troubleshooting): symptoms and what to check.
 
 ## Tests
 `python3 -W ignore -I -m unittest discover -s tests` (66 tests). They never touch real servers or files in the home

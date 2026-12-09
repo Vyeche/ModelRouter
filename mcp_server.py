@@ -115,7 +115,7 @@ TOOLS = [
          "description": {"type": "string", "maxLength": 140,
                          "description": ("One line in your own words saying what this job is for and why, e.g. 'Summarise "
                                          "the nightly backup log for failed datasets'. Shown in the queue and on the "
-                                         "batch dashboard so Vye can see what each job does.")},
+                                         "batch dashboard so you can see what each job does.")},
          "yesno": {"type": "boolean", "description": "Answer yes/no plus one short line."},
          "think": {"type": "boolean", "description": "Turn thinking on (slower; for harder jobs)."},
          "image_paths": {"type": "array", "items": {"type": "string"}, "description": "Local image files (never sent to the cloud)."},
