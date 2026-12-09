@@ -11,7 +11,7 @@ later, while the job waits for a model that suits it.
 requests. The batch queue sends jobs to the model that is loaded, with one exception Vye chose: a short, batched
 Lemonade turn (see Batch queue).
 
-![The batch queue dashboard: three jobs waiting in line, each with Run next, move and Cancel buttons. On the right, Strata activity shows who has Strata and who is waiting, a bar chart of the last hour, and recent turns.](docs/images/dashboard-queue.png)
+![The ModelRouter dashboard on demo data. Two jobs wait in line while Review bot has Strata. A new job, "Summarise this week's release notes" from docs-chat, joins the line. Review bot finishes, the new job starts running on the loaded model, and CI runner waits its turn. The job finishes and shows in the Finished tab next to earlier jobs that ran on Strata, the Ollama box and NVIDIA. Last, the Stats view: 4 jobs done, 100% success, 75% kept local.](docs/images/tour.gif)
 
 ## Documentation
 
@@ -191,9 +191,11 @@ MCP server `mcp_server.py` (name `model-router`): `advise`, `submit` (with optio
 
 ### Dashboard
 
+![The batch queue dashboard: three jobs waiting in line, each with Run next, move and Cancel buttons. On the right, Strata activity shows who has Strata and who is waiting, a bar chart of the last hour, and recent turns.](docs/images/dashboard-queue.png)
+
 ![The Stats view: jobs done, success rate, share kept local and work handed off, a jobs-per-hour chart, and breakdowns by caller and by where each job ran (Strata, the Ollama box, NVIDIA).](docs/images/dashboard-stats.png)
 
-Both screenshots use demo data.
+The GIF and both screenshots use demo data.
 (details: wiki [Dashboard](../../wiki/Dashboard))
 
 `model-router batch dashboard` (or `python3 -I dashboard.py`) serves a page on port 8170:
