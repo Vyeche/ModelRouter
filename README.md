@@ -281,7 +281,8 @@ home folder, and keys starting with `_` are notes.
 | `evalkit_path` | Strata's eval kit (guided runs load models with its configs) | `~/Strata/tests/evalkit` | |
 | `strata_terminal_path` | Strata's terminal checkout (guided runs start its server) | `~/Strata/terminal` | |
 
-The same folder holds `dashboard-token` (made on first run). Restart the dashboard after changing `config.json`.
+The same folder holds `dashboard-token` (made on first run). Settings are read when a program starts: restart the dashboard (and reconnect MCP clients) after changing
+`config.json`.
 
 ## Data and settings
 - **Scores:** the lab file (`lab_path` above), read live, so new runs count straight away.

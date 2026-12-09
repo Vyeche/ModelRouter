@@ -20,18 +20,27 @@ import sys
 import threading
 import time
 
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import model_router as mr  # noqa: E402  (one config loader for every module)
+
 HOME = os.path.expanduser("~")
 
 
 def _mcp_commands():
     """Each group's MCP server command, from config.json's "mcp" (machine-specific, kept out of the repo)."""
-    path = os.environ.get("MODEL_ROUTER_CONFIG") or os.path.join(HOME, ".config/model-router/config.json")
-    try:
-        with open(path) as f:
-            c = (json.load(f) or {}).get("mcp") or {}
-    except (OSError, ValueError, AttributeError):
-        c = {}
-    return {k: [os.path.expanduser(str(a)) for a in v] for k, v in c.items() if isinstance(v, list) and v}
+    c = mr.CONFIG.get("mcp")
+    if not isinstance(c, dict):
+        return {}
+    out = {}
+    for k, v in c.items():
+        if isinstance(v, str) and v:
+            v = [v]                                   # one word: a command with no arguments
+        if isinstance(v, list) and v:
+            out[k] = [os.path.expanduser(str(a)) for a in v]
+        else:
+            print(f"model-router: config mcp.{k} must be a command list like [\"server\", \"arg\"]; using the default",
+                  file=sys.stderr)
+    return out
 
 
 MCP_CMDS = _mcp_commands()

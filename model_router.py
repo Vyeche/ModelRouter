@@ -32,23 +32,41 @@ CONFIG_PATH = os.environ.get("MODEL_ROUTER_CONFIG") or os.path.expanduser("~/.co
 
 
 def _load_config():
+    """config.json as a dict; {} when it's missing or empty. A file that is there but unreadable says so on stderr
+    (never stdout: the MCP server speaks JSON-RPC there), so a typo doesn't fail silently."""
     try:
         with open(CONFIG_PATH) as f:
-            c = json.load(f)
-        return c if isinstance(c, dict) else {}
-    except (OSError, ValueError):
+            text = f.read()
+    except OSError:
         return {}
+    if not text.strip():
+        return {}
+    try:
+        c = json.loads(text)
+    except ValueError as e:
+        print(f"model-router: ignoring {CONFIG_PATH}: not valid JSON ({e})", file=sys.stderr)
+        return {}
+    if not isinstance(c, dict):
+        print(f"model-router: ignoring {CONFIG_PATH}: it must hold a JSON object", file=sys.stderr)
+        return {}
+    return c
+
+
+def config_str(key, default=None):
+    """A text setting from config.json; default when it's missing or not text."""
+    v = CONFIG.get(key)
+    return v if isinstance(v, str) and v else default
 
 
 CONFIG = _load_config()
-LAB = os.path.expanduser(os.environ.get("MODEL_ROUTER_LAB") or CONFIG.get("lab_path")
+LAB = os.path.expanduser(os.environ.get("MODEL_ROUTER_LAB") or config_str("lab_path")
                          or "~/.config/model-router/lab.json")
 POLICY = os.environ.get("MODEL_ROUTER_POLICY") or os.path.join(HERE, "policy.json")
 LOG = os.path.expanduser("~/.local/state/model-router/decisions.jsonl")
 LEMONADE = os.environ.get("LEMONADE_URL") or "http://127.0.0.1:13305"
 # A second Ollama box (here the Ollama box's RTX 3060, so it runs beside Strata; AI Model Lab tested it 2026-12-08). It
 # keeps one model loaded for good; asking for another name would swap it, so callers only ever name the loaded one.
-OLLAMA = os.environ.get("OLLAMA_URL") or CONFIG.get("ollama_url") or "http://127.0.0.1:11434"
+OLLAMA = os.environ.get("OLLAMA_URL") or config_str("ollama_url") or "http://127.0.0.1:11434"
 TASKS = ("code", "reasoning", "long", "vision", "chat", "agent", "review")
 
 

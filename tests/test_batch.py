@@ -380,14 +380,15 @@ class BatchUnits(unittest.TestCase):
         os.environ.update(MODEL_ROUTER_BATCH_DIR=os.path.join(self.tmp, "jobs"), STRATA_GATE=GATE,
                           XDG_RUNTIME_DIR=os.path.join(self.tmp, "run"))
         self.lemon = serve("lemonade")
-        self.old_lemonade, self.old_policy, self.old_lab = mr.LEMONADE, mr.POLICY, mr.LAB
+        self.old_lemonade, self.old_policy, self.old_lab, self.old_config = mr.LEMONADE, mr.POLICY, mr.LAB, mr.CONFIG
         mr.LEMONADE = f"http://127.0.0.1:{self.lemon.server_port}"
         mr.LAB = os.path.join(self.tmp, "lab.json")       # the test lab, never a file from the home folder
         with open(mr.LAB, "w") as f:
             json.dump(UNIT_LAB, f)
 
     def tearDown(self):
-        self.mr.LEMONADE, self.mr.POLICY, self.mr.LAB = self.old_lemonade, self.old_policy, self.old_lab
+        self.mr.LEMONADE, self.mr.POLICY, self.mr.LAB, self.mr.CONFIG = (self.old_lemonade, self.old_policy, self.old_lab,
+                                                                           self.old_config)
         os.environ.clear()
         os.environ.update(self.old_env)
         self.lemon.shutdown()
@@ -672,7 +673,9 @@ class BatchUnits(unittest.TestCase):
         old = self.mr.CONFIG
         self.addCleanup(lambda: setattr(self.mr, "CONFIG", old))
         for value, want in (({}, None), ({"docs_url": "https://example.com/wiki"}, "https://example.com/wiki"),
-                            ({"docs_url": "javascript:alert(1)"}, None), ({"docs_url": 5}, None)):
+                            ({"docs_url": "javascript:alert(1)"}, None), ({"docs_url": 5}, None),
+                            ({"docs_url": 'https://example.com" onclick="x'}, None), ({"docs_url": "https://"}, None),
+                            ({"docs_url": "https://docs.example.com@evil.example/"}, None)):
             self.mr.CONFIG = value
             self.assertEqual(dashboard.docs_url(), want)
 

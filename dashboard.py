@@ -26,6 +26,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.parse
 from urllib.parse import parse_qs
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -244,8 +245,12 @@ def nas_state(policy):
 
 def docs_url():
     """The footer's documentation link: config.json's docs_url, if it is an http(s) address; else none (hidden)."""
-    u = mr.CONFIG.get("docs_url")
-    return u if isinstance(u, str) and u.startswith(("https://", "http://")) else None
+    u = mr.config_str("docs_url")
+    if not u or any(c in u for c in "\"'<>\\ \t\r\n"):
+        return None
+    p = urllib.parse.urlsplit(u)
+    # No user@ part: "https://docs.example@elsewhere/" would read as one site and open another.
+    return u if p.scheme in ("http", "https") and p.netloc and "@" not in p.netloc else None
 
 
 def state():

@@ -334,8 +334,8 @@ def ask_nas(messages, max_tokens=900, timeout=300):
 CLOUD_REVIEWER = "nvidia/nvidia/nemotron-3-ultra-550b-a55b"
 CLOUD_TIMEOUT = 120               # Vye: past ~2 minutes, the next reviewer takes it
 # Strata's eval kit and terminal checkouts: config.json's evalkit_path and strata_terminal_path.
-EVALKIT = os.path.expanduser(mr.CONFIG.get("evalkit_path") or "~/Strata/tests/evalkit")
-STRATA_TERMINAL = os.path.expanduser(mr.CONFIG.get("strata_terminal_path") or "~/Strata/terminal")
+EVALKIT = os.path.expanduser(mr.config_str("evalkit_path", "~/Strata/tests/evalkit"))
+STRATA_TERMINAL = os.path.expanduser(mr.config_str("strata_terminal_path", "~/Strata/terminal"))
 IQ3S_LOAD = os.path.join(EVALKIT, "configs/iq3s-reserve3072.json")     # about 10.1 GB, under the VRAM limit
 # Reviewer order per run (Vye, 2026-12-08: privacy first by default).
 ORDERS = {"privacy-first": ("strata", "cloud", "nas"), "private": ("strata", "nas"), "cloud-ok": ("cloud", "strata", "nas")}
