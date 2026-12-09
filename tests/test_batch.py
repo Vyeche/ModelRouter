@@ -668,6 +668,16 @@ class BatchUnits(unittest.TestCase):
         self.assertTrue(tool_msgs[0]["content"].startswith("refused:"))
         self.assertIn("tools: web, 4 call(s), 1 refused", bq.describe(dict(bq.load(j["id"]), status="done", answer=answer)))
 
+    def test_tailnet_listener_comes_later_when_tailscale_starts_after_the_dashboard(self):
+        import dashboard as dash
+        looks = iter([(None, []), (None, []), ("127.0.0.1", ["my-pc"])])
+        naps = []
+        srv = dash.wait_for_tailnet(0, "tok", interval=7, find=lambda: next(looks), sleep=naps.append)
+        self.addCleanup(srv.server_close)
+        self.assertEqual(naps, [7, 7, 7])                  # waits before each look, never spins
+        self.assertEqual(srv.hosts, ["127.0.0.1", "my-pc"])
+        self.assertFalse(srv.local)                        # tailnet visitors still sign in
+
     def test_docs_link_comes_from_config_and_is_hidden_without_it(self):
         import dashboard
         old = self.mr.CONFIG

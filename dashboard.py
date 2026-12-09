@@ -428,6 +428,30 @@ def make_server(addr, port, hosts, local, tok):
     return srv
 
 
+def wait_for_tailnet(port, tok, interval=30, find=None, sleep=time.sleep):
+    """Tailscale often comes up after the service starts at login. Look again every `interval` seconds and
+    return a server on the tailnet address once there is one."""
+    find = find or tailnet
+    while True:
+        sleep(interval)                              # serve() has just looked: wait before looking again
+        ip, names = find()
+        if ip:
+            try:
+                srv = make_server(ip, port, [ip] + names, False, tok)
+            except OSError as e:                     # the address isn't ready to bind yet: try again later
+                print(f"  Tailscale is up but {ip}:{port} can't be used yet ({e}); trying again.", flush=True)
+            else:
+                print(f"  Tailscale is up now: http://{(names or [ip])[-1]}:{port} (sign in with the token in "
+                      f"{TOKEN_FILE})", flush=True)
+                return srv
+
+
+def _serve_tailnet_later(port, tok, servers):
+    srv = wait_for_tailnet(port, tok)
+    servers.append(srv)
+    srv.serve_forever()
+
+
 def serve(port=PORT, local_only=False):
     tok = token()
     servers = [make_server("127.0.0.1", port, ["127.0.0.1", "localhost"], True, tok)]
@@ -439,9 +463,11 @@ def serve(port=PORT, local_only=False):
             print(f"  and on the tailnet: http://{(names or [ip])[-1]}:{port} (sign in with the token in {TOKEN_FILE})",
                   flush=True)
         else:
-            print("  Tailscale is not up: this PC only.", flush=True)
+            print("  Tailscale is not up yet: this PC only for now; checking again every 30 s.", flush=True)
     for srv in servers[1:]:
         threading.Thread(target=srv.serve_forever, daemon=True).start()
+    if not local_only and len(servers) == 1:         # started after the loop, so its server is served once
+        threading.Thread(target=_serve_tailnet_later, args=(port, tok, servers), daemon=True).start()
     try:
         servers[0].serve_forever()
     except KeyboardInterrupt:

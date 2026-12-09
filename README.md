@@ -217,7 +217,8 @@ The GIF and both screenshots use demo data.
 - **On this PC:** http://127.0.0.1:8170, no sign-in.
 - **From the tailnet:** http://<your-pc>:8170 (or its Tailscale IP). Sign in once per device with the token in
   `~/.config/model-router/dashboard-token` (made on first run, mode 600). The browser keeps an HttpOnly,
-  SameSite=Strict cookie for 30 days. `--local-only` skips the tailnet address.
+  SameSite=Strict cookie for 30 days. `--local-only` skips the tailnet address. If Tailscale comes up after the
+  dashboard (common at login), the tailnet address is added within 30 s, with no restart.
 - **Shows:** what Strata and Lemonade have loaded; jobs (waiting and running, finished, all) with what each waits
   for or where it ran, its prompt, answer and handoff note, and its chain (step N, which job it continues and
   which jobs continue it); waiting jobs per model, with the loaded model marked, to judge
