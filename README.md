@@ -11,21 +11,21 @@ Lemonade turn (see Batch queue).
 
 ## Documentation
 
-The [wiki](https://git.example.com:30008/Public/ModelRouter/wiki) has the how-to pages, for Vye and for the AI
+The [wiki](../../wiki) has the how-to pages, for Vye and for the AI
 chats (Claude Code, OMP, OpenCode) that use the queue:
 
-- [Home](https://github.com/Vyeche/ModelRouter/wiki/Home): what it is and how the pieces fit.
-- [Batch Queue](https://github.com/Vyeche/ModelRouter/wiki/Batch-Queue): submit, result, list,
+- [Home](../../wiki/Home): what it is and how the pieces fit.
+- [Batch Queue](../../wiki/Batch-Queue): submit, result, list,
   cancel, move, retry; matching, waiting, retries, expiry, limits, cloud, refusals.
-- [Handoff Notes and Chains](https://github.com/Vyeche/ModelRouter/wiki/Handoff-Notes-and-Chains):
+- [Handoff Notes and Chains](../../wiki/Handoff-Notes-and-Chains):
   notes, `continue_from`, the order rule, the cloud rule, examples.
-- [Clients](https://github.com/Vyeche/ModelRouter/wiki/Clients): connecting Claude Code, OMP and
+- [Clients](../../wiki/Clients): connecting Claude Code, OMP and
   OpenCode; caller names; strict arguments; `mcp-calls.log`.
-- [Strata Gate and Activity](https://github.com/Vyeche/ModelRouter/wiki/Strata-Gate-and-Activity):
+- [Strata Gate and Activity](../../wiki/Strata-Gate-and-Activity):
   turns, "using" vs "in line", history, the AI Git Bot path.
-- [Dashboard](https://github.com/Vyeche/ModelRouter/wiki/Dashboard): URLs, sign-in, service
+- [Dashboard](../../wiki/Dashboard): URLs, sign-in, service
   commands, what it shows.
-- [Troubleshooting](https://github.com/Vyeche/ModelRouter/wiki/Troubleshooting): symptoms and what
+- [Troubleshooting](../../wiki/Troubleshooting): symptoms and what
   to check.
 
 ## How it works
@@ -67,7 +67,7 @@ chats (Claude Code, OMP, OpenCode) that use the queue:
 5. **Speak only when it matters.** `suggest` prints a line for refuse, think, switch, and long input over 128K; it stays quiet for stay and for unknown. Every answer is logged to `~/.local/state/model-router/decisions.jsonl`: time, task, loaded model, advice, best model and caller. That log shows whether v2 (batched switching) is worth building.
 
 ## Batch queue (side jobs)
-(details: wiki [Batch Queue](https://github.com/Vyeche/ModelRouter/wiki/Batch-Queue))
+(details: wiki [Batch Queue](../../wiki/Batch-Queue))
 
 ```
  submit ──► guess the task ──► which models are good enough ──► wait ──► run when one of them is loaded
@@ -146,7 +146,7 @@ How it's kept safe (`tool_bridge.py`):
 `python3 tool_bridge.py list gitea` shows what a server offers and what the allowlist lets through.
 
 ### The Ollama box (2026-12-08)
-The Ollama box runs Ollama on its own RTX 3060 (`http://100.64.0.1:30068`), so it works beside Strata, with no
+The Ollama box runs Ollama on its own RTX 3060 (its address is `ollama_url` in the config file), so it works beside Strata, with no
 switching. AI Model Lab tested two models there:
 - **gemma4:e4b**: vision 15/16, chat 76 tok/s, reasoning 6/12. It is the Ollama box's resident model.
 - **nemotron-3-nano:4b**: fast but weak.
@@ -163,7 +163,7 @@ Turn it off for good with `"enabled": false` in policy.json's `ollama` section. 
 so they never reach the real Ollama box. qwen3:14b is left out on purpose: it spills to the CPU on the 3060 (5.4 tok/s).
 
 ### Handoff notes and follow-up jobs
-(details: wiki [Handoff Notes and Chains](https://github.com/Vyeche/ModelRouter/wiki/Handoff-Notes-and-Chains))
+(details: wiki [Handoff Notes and Chains](../../wiki/Handoff-Notes-and-Chains))
 
 So the next model can take the work on:
 - **Handoff note.** After answering, the same model (on the same server) writes a short note: Task, Done, Key
@@ -183,10 +183,10 @@ So the next model can take the work on:
   included), so step 3 still knows what step 1 found.
 
 MCP server `mcp_server.py` (name `model-router`): `advise`, `submit` (with optional `continue_from`), `result`,
-`queue`, `cancel`. (details: wiki [Clients](https://github.com/Vyeche/ModelRouter/wiki/Clients))
+`queue`, `cancel`. (details: wiki [Clients](../../wiki/Clients))
 
 ### Dashboard
-(details: wiki [Dashboard](https://github.com/Vyeche/ModelRouter/wiki/Dashboard))
+(details: wiki [Dashboard](../../wiki/Dashboard))
 
 `model-router batch dashboard` (or `python3 -I dashboard.py`) serves a page on port 8170:
 - **On this PC:** http://127.0.0.1:8170, no sign-in.
@@ -199,7 +199,7 @@ MCP server `mcp_server.py` (name `model-router`): `advise`, `submit` (with optio
   a switch; the cloud order and skip list. Refreshes every 4 s while the tab is visible.
 - **Strata activity:** who is using Strata right now (any strata-gate turn: batch jobs, AI Git Bot and other
   strata-relay callers, model switches), who is waiting, and the last 15 turns that ended (how long each took, or
-  why it gave up) (details: wiki [Strata Gate and Activity](https://github.com/Vyeche/ModelRouter/wiki/Strata-Gate-and-Activity)).
+  why it gave up) (details: wiki [Strata Gate and Activity](../../wiki/Strata-Gate-and-Activity)).
   The header shows "In use by …" while someone holds a turn. strata-gate keeps that history in
   its runtime folder (`history.jsonl`, last 200 turns, cleared on reboot). The MCP `queue` tool and
   `model-router batch list` start with the same one-line "Strata: busy, used by …" summary.

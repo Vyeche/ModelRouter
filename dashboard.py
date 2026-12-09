@@ -5,7 +5,7 @@
     then open http://127.0.0.1:8170
 
 It listens on 127.0.0.1 and, unless --local-only, on this PC's Tailscale address (tailscale ip -4), so Vye can
-open it from the tailnet: http://my-pc:8170 or http://100.64.0.2:8170. Prompts and answers can hold private
+open it from the tailnet: http://<this-pc>:8170. Prompts and answers can hold private
 text, so a tailnet visitor signs in once with the token in ~/.config/model-router/dashboard-token (made on first
 run, mode 600); the browser then keeps an HttpOnly, SameSite=Strict cookie for 30 days. On 127.0.0.1 no sign-in
 is needed. Every request's Host header must be one of this PC's own names (no DNS rebinding); cancel also needs
@@ -906,11 +906,7 @@ model-router batch result &lt;job id&gt;</pre>
         <kbd>Esc</kbd> back to the queue.</p></section>
   </div>
   <section class="box faq"><h3 class="h">Questions</h3><div id="faq"></div></section>
-  <p class="foot">Full documentation: the <a href="https://github.com/Vyeche/ModelRouter/wiki/Home">ModelRouter wiki</a>
-    (<a href="https://github.com/Vyeche/ModelRouter/wiki/Batch-Queue">Batch Queue</a>,
-    <a href="https://github.com/Vyeche/ModelRouter/wiki/Handoff-Notes-and-Chains">Handoff notes and chains</a>,
-    <a href="https://github.com/Vyeche/ModelRouter/wiki/Dashboard">Dashboard</a>,
-    <a href="https://github.com/Vyeche/ModelRouter/wiki/Troubleshooting">Troubleshooting</a>).</p>
+  <p class="foot" id="docs-foot" hidden>Full documentation: the <a id="docs-link" href="#">ModelRouter wiki</a>.</p>
 </main>
 <div id="tip" role="tooltip" hidden></div>
 <script>

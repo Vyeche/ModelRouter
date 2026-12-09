@@ -21,7 +21,20 @@ import threading
 import time
 
 HOME = os.path.expanduser("~")
-MCP_DIR = os.path.join(HOME, "MCP")
+
+
+def _mcp_commands():
+    """Each group's MCP server command, from config.json's "mcp" (machine-specific, kept out of the repo)."""
+    path = os.environ.get("MODEL_ROUTER_CONFIG") or os.path.join(HOME, ".config/model-router/config.json")
+    try:
+        with open(path) as f:
+            c = (json.load(f) or {}).get("mcp") or {}
+    except (OSError, ValueError, AttributeError):
+        c = {}
+    return {k: [os.path.expanduser(str(a)) for a in v] for k, v in c.items() if isinstance(v, list) and v}
+
+
+MCP_CMDS = _mcp_commands()
 
 # Each group: one server, the tools it may use, and a check on each tool's arguments.
 # "args": {name: rule}; a rule is a set of allowed values, a regex string, or None (any value).
@@ -31,7 +44,7 @@ GITEA_OWNERS = {"Public"}          # private repos stay out until Vye says other
 GROUPS = {
     "web": {
         "about": "web search (titles, links and snippets) through the home SearXNG; pages can't be opened yet",
-        "cmd": [os.path.join(HOME, ".local/bin/node"), os.path.join(MCP_DIR, "searxng_mcp.ts")],
+        "cmd": MCP_CMDS.get("web") or ["searxng-mcp"],
         "env": {},
         "tools": {
             "search": {"args": {"query": None, "language": None, "page": None, "time_range": None}},
@@ -43,7 +56,7 @@ GROUPS = {
     },
     "gitea": {
         "about": "reading repos in Gitea's Public org: files, commits, issues and pull requests",
-        "cmd": [os.path.join(HOME, ".local/bin/gitea-mcp-claude")],
+        "cmd": MCP_CMDS.get("gitea") or ["gitea-mcp"],
         "env": {},
         "owner_arg": "owner",
         "tools": {},       # filled from READ_ONLY_GITEA below

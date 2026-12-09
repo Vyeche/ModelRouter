@@ -27,14 +27,28 @@ import time
 import urllib.request
 
 HERE = os.path.dirname(os.path.realpath(__file__))
-LAB = os.environ.get("MODEL_ROUTER_LAB") or os.path.expanduser(
-    "~/AIModelLab/data/lab-ours.json")
+# Machine-specific settings (addresses, paths) live outside the repo, in this file; see config.example.json.
+CONFIG_PATH = os.environ.get("MODEL_ROUTER_CONFIG") or os.path.expanduser("~/.config/model-router/config.json")
+
+
+def _load_config():
+    try:
+        with open(CONFIG_PATH) as f:
+            c = json.load(f)
+        return c if isinstance(c, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+CONFIG = _load_config()
+LAB = os.path.expanduser(os.environ.get("MODEL_ROUTER_LAB") or CONFIG.get("lab_path")
+                         or "~/.config/model-router/lab.json")
 POLICY = os.environ.get("MODEL_ROUTER_POLICY") or os.path.join(HERE, "policy.json")
 LOG = os.path.expanduser("~/.local/state/model-router/decisions.jsonl")
 LEMONADE = os.environ.get("LEMONADE_URL") or "http://127.0.0.1:13305"
-# The Ollama box (its own RTX 3060, so it runs beside Strata; AI Model Lab tested it 2026-12-08). It keeps one
-# model loaded for good; asking for another name would swap it, so callers only ever name the loaded one.
-OLLAMA = os.environ.get("OLLAMA_URL") or "http://100.64.0.1:30068"
+# A second Ollama box (here the Ollama box's RTX 3060, so it runs beside Strata; AI Model Lab tested it 2026-12-08). It
+# keeps one model loaded for good; asking for another name would swap it, so callers only ever name the loaded one.
+OLLAMA = os.environ.get("OLLAMA_URL") or CONFIG.get("ollama_url") or "http://127.0.0.1:11434"
 TASKS = ("code", "reasoning", "long", "vision", "chat", "agent", "review")
 
 
