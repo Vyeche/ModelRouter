@@ -36,6 +36,33 @@ class Guided(unittest.TestCase):
         self.assertIn('scenes/P.tscn:5: SubResource("m") is used before its section at line 7', out[0])
         self.assertIn('scenes/P.tscn:6: SubResource("gone") is used but never defined', out[1])
 
+    def test_reviewer_never_gets_files_from_outside_the_build(self):
+        outside = tempfile.mkdtemp(prefix="guided-outside-")
+        self.addCleanup(shutil.rmtree, outside, True)
+        open(os.path.join(outside, "secret.txt"), "w").write("SECRET")
+        os.symlink(os.path.join(outside, "secret.txt"), os.path.join(self.dir, "link.txt"))
+        self.write("a.gd", "extends Node")
+        rel = os.path.relpath(os.path.join(outside, "secret.txt"), self.dir)
+        c = {"errors": [f"SCRIPT ERROR: x (res://{rel}:1)", "ERROR: y (res://../../../../etc/passwd:1)"],
+             "changed": ["link.txt", rel], "files": ["a.gd", "link.txt"]}
+        out = g.review_files(self.dir, c)
+        self.assertNotIn("SECRET", out)
+        self.assertNotIn("root:", out)
+        self.assertIn("a.gd", out)
+
+    def test_all_reviewers_failing_says_why(self):
+        task = os.path.join(self.dir, "godot_x.md")
+        open(task, "w").write("Build.")
+        saved = (g.ask_cloud, g.ask_nas)
+        self.addCleanup(lambda: (setattr(g, "ask_cloud", saved[0]), setattr(g, "ask_nas", saved[1])))
+
+        def down(*a, **k):
+            raise RuntimeError("down")
+        g.ask_cloud = g.ask_nas = down
+        with self.assertRaisesRegex(RuntimeError, "no reviewer answered: Nemotron: .*down; Gemma: .*down"):
+            g.review(task, self.dir, {"kind": "godot", "summary": "s", "errors": [], "files": [], "changed": []}, "cloud-ok",
+                     use_strata=False)
+
     def test_notes_with_code_are_flagged(self):
         self.assertEqual(g.code_in("NEXT FIX: move the sub_resource sections above the nodes in Player.tscn."), [])
         self.assertEqual(g.code_in("NEXT FIX: rename the key in project.godot to `run/main_scene`."), [])

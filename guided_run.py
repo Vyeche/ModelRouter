@@ -293,9 +293,9 @@ def review_files(folder, c):
     for p in order:
         if os.path.splitext(p)[1] not in TEXT_EXT:
             continue
-        real = os.path.realpath(os.path.join(folder, p))
-        if not real.startswith(os.path.realpath(folder) + os.sep):
-            continue                     # a link out of the build folder: never sent to a reviewer
+        root, real = os.path.realpath(folder), os.path.realpath(os.path.join(folder, p))
+        if real == root or os.path.commonpath([root, real]) != root:
+            continue                     # outside the build folder (../ in an error, or a link): never sent
         try:
             text = open(os.path.join(folder, p), encoding="utf-8", errors="replace").read()
         except OSError:
