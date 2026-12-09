@@ -1,0 +1,21 @@
+name-template: "v$RESOLVED_VERSION"
+tag-template: "v$RESOLVED_VERSION"
+categories:
+  - title: "New"
+    labels: [enhancement]
+  - title: "Fixes"
+    labels: [bug]
+  - title: "Docs"
+    labels: [documentation]
+  - title: "Accessibility"
+    labels: [accessibility]
+  - title: "Maintenance"
+    labels: [dependencies, ci]
+change-template: "- $TITLE (#$NUMBER, @$AUTHOR)"
+exclude-labels: [skip-changelog]
+version-resolver:
+  minor:
+    labels: [enhancement]
+  default: patch
+template: |
+  $CHANGES

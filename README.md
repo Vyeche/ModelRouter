@@ -1,6 +1,6 @@
 # ModelRouter
 
-[![license: MIT](https://img.shields.io/badge/license-MIT-e67e00)](LICENSE) [![dependencies: Renovate](https://img.shields.io/badge/dependencies-Renovate-1f6feb)](renovate.json) [![checks: gauntlet](https://img.shields.io/badge/checks-gauntlet-2da44e)](SECURITY.md#how-the-code-is-checked) ![Python: standard library only](https://img.shields.io/badge/python-standard%20library%20only-3776ab)
+[![license: MIT](https://img.shields.io/badge/license-MIT-e67e00)](LICENSE) [![dependencies: Renovate](https://img.shields.io/badge/dependencies-Renovate-1f6feb)](renovate.json) [![checks: gauntlet](https://img.shields.io/badge/checks-gauntlet-2da44e)](SECURITY.md#how-the-code-is-checked) ![Python: standard library only](https://img.shields.io/badge/python-standard%20library%20only-3776ab) [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/Vyeche/ModelRouter/badge)](https://scorecard.dev/viewer/?uri=github.com/Vyeche/ModelRouter)
 
 Says which local model (Strata or Lemonade) suits a job, using AI Model Lab's test scores.
 It can also tell you on its own, before a prompt runs, when the job would clearly go better another way,
@@ -11,7 +11,32 @@ later, while the job waits for a model that suits it.
 requests. The batch queue sends jobs to the model that is loaded, with one exception Vye chose: a short, batched
 Lemonade turn (see Batch queue).
 
-![The batch queue dashboard: three jobs waiting in line, each with Run next, move and Cancel buttons. On the right, Strata activity shows who has Strata and who is waiting, a bar chart of the last hour, and recent turns.](docs/images/dashboard-queue.png)
+![The ModelRouter dashboard on demo data. Two jobs wait in line while Review bot has Strata. A new job, "Summarise this week's release notes" from docs-chat, joins the line. Review bot finishes, the new job starts running on the loaded model, and CI runner waits its turn. The job finishes and shows in the Finished tab next to earlier jobs that ran on Strata, the Ollama box and NVIDIA. Last, the Stats view: 4 jobs done, 100% success, 75% kept local.](docs/images/tour.gif)
+
+## Install it with an AI agent
+
+Paste this into Claude Code, OMP or another coding agent on the machine that will run ModelRouter:
+
+```text
+Install ModelRouter for me from https://github.com/Vyeche/ModelRouter.
+
+1. Clone it to ~/ModelRouter (or a folder I name). It needs only Python 3 (standard library): don't install
+   any packages.
+2. Run the tests: python3 -W ignore -I -m unittest discover -s tests. Stop and tell me if any fail.
+3. Copy config.example.json to ~/.config/model-router/config.json (mode 600). Ask me for each value that
+   differs here: where my model scores file is, my Ollama address if I have a second box, my MCP server
+   commands, a docs link. Leave out what I don't have. Never put these values in the repo.
+4. Put a model-router command on my PATH (for example a link in ~/.local/bin to model_router.py).
+5. Install the dashboard as a user service: sed "s|%h/ModelRouter|$PWD|" systemd/model-router-dashboard.service
+   > ~/.config/systemd/user/model-router-dashboard.service, then systemctl --user daemon-reload and
+   systemctl --user enable --now model-router-dashboard. Tell me the address it prints.
+6. Add the MCP server mcp_server.py (name model-router) to my agent, as the wiki's Clients page shows.
+7. Check it: model-router status and model-router batch list. Show me the output.
+
+Don't switch, load or stop any model, don't send anything to the cloud, and ask before anything that needs sudo.
+```
+
+The agent asks you for the machine-specific values; they stay in your config file, not in the repo.
 
 ## Documentation
 
@@ -191,9 +216,11 @@ MCP server `mcp_server.py` (name `model-router`): `advise`, `submit` (with optio
 
 ### Dashboard
 
+![The batch queue dashboard: three jobs waiting in line, each with Run next, move and Cancel buttons. On the right, Strata activity shows who has Strata and who is waiting, a bar chart of the last hour, and recent turns.](docs/images/dashboard-queue.png)
+
 ![The Stats view: jobs done, success rate, share kept local and work handed off, a jobs-per-hour chart, and breakdowns by caller and by where each job ran (Strata, the Ollama box, NVIDIA).](docs/images/dashboard-stats.png)
 
-Both screenshots use demo data.
+The GIF and both screenshots use demo data.
 (details: wiki [Dashboard](../../wiki/Dashboard))
 
 `model-router batch dashboard` (or `python3 -I dashboard.py`) serves a page on port 8170:

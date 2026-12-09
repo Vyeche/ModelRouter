@@ -1,0 +1,16 @@
+# Keeps a draft of the next release's notes, from merged pull requests and their labels.
+name: Release Drafter
+on:
+  push:
+    branches: [main]
+permissions: {}
+jobs:
+  draft:
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: write
+      pull-requests: read
+    steps:
+      - uses: release-drafter/release-drafter@d1a19e60e81a7e650d00a7de9277f87e439117ea  # v7.11.0
+        env:
+          GITHUB_TOKEN: ${{ github.token }}

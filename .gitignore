@@ -25,3 +25,6 @@ dashboard-token
 .opencode/
 .omp/
 .agent/
+
+# Launch drafts and media (videos, post drafts): kept local, never committed
+launch/
