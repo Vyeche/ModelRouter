@@ -1,0 +1,25 @@
+# A friendly note on someone's first issue or pull request. pull_request_target so it can comment on forks' PRs;
+# safe only because it never checks out or runs the pull request's code. Keep it that way.
+name: Welcome
+on:
+  issues:
+    types: [opened]
+  pull_request_target:
+    types: [opened]
+permissions: {}
+jobs:
+  welcome:
+    runs-on: ubuntu-26.04
+    permissions:
+      issues: write
+      pull-requests: write
+    steps:
+      - uses: actions/first-interaction@1c4688942c71f71d4f5502a26ea67c331730fa4d  # v3.1.0
+        with:
+          issue_message: >
+            Thanks for opening your first issue here! A maintainer will read it soon. For a bug, the version,
+            your OS, which local servers you use (Strata, Lemonade, Ollama) and the steps to see it help a lot.
+          pr_message: >
+            Thanks for your first pull request! The checks run on it, and a maintainer will review it. If it
+            changes files under .github/ or other guarded paths, the Tripwire waits for a maintainer's look first.
+            That's normal. CONTRIBUTING.md has the rules (standard library only, tests for any behaviour change).
