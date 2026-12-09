@@ -852,8 +852,8 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
   <aside>
     <div class="box">
       <h2>Strata activity <button class="info" type="button" data-tip="Every turn on Strata, from any caller. Strata answers one at a time, so this shows who had it and who waited." aria-label="About Strata activity: Every turn on Strata, from any caller. Strata answers one at a time, so this shows who had it and who waited."><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M8 7.2v4M8 4.9v.1"/></svg></button></h2>
-      <p class="side" style="margin-bottom:10px">Everything that used Strata: batch jobs, AI Git Bot reviews, a CI runner
-        runner and model switches. Strata answers one at a time; the rest wait their turn.</p>
+      <p class="side" style="margin-bottom:10px">Everything that used Strata: batch jobs, AI Git Bot reviews, other relay
+        clients and model switches. Strata answers one at a time; the rest wait their turn.</p>
       <ul class="list" id="gate-now"></ul>
       <h3 class="h" style="margin-top:16px">Last hour</h3>
       <div id="gate-tl"></div>
@@ -1323,7 +1323,7 @@ function kindOf(r) {
   if (r.kind === "switch" || r.kind === "hold") return "switch";
   return /\(batch\)$/.test(r.who || "") ? "batch" : "relay";
 }
-const KIND_NAME = {batch: "batch job", relay: "other caller (AI Git Bot, CI runner)", switch: "model switch"};
+const KIND_NAME = {batch: "batch job", relay: "other caller (AI Git Bot, other relay clients)", switch: "model switch"};
 function renderGate() {
   const nowBox = $("gate-now"), tl = $("gate-tl"), recent = $("gate-recent");
   nowBox.replaceChildren(); tl.replaceChildren(); recent.replaceChildren();
@@ -1375,7 +1375,7 @@ function renderGate() {
   tl.append(strip, el("div", {class: "tl-axis"}, el("span", {text: "60 min ago"}), el("span", {text: "30"}), el("span", {text: "now"})));
   const kinds = new Set(hour.map(r => r.outcome === "done" ? kindOf(r) : "fail"));
   for (const q of holding) kinds.add(kindOf(q));
-  const LEG = [["batch", "batch job"], ["relay", "AI Git Bot, CI runner runner"], ["switch", "model switch"], ["fail", "failed or gave up"]];
+  const LEG = [["batch", "batch job"], ["relay", "AI Git Bot, other relay clients"], ["switch", "model switch"], ["fail", "failed or gave up"]];
   const leg = el("ul", {class: "legend"});
   for (const [k, label] of LEG) if (kinds.has(k)) leg.append(el("li", {}, el("span", {class: "kd k-" + k}), label));
   if (holding.length) leg.append(el("li", {}, el("span", {class: "kd k-" + kindOf(holding[0]) + " holds"}), "striped: still running"));
@@ -1594,7 +1594,7 @@ const FAQ = [
   ["How do I send a job to the queue?", "From a chat (Claude Code, OMP, OpenCode), with the model-router MCP tool submit, then result to read the answer. From a terminal: model-router batch submit \"…\"."],
   ["Where does my job run?", "On Strata, the shared local model server, or on Lemonade, a second local server, whichever has a model good enough for the task. Lemonade runs only while Strata has no model, so when several jobs do best on a Lemonade model, the queue takes a short turn: Strata and AI Git Bot wait (at most 10 min), then Strata comes back."],
   ["Why did my job run on Lemonade instead of Strata?", "AI Model Lab scored a Lemonade model best for its task, and enough such jobs were waiting while Strata was idle, so the queue switched to Lemonade for a short turn. Strata came back right after."],
-  ["Why is my job waiting?", "Strata answers one request at a time and everyone takes turns: batch jobs, AI Git Bot reviews, a CI runner and model switches. The header shows who is using it; a job may also wait for a model that isn't loaded."],
+  ["Why is my job waiting?", "Strata answers one request at a time and everyone takes turns: batch jobs, AI Git Bot reviews, other relay clients and model switches. The header shows who is using it; a job may also wait for a model that isn't loaded."],
   ["When does a job go to the cloud?", "Only if it was submitted with cloud_ok, and no local model fits it or it has waited 5 minutes. Its prompt and files then leave this PC (NVIDIA first, then OpenRouter)."],
   ["Why was my job refused?", "Some tasks are turned away on purpose. Code reviews are refused because local models found at most 3 of 10 real bugs in testing; ask Claude for reviews."],
   ["How do I carry work on from a job?", "After a job finishes, the same model writes a handoff note. Submit the follow-up with continue_from set to that job's id, once the id has come back; it then waits for the job and runs with its note and answer first."],

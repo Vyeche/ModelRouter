@@ -965,7 +965,7 @@ class Dashboard(unittest.TestCase):
         self.port = self.remote.server_address[1]
         th.Thread(target=self.remote.serve_forever, daemon=True).start()
         import socket
-        try:   # some CI sandboxes (a CI runner) can't reach their own loopback: say so instead of timing out
+        try:   # some CI sandboxes can't reach their own loopback: say so instead of timing out
             socket.create_connection(("127.0.0.1", self.port), timeout=3).close()
         except OSError as e:
             self.tearDown()
