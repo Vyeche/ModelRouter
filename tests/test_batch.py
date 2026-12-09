@@ -561,6 +561,11 @@ class BatchUnits(unittest.TestCase):
                                ("fetch_content", {"url": "file:///etc/passwd"}), ("health_check", {})):
                 with self.assertRaises(tb.Denied):
                     srv.call(tool, args)
+            for url in ("http://127.0.0.1:8170/api/state", "http://localhost:8170/", "http://192.168.1.50:30068/",
+                        "http://100.64.0.1:30053/", "http://[::1]/", "http://10.0.0.1/", "http://box.local/"):
+                with self.assertRaises(tb.Denied):
+                    srv.call("fetch_content", {"url": url})          # never this PC, the LAN or the tailnet
+            self.assertIsNone(tb.public_url("https://93.184.215.14/"))
             self.assertEqual(sent(), [])
             out = srv.call("search", {"query": "a"})
             self.assertTrue(out.startswith("result of search"))

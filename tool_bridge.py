@@ -8,11 +8,14 @@ credentials, so nothing secret is stored here.
 
 Run `python3 tool_bridge.py list GROUP` to see what a group's server offers and what the allowlist lets through.
 """
+import ipaddress
 import json
 import os
 import queue
 import re
+import socket
 import subprocess
+import urllib.parse
 import sys
 import threading
 import time
@@ -79,6 +82,26 @@ def groups():
     return {k: v["about"] for k, v in GROUPS.items()}
 
 
+def public_url(url):
+    """None if url is an http(s) URL whose host resolves only to public addresses, else why not. Keeps web jobs
+    off this PC, the LAN and the tailnet (the batch dashboard on localhost holds other jobs' prompts and answers)."""
+    u = urllib.parse.urlsplit(str(url))
+    if u.scheme not in ("http", "https") or not u.hostname:
+        return "only http(s) URLs with a host name"
+    host = u.hostname.strip("[]")
+    try:
+        addrs = {ipaddress.ip_address(host)}
+    except ValueError:
+        if host == "localhost" or host.endswith((".localhost", ".local", ".lan", ".internal", ".ts.net", ".home.arpa")):
+            return f"{host} is a local name"
+        try:
+            addrs = {ipaddress.ip_address(a[4][0].split("%")[0]) for a in socket.getaddrinfo(host, None)}
+        except (OSError, ValueError):
+            return f"{host} does not resolve"
+    bad = [str(a) for a in addrs if not a.is_global]
+    return f"{host} is a local or private address ({', '.join(sorted(bad)[:3])})" if bad else None
+
+
 def check(group, tool, args):
     """Raise Denied unless this call is allowed. Returns the arguments to send."""
     g = GROUPS.get(group)
@@ -97,6 +120,10 @@ def check(group, tool, args):
             raise Denied(f"{tool}: {k}={str(v)[:80]!r} is not allowed")
         if isinstance(rule, (set, frozenset)) and v not in rule:
             raise Denied(f"{tool}: {k}={str(v)[:80]!r} is not allowed")
+    if group == "web" and tool == "fetch_content":
+        why = public_url(args.get("url"))
+        if why:
+            raise Denied(f"fetch_content: {why}; web jobs read public pages only")
     if group == "gitea":
         owner = args.get("owner") or args.get("org")
         if owner not in GITEA_OWNERS:
