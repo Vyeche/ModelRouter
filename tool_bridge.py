@@ -168,6 +168,8 @@ class Server:
         for k, v in g["env"].items():
             if v != "inherit":
                 env[k] = v
+        # a second layer: MCP servers that honour these variables start read-only, whatever the allowlist says
+        env.update(TRUENAS_ACCESS="read", PORTAINER_ACCESS="read")
         self.group, self.timeout, self._id = group, timeout, 0
         self.proc = subprocess.Popen(g["cmd"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                      stderr=subprocess.DEVNULL, env=env, text=True, bufsize=1)
