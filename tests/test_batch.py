@@ -585,7 +585,7 @@ class BatchUnits(unittest.TestCase):
             self.assertLessEqual(len(out), tb.MAX_RESULT_CHARS + 60)                  # results are cut
         self.assertEqual([c["name"] for c in sent()], ["search"])
         # Gitea: only the Public org, and never a write tool
-        for tool, args in (("list_org_repos", {"org": "Vye"}), ("get_file_contents", {"owner": "Vye", "repo": "x",
+        for tool, args in (("list_org_repos", {"org": "SomeUser"}), ("get_file_contents", {"owner": "SomeUser", "repo": "x",
                            "ref": "main", "path": "a"}), ("search_issues", {"query": "x"}), ("issue_write", {}),
                            ("create_or_update_file", {"owner": "Public"})):
             with self.assertRaises(tb.Denied):
@@ -701,7 +701,7 @@ class BatchUnits(unittest.TestCase):
             self.assertIn("cloud_ok", r["error"])
             r = bq.submit("Please do a code review of this diff.", "unit", task="code")
             self.assertEqual(r["status"], "refused")            # nor by calling them something else
-            # With cloud_ok a review goes to the cloud and nowhere else, so it shows in the queue (Vye 2026-12-08).
+            # With cloud_ok a review goes to the cloud and nowhere else, so it shows in the queue.
             for r in (bq.submit("Please do a code review of this diff.", "unit", cloud_ok=True),
                       bq.submit("x", "unit", task="review", cloud_ok=True)):
                 self.assertEqual((r["status"], r["task"], r["fits"]), ("waiting", "review", {}))
@@ -870,7 +870,7 @@ class BatchUnits(unittest.TestCase):
         m.update(tries=bq.DEAD_TURN_TRIES, next_try=0)
         with open(bq._marker_path(), "w") as f:
             json.dump(m, f)
-        bq.finish_dead_turn()                    # given up: left for Vye
+        bq.finish_dead_turn()                    # given up: left for the user
         self.assertEqual(sum(l.startswith("strata-model nothing") for l in open(log)), 1)
 
     def test_live_turn_lock_stops_the_dead_turn_finisher(self):

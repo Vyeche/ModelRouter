@@ -14,7 +14,7 @@ one after another, each taking a turn in strata-gate so it never overlaps a swit
     model-router batch cancel ID                             -> stop a job (only that job's worker)
 
 Rules:
-- It never switches models, except for its own batched Lemonade turn (lemonade_turn, Vye 2026-12-08). Strata jobs
+- It never switches models, except for its own batched Lemonade turn (lemonade_turn, 2026-12-08). Strata jobs
   go to the model Strata has loaded; Lemonade jobs name
   the exact model Lemonade reports as loaded (any other name would make Lemonade load it) and go through the
   lemonade-strata-proxy port, which refuses while Strata has a model.
@@ -262,7 +262,7 @@ def match(prompt, images, extra_chars, lab=None, policy=None, task=None, cloud_o
     policy = policy or _policy()
     guess, ctx, why = mr.classify(prompt, images, extra_chars)
     # A task refused locally (code review) may still run in the cloud, if the sender allowed the cloud: it then
-    # goes there and nowhere else (fits {}), so it shows in the queue like any other job (Vye, 2026-12-08).
+    # goes there and nowhere else (fits {}), so it shows in the queue like any other job (2026-12-08).
     cloud_only = set(policy.get("cloud_only_tasks") or [])
     for t in (guess, task):
         if t in policy.get("refuse_tasks", {}):
@@ -1031,7 +1031,7 @@ def omp_cmd():
     return os.environ.get("MODEL_ROUTER_OMP") or shutil.which("omp") or "omp"
 
 
-# omp's own system prompt is a whole coding agent's; a cloud job needs only this (Vye, 2026-12-08).
+# omp's own system prompt is a whole coding agent's; a cloud job needs only this (2026-12-08).
 CLOUD_SYSTEM = ("You are a careful assistant answering one self-contained task. You have no tools and no other "
                 "context: work only from the text you are given, say so if something needed is missing, and answer "
                 "directly without preamble.")
@@ -1305,7 +1305,7 @@ def _median_run_s(default):
 def lemonade_plan(jobs, state, policy, now=None, idle_for=0):
     """Whether to take a Lemonade turn now, from the lab scores and the queue's own stats, or None.
     Jobs that only Lemonade models fit vote for their best one. Go when either
-      - batch_min of them wait and Strata has had nothing else to do for idle_s (Vye's choice, 2026-12-08: a pure
+      - batch_min of them wait and Strata has had nothing else to do for idle_s (chosen 2026-12-08: a pure
         time-saving rule would need about 38 quick jobs at once, so Lemonade would never run), or
       - a job nothing on Strata can do has waited lonely_wait_s.
     The time saved against the swap cost is still worked out and logged with each turn.
@@ -1482,7 +1482,7 @@ def _finish_dead_turn(m):
 
 
 def lemonade_turn(key):
-    """One Lemonade turn, in its own process (the dispatcher waits for it like a local job). Vye's rule
+    """One Lemonade turn, in its own process (the dispatcher waits for it like a local job). The rule
     (2026-12-08): the queue may batch Lemonade work; AI Git Bot and other Strata callers wait on the gate meanwhile.
     Holds one strata-gate switch: stops Strata's model, starts lemond and loads the model, runs the jobs one at a
     time until max_s - restore_s, then always unloads, stops lemond and starts Strata's model again (in its own
@@ -1642,7 +1642,7 @@ def queue_text(who=None):
     lt = last_turn()
     if lt:
         out.append(f"Last Lemonade turn: {lt.get('model')}, {len(lt.get('ran') or [])} job(s), {lt.get('outcome')}"
-                   + ("" if lt.get("restored", True) else " — STRATA DID NOT COME BACK; tell Vye"))
+                   + ("" if lt.get("restored", True) else " — STRATA DID NOT COME BACK; check it by hand"))
     return "\n".join(out)
 
 

@@ -48,7 +48,7 @@ MCP_CMDS = _mcp_commands()
 # Each group: one server, the tools it may use, and a check on each tool's arguments.
 # "args": {name: rule}; a rule is a set of allowed values, a regex string, or None (any value).
 # Arguments not listed are refused, so a new write flag in a server update is refused until added here.
-GITEA_OWNERS = {"Public"}          # private repos stay out until Vye says otherwise
+GITEA_OWNERS = {"Public"}          # private repos stay out unless you add them here
 
 GROUPS = {
     "web": {
