@@ -550,10 +550,10 @@ PAGE = r"""<!DOCTYPE html>
 <style>
 :root {
   --bg: #1b1b1b; --panel: #242424; --panel-2: #2b2b2b; --line: #383838; --line-2: #464646;
-  --text: #e8e8e8; --muted: #a9a9a9; --faint: #8a8a8a;
+  --text: #e8e8e8; --muted: #a9a9a9; --faint: #9a9a9a;
   --accent: #e67e00; --accent-soft: rgba(230,126,0,.14); --accent-text: #ffa53d; --on-accent: #1b1b1b;
   --ok: #6cc788; --ok-soft: rgba(108,199,136,.13);
-  --bad: #f07a6e; --bad-soft: rgba(240,122,110,.13);
+  --bad: #f07a6e; --bad-text: #f58a7f; --bad-soft: rgba(240,122,110,.13);
   --wait: #9fb4d6; --wait-soft: rgba(159,180,214,.12);
   --relay: #c49be8; --switch: #e8c76a;
   --radius: 10px;
@@ -581,12 +581,13 @@ h1 { margin: 0; font-size: 1.2rem; font-weight: 600; letter-spacing: -.01em; }
 .srv.on .dot { background: var(--accent); box-shadow: 0 0 0 3px rgba(230,126,0,.22); }
 .fresh { font-size: .82rem; color: var(--faint); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .fresh.stale { color: var(--bad); }
+body.stale main, body.stale .servers { opacity: .55; filter: saturate(.4); transition: opacity .3s, filter .3s; }
 
 main { max-width: 1240px; margin: 0 auto; padding: 24px 24px 64px; display: grid; gap: 28px;
   grid-template-columns: minmax(0, 1fr) 340px; align-items: start; }
-@media (max-width: 960px) { main { grid-template-columns: minmax(0, 1fr); } aside { position: static; } }
+@media (max-width: 960px) { main { grid-template-columns: minmax(0, 1fr); } aside { position: static; } .top { position: static; } }
 @media (max-width: 640px) {
-  .srv.strata .m { display: none; } .top-in { gap: 10px 16px; padding: 12px 16px; } main { padding: 16px 16px 48px; }
+  .srv.strata .m, .srv.cloud .m { display: none; } .top-in { gap: 10px 16px; padding: 12px 16px; } main { padding: 16px 16px 48px; }
   .servers { order: 3; flex-basis: 100%; } .fresh { margin-left: auto; }
 }
 
@@ -621,16 +622,18 @@ h2 { margin: 0 0 10px; font-size: .95rem; font-weight: 600; color: var(--text); 
 .s-running { color: var(--accent-text); background: var(--accent-soft); }
 .s-running::before { animation: ring 1.4s ease-out infinite; }
 .s-done { color: var(--ok); background: var(--ok-soft); }
-.s-failed, .s-expired { color: var(--bad); background: var(--bad-soft); }
+.s-failed, .s-expired { color: var(--bad-text); background: var(--bad-soft); }
 .s-refused, .s-cancelled { color: var(--muted); background: rgba(255,255,255,.06); }
 @keyframes ring { 0% { box-shadow: 0 0 0 0 rgba(255,165,61,.5); } 100% { box-shadow: 0 0 0 6px rgba(255,165,61,0); } }
-@media (prefers-reduced-motion: reduce) { .s-running::before { animation: none; } * { transition: none !important; } }
+@media (prefers-reduced-motion: reduce) { .s-running::before { animation: none; } *, *::after { transition: none !important; }
+  .job.flash > .row { animation: none; } }
 
 .btn { background: transparent; border: 1px solid var(--line-2); border-radius: 7px; padding: 4px 10px;
   font-size: .8rem; color: var(--text); cursor: pointer; transition: border-color .15s ease-out, background .15s ease-out; }
 .btn:hover:not(:disabled) { border-color: var(--accent); background: var(--accent-soft); }
 .btn.danger:hover:not(:disabled) { border-color: var(--bad); background: var(--bad-soft); }
 .btn:disabled { opacity: .35; cursor: default; }
+@media (pointer: coarse) { .btn { min-height: 40px; min-width: 40px; } .limits select { min-height: 40px; } }
 .btn.icon { padding: 4px 6px; line-height: 0; }
 .btn.icon svg { width: 14px; height: 14px; stroke: currentColor; fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .acts { display: flex; gap: 6px; }
@@ -647,11 +650,11 @@ h3.h { margin: 0 0 10px; font-size: .95rem; font-weight: 600; color: var(--text)
 
 .detail { padding: 4px 16px 16px 134px; display: grid; gap: 12px; }
 @media (max-width: 640px) {
-  .row { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "s r" "m m"; gap: 8px 12px; padding: 12px 14px; }
+  .row { grid-template-columns: minmax(0, 1fr); grid-template-areas: "s" "m" "r"; gap: 8px; padding: 12px 14px; }
   .row > :nth-child(1) { grid-area: s; display: flex; align-items: center; gap: 8px; }
   .row > :nth-child(1) .place { margin-top: 0; }
   .row > :nth-child(2) { grid-area: m; }
-  .row > .right { grid-area: r; }
+  .row > .right { grid-area: r; flex-wrap: wrap; white-space: normal; justify-content: space-between; row-gap: 8px; }
   .detail { padding-left: 14px; padding-right: 14px; }
 }
 .detail h3 { margin: 0 0 4px; font-size: .78rem; font-weight: 600; color: var(--muted); }
@@ -671,15 +674,16 @@ pre { margin: 0; padding: 12px 14px; background: var(--bg); border: 1px solid va
 .md li > pre { margin: 6px 0 4px; } .md pre code { background: none; padding: 0; }
 .md blockquote { padding-left: 12px; border-left: 3px solid var(--line-2); color: var(--muted); }
 .md table { border-collapse: collapse; font-size: .86rem; display: block; overflow-x: auto; }
-.md th, .md td { border: 1px solid var(--line); padding: 4px 8px; text-align: left; vertical-align: top; }
+.md th, .md td { border: 1px solid var(--line); padding: 4px 8px; text-align: left; vertical-align: top;
+  overflow-wrap: normal; min-width: 6ch; }
 .md th { background: var(--panel-2); font-weight: 600; }
 .md hr { border: 0; border-top: 1px solid var(--line); margin: 12px 0; }
 .ans-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
 .linkish { background: none; border: 0; padding: 4px 0; font: inherit; font-size: .78rem; color: var(--accent-text); cursor: pointer; }
 .linkish:hover { text-decoration: underline; }
 .linkish:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 3px; }
-.err { color: var(--bad); }
 .note { margin: 0; font-size: .84rem; color: var(--muted); overflow-wrap: anywhere; }
+.err, .note.err { color: var(--bad); }
 .calls { margin: 0; padding-left: 1.4em; display: grid; gap: 4px; font-size: .84rem; }
 .calls .mono { overflow-wrap: anywhere; }
 .meta > span, .banner { overflow-wrap: anywhere; min-width: 0; }
@@ -698,7 +702,8 @@ pre { margin: 0; padding: 12px 14px; background: var(--bg); border: 1px solid va
 .limits select:disabled { opacity: .5; cursor: progress; }
 .limits select.off { color: var(--muted); }
 .lim-note { margin: 10px 0 0; }
-aside { display: grid; grid-template-columns: minmax(0, 1fr); gap: 24px; position: sticky; top: 76px; min-width: 0; }
+aside { display: grid; grid-template-columns: minmax(0, 1fr); gap: 24px; position: sticky; top: 76px; min-width: 0;
+  max-height: calc(100vh - 92px); overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--line-2) transparent; }
 .box { border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); padding: 14px 16px; }
 .box h2 { margin-bottom: 8px; }
 .bars { display: grid; gap: 10px; }
@@ -892,7 +897,7 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
 <div id="banner" class="banner" role="alert" hidden></div>
 <main id="v-queue">
   <section aria-labelledby="jobs-h">
-    <h2 id="jobs-h" hidden>Jobs</h2>
+    <h2 id="jobs-h" class="sr-only">Jobs</h2>
     <p class="today" id="today"></p>
     <section class="box lemon-ready" id="lemon-ready" hidden aria-live="polite"></section>
     <div class="tabs" role="tablist" id="tabs"></div>
@@ -1076,10 +1081,36 @@ function renderServers() {
         nas.off ? el("span", {class: "c", text: "off"}) :
         name ? el("b", {text: name}) : el("span", {class: "c", text: "no model loaded"})));
   }
+  box.append(cloudChip());
   if (data.model_id && !data.loaded_key)
     box.append(el("div", {class: "srv"}, "Not in the lab data: only jobs with an unclear task run"));
 }
 
+const PROVIDER = {nvidia: "NVIDIA", openrouter: "OpenRouter"};
+function cloudChip() {
+  // The cloud lane: which model is tried first (skipping any sitting out), how many cloud jobs run now, and the limit.
+  const skips = data.cloud_skips || {}, order = data.cloud_order || [];
+  const next = order.find(m => !(m in skips)) || null;
+  const running = data.jobs.filter(j => j.status === "running" && j.ran_on && j.ran_on.server === "nvidia");
+  const waiting = data.jobs.filter(j => j.status === "waiting" && j.cloud_ok).length;
+  const limit = data.settings && Number.isInteger(data.settings.cloud_parallel) ? data.settings.cloud_parallel : null;
+  const prov = next ? (PROVIDER[next.split("/")[0]] || next.split("/")[0]) : "";
+  const model = next ? next.split("/").pop() : "";
+  let cls = "srv cloud", state;
+  if (limit === 0) { cls += " down"; state = "off"; }
+  else if (running.length) { cls += " busy"; state = running.length + (limit ? " of " + limit : "") + " running"; }
+  else if (!next) { cls += " down"; state = "every model sitting out"; }
+  else { cls += " free"; state = "idle"; }
+  return el("div", {class: cls,
+      title: "The cloud: jobs whose sender allowed it (cloud_ok) go here when no local model fits or they have waited 5 minutes. " +
+        (limit === 0 ? "Turned off under Limits. " : limit ? "Up to " + limit + " at once (Limits). " : "") +
+        (next ? "Tried first: " + next + ". " : "") +
+        (running.length ? "Running now: " + running.map(j => j.description).join("; ") + ". " : "") +
+        (waiting ? waiting + " waiting job" + (waiting > 1 ? "s allow" : " allows") + " the cloud." : "")},
+    el("span", {class: "dot"}), "Cloud", el("span", {class: "sep"}), el("span", {class: "state", text: state}),
+    next && limit !== 0 ? el("span", {class: "sep m"}) : null,
+    next && limit !== 0 ? el("b", {class: "m", text: (prov ? prov + " · " : "") + model}) : null);
+}
 function counts() {
   const c = {active: 0, finished: 0, all: data.jobs.length};
   for (const j of data.jobs) OPEN.has(j.status) ? c.active++ : c.finished++;
@@ -1168,7 +1199,7 @@ function actions(j) {
 }
 
 function where(j) {
-  if (j.status === "waiting") return ["Waiting for", j.waiting_for || "a model"];
+  if (j.status === "waiting") return j.waiting_for ? ["Waiting for", j.waiting_for, true] : ["Waiting for", "a model that fits", true];
   if (j.ran_on && j.ran_on.server) return [j.status === "running" ? "Running on" : "Ran on",
     (j.ran_on.model || "") + " (" + j.ran_on.server + ")"];
   return null;
@@ -1293,7 +1324,7 @@ function jobRow(j) {
   // a finished job shows its run time; time spent in line is in the tooltip (it can be much longer)
   const ran = j.started && j.finished ? dur(j.started, j.finished) : "", waited = j.started ? dur(j.created, j.started) : "";
   const runFor = j.status === "running" && j.started ? serverNow() - j.started : 0, long = runFor > 1800;
-  const time = j.status === "running" && j.started ? "running " + secs(runFor) : OPEN.has(j.status) ? "waiting " + secs(serverNow() - j.created)
+  const time = j.status === "running" && j.started ? "running " + secs(runFor) + (long ? " · may be stuck" : "") : OPEN.has(j.status) ? "waiting " + secs(serverNow() - j.created)
     : !j.finished ? "" : ran ? "ran " + ran + " · " + ago(j.finished) : ago(j.finished);
   const timeTip = long ? "Running far longer than jobs usually take; it may be stuck. Cancel it and run it again if this doesn't change."
     : OPEN.has(j.status) ? "Submitted " + ago(j.created) : ran ? "Waited " + waited + " in line, then ran " + ran + "." : "";
@@ -1307,7 +1338,7 @@ function jobRow(j) {
       el("div", {class: "meta"},
         el("span", {class: "clip", title: j.who}, el("span", {class: "k"}, "by "), j.who),
         j.task ? el("span", {class: "clip", title: j.task}, el("span", {class: "k"}, "task "), j.task) : el("span", {class: "k", text: "any model"}),
-        w ? el("span", {}, el("span", {class: "k"}, w[0] + " "), el("span", {class: "mono", text: w[1]})) : null,
+        w ? el("span", {}, el("span", {class: "k"}, w[0] + " "), w[2] ? el("span", {text: w[1]}) : el("span", {class: "mono", text: w[1]})) : null,
         j.tools ? el("span", {title: "May call read-only " + j.tools + " tools (runs on Strata only)"},
           el("span", {class: "k"}, "tools "), j.tools + (j.tool_calls.length ? " · " + j.tool_calls.length + " call" + (j.tool_calls.length > 1 ? "s" : "") : "")) : null,
         j.external ? el("span", {class: "k", title: "A cloud call made outside the queue (for example guided mode's reviewer), recorded here so every cloud use shows", text: "ran outside the queue"})
@@ -1381,10 +1412,10 @@ function fillJobs(box) {
   for (const j of list) box.append(jobRow(j));
 }
 
-const shortWho = (w) => (w || "").replace(/ \(batch\)$/, "").replace(/^AI Gitbot\b/i, "AI Git Bot");
+const shortWho = (w) => (w || "").replace(/ \(batch(, [^)]*)?\)$/, "").replace(/^AI Gitbot\b/i, "AI Git Bot");
 function kindOf(r) {
   if (r.kind === "switch" || r.kind === "hold") return "switch";
-  return /\(batch\)$/.test(r.who || "") ? "batch" : "relay";
+  return /\(batch(, [^)]*)?\)$/.test(r.who || "") ? "batch" : "relay";
 }
 const KIND_NAME = {batch: "batch job", relay: "other caller (AI Git Bot, other relay clients)", switch: "model switch"};
 function renderGate() {
@@ -1532,10 +1563,13 @@ function renderSide() {
 // Two kinds of message share the banner: a failed refresh (cleared by the next good one) and a failed action
 // (kept for 10 s, or until dismissed, so a refresh can't wipe it before it's read).
 let fetchMsg = "", actMsg = "", actTimer = null;
+let bannerShown = null;
 function showBanner() {
-  const b = $("banner"), msg = actMsg || fetchMsg;
+  const b = $("banner"), msg = actMsg || fetchMsg, key = msg + (actMsg ? "|act" : "");
+  if (key === bannerShown) return;
+  bannerShown = key;
   b.replaceChildren(msg); b.hidden = !msg;
-  if (actMsg) b.append(" ", el("button", {class: "link", type: "button", text: "Dismiss",
+  if (actMsg) b.append(" ", el("button", {class: "link", type: "button", text: "Dismiss", "data-k": "dismiss",
     onclick: () => { actMsg = ""; clearTimeout(actTimer); showBanner(); }}));
 }
 function alertBanner(msg) { fetchMsg = msg; showBanner(); }
@@ -1546,6 +1580,14 @@ function fromHash() {
   else { view = "queue"; tab = (h === "finished" || h === "all") ? h : "active"; }
 }
 function render(force) {
+  const act = document.activeElement, focusKey = act && act !== document.body && act.dataset ? act.dataset.k : null;
+  renderAll(force);
+  if (focusKey && (!document.activeElement || document.activeElement === document.body)) {   // its control was redrawn
+    const n = document.querySelector('[data-k="' + CSS.escape(focusKey) + '"]');
+    if (n) n.focus({preventScroll: true});
+  }
+}
+function renderAll(force) {
   const hash = view !== "queue" ? view : tab === "active" ? "" : tab;
   if (location.hash.slice(1) !== hash) history.replaceState(null, "", hash ? "#" + hash : location.pathname + location.search);
   for (const v of ["queue", "stats", "help"]) $("v-" + v).hidden = view !== v;
@@ -1593,7 +1635,7 @@ function stamp(t, step) {
 }
 function renderStats() {
   const S = data.stats || {}, w = S[range] || {}, b = w.buckets || {rows: []}, rows = b.rows;
-  $("range").replaceChildren(...RANGES.map(([k, label], i) => el("button", {type: "button", "aria-pressed": String(range === k),
+  $("range").replaceChildren(...RANGES.map(([k, label], i) => el("button", {type: "button", "data-k": "range:" + k, "aria-pressed": String(range === k),
     title: label + " (key " + (i + 1) + ")", onclick: () => setRange(k)}, label)));
   $("st-sub").textContent = (range === "all" && S.since ? "Everything since " + new Date(S.since * 1000).toLocaleDateString([], {month: "long", day: "numeric", year: "numeric"})
     : "Finished jobs in the last " + (range === "day" ? "24 hours" : "7 days")) + ": " + (w.total || 0) + " in all, from " + (w.callers || 0) +
@@ -1762,6 +1804,8 @@ function tick() {
   f.dataset.tip = s > 15 ? "The page can't reach the dashboard server. Check that model-router-dashboard is running."
                          : "The page refreshes every 4 seconds while it is open.";
   f.classList.toggle("stale", s > 15);
+  document.body.classList.toggle("stale", s > 15);
+  for (const m of document.querySelectorAll("main")) m.inert = s > 15;   // no clicks or keys on out-of-date controls
 }
 function schedule() { clearInterval(timer); timer = setInterval(() => { if (!document.hidden) refresh(); else tick(); }, 4000); }
 document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
