@@ -187,6 +187,14 @@ def _settle(job):
     if job.get("status") == "done" and job.get("handoff_pending") and not _alive(job.get("pid")):
         job = update(job["id"], handoff=plain_note(job, job.get("answer") or "", why="the worker stopped"),
                      handoff_pending=False)
+    d = job.get("draft")
+    if job.get("status") == "waiting" and isinstance(d, dict) and now - (d.get("at") or now) > REDO_WAIT_S \
+            and (load(job["id"]) or {}).get("status") == "waiting":       # read again: the dispatcher may just have started it
+        # No stronger model took the redo in time: the helper's draft is the answer, and says so.
+        ro = dict(d.get("ran_on") or {})
+        ro["notes"] = list(ro.get("notes") or []) + [DRAFT_KEPT_NOTE]
+        job = update(job["id"], status="done", answer=d.get("answer") or "", finished=now, ran_on=ro, draft=dict(d, kept=True),
+                     handoff=plain_note(job, d.get("answer") or "", ro, why="the first draft was kept"), handoff_pending=False)
     if job.get("status") == "waiting" and now - job.get("created", now) > MAX_WAIT_S:
         job = update(job["id"], status="expired", finished=now,
                      error=f"no suitable model was loaded within {MAX_WAIT_S // 3600} h ({job.get('waiting_for')})")
@@ -207,7 +215,27 @@ def stats_line(job):
             "handed_back": bool(job.get("provider_skipped")), "context": job.get("context"),
             "tok_s": (job.get("prov_live") or {}).get("tok_s") if ran.get("server") == "provider" else None,
             "rating": (job.get("rating") or {}).get("score"), "rating_reason": (job.get("rating") or {}).get("reason"),
-            "difficulty": job.get("difficulty"), "difficulty_by": job.get("difficulty_by")}
+            "difficulty": job.get("difficulty"), "difficulty_by": job.get("difficulty_by"),
+            # The second look at a helper's answer (fixed words only), so later marks can score the look itself.
+            "look": _look_word(job), "checks": ",".join((job.get("second_look") or {}).get("checks") or []) or None,
+            "draft_server": _draft(job).get("server"), "draft_model": _draft(job).get("model"),
+            "draft_kept": bool((job.get("draft") or {}).get("kept"))}
+
+
+def _look_word(job):
+    """The second look's verdict on the answer this job ended with. A draft that a stronger model redid is counted
+    through draft_server and draft_model instead: the look was at the draft, not at the final answer."""
+    if _draft(job) and not (job.get("draft") or {}).get("kept"):
+        return None
+    v = (job.get("second_look") or {}).get("verdict")
+    return v if v in ("pass", "fail") else None
+
+
+def _draft(job):
+    """Who wrote the first draft of a job that was handed on for a redo (server, model), or {}."""
+    d = job.get("draft")
+    ro = d.get("ran_on") if isinstance(d, dict) else None
+    return ro if isinstance(ro, dict) else {}
 
 
 RATING_REASONS = ("correct", "partly", "wrong", "made_things_up", "missed_the_point", "false_finding", "empty",
@@ -279,14 +307,7 @@ def other_route(job, qs, policy):
     """Whether a waiting job can still run somewhere besides a helper lane (the Ollama box as a fallback, an added
     server): a model on this PC fits it, or the cloud may take it. Without one, a poorly marked helper still
     gets the job: a weak answer beats none."""
-    models = policy.get("models") or {}
-    here = lambda keys: isinstance(keys, dict) and any(      # a key the policy doesn't know is not a route
-        isinstance(models.get(k), dict) and models[k].get("server") in ("strata", "lemonade") for k in keys)
-    # fits can name the Ollama box's own model: that is the helper itself, not another route
-    if job.get("fits") is None or here(job.get("fits")) or here(job.get("fallback")):
-        return bool(qs.get("pc"))
-    return bool(job.get("cloud_ok") and not job.get("images") and not qs.get("local_only") and cloud_cap(qs)
-                and cloud_models(job.get("task"), policy, qs, job))
+    return bool(redo_route(job, qs, policy))
 
 
 def held_back(weak, server, model, job, qs, policy):
@@ -333,13 +354,16 @@ def field_stats(records=None, policy=None):
     server, model and task. Counts, times and marks only: never a prompt, an answer, a sender, a job id or an
     added server's name or address. lab_key is the lab's model key when the model is one the policy knows."""
     policy = policy or _policy()
-    groups = {}
+    groups, redone = {}, {}
     for r in (stats_records() if records is None else records):
         if not isinstance(r, dict) or r.get("external") or not isinstance(r.get("model"), str) or not r["model"] \
                 or r.get("status") == "cancelled":
             continue
         server = "cloud" if r.get("server") == "nvidia" else r.get("server")
         groups.setdefault((server, r["model"], r.get("task")), []).append(r)
+        if isinstance(r.get("draft_model"), str) and not r.get("draft_kept"):       # a draft a stronger model redid
+            k = (r.get("draft_server"), r["draft_model"], r.get("task"))
+            redone[k] = redone.get(k, 0) + 1
     rows = []
     for (server, model, task), rs in sorted(groups.items(), key=lambda kv: tuple(str(x) for x in kv[0])):
         done = [r for r in rs if r.get("status") == "done"]
@@ -369,6 +393,10 @@ def field_stats(records=None, policy=None):
                      "rated": len(marks), "rating_avg": round(sum(marks) / len(marks), 2) if marks else None,
                      "ratings": {str(n): marks.count(n) for n in range(1, 11) if marks.count(n)},
                      "reasons": reasons,
+                     # second looks at this model's answers: passed, failed (answer kept), and drafts redone elsewhere
+                     "looks": {"pass": sum(1 for r in rs if r.get("look") == "pass"),
+                               "fail": sum(1 for r in rs if r.get("look") == "fail"),
+                               "redone": redone.get((server, model, task), 0)},
                      # marks by how hard the job looked: {level: [marks, average]}
                      "by_difficulty": {lv: [len(v), round(sum(v) / len(v), 1)] for lv in mr.DIFFICULTIES
                                        for v in [[r["rating"] for r in rs if isinstance(r.get("rating"), int)
@@ -657,7 +685,8 @@ CLOUD_WAITS = (120, 180, 300, 600)  # how long the dashboard lets one cloud mode
 SETTINGS_DEFAULTS = {"cloud_parallel": CLOUD_PARALLEL, "pc": True, "ollama": True, "codex": False, "opencode": False,
                      "cloud_wait": CLOUD_TIMEOUT, "chains": {}, "models": [], "local": {}, "cloud_after": CLOUD_AFTER_S,
                      "cloud_spread": True, "cloud_rounds": 3, "cloud_spill": 3, "cloud_ctx": {},
-                     "local_only": False, "spare": False, "learn": True}
+                     "local_only": False, "spare": False, "learn": True,
+                     "second_look": True, "redo": False}
 CLOUD_ROUNDS = (0, 1, 2, 3, 5, 10)    # times the whole cloud chain is tried for one job; 0 = no limit
 CLOUD_AFTERS = (0, 60, 120, 300, 600, 900)     # how long a job that allows the cloud waits for a local model first
 CLOUD_CTXS = (8192, 16384, 32768, 65536, 131072, 262144, 1048576)   # the Settings page's context sizes to pick from
@@ -770,7 +799,7 @@ def queue_settings():
     c = saved.get("cloud_parallel")
     if isinstance(c, int) and not isinstance(c, bool) and 0 <= c <= CLOUD_MAX:
         s["cloud_parallel"] = c
-    for k in ("pc", "ollama", "codex", "opencode", "cloud_spread", "local_only", "spare", "learn"):
+    for k in ("pc", "ollama", "codex", "opencode", "cloud_spread", "local_only", "spare", "learn", "second_look", "redo"):
         if isinstance(saved.get(k), bool):
             s[k] = saved[k]
     r = saved.get("cloud_rounds")
@@ -810,7 +839,8 @@ SETTING_NAMES = {"cloud_parallel": "Cloud jobs at once", "pc": "This PC's lane",
                  "cloud_after": "Wait before the cloud", "cloud_spill": "Going to the cloud sooner",
                  "cloud_spread": "Spreading cloud jobs", "cloud_rounds": "Cloud retries", "models": "Added cloud models",
                  "chains": "Cloud chains", "local": "Local model order", "cloud_ctx": "Cloud context sizes",
-                 "local_only": "Local only (privacy)", "spare": "Spare servers", "learn": "Learning from marks"}
+                 "local_only": "Local only (privacy)", "spare": "Spare servers", "learn": "Learning from marks",
+                 "second_look": "Second look at helper answers", "redo": "Redo answers that fail the second look"}
 
 
 def _history_path():
@@ -902,7 +932,7 @@ def _change_settings(changes):
         if k == "cloud_parallel":
             if isinstance(v, bool) or not isinstance(v, int) or not 0 <= v <= CLOUD_MAX:
                 raise ValueError(f"cloud jobs at once must be a whole number from 0 to {CLOUD_MAX}")
-        elif k in ("pc", "ollama", "codex", "opencode", "cloud_spread", "local_only", "spare", "learn"):
+        elif k in ("pc", "ollama", "codex", "opencode", "cloud_spread", "local_only", "spare", "learn", "second_look", "redo"):
             if not isinstance(v, bool):
                 raise ValueError(f"{k} must be on or off")
         elif k == "chains":
@@ -1002,8 +1032,8 @@ def ollama_settings(policy, qs=None):
 def runnable_on_ollama(job, loaded, policy, fallback=False):
     """(model name) if the Ollama box's loaded model can run this job, else None. Never another model: asking
     Ollama for a name it hasn't loaded makes it swap, under whoever else uses the Ollama box."""
-    if not loaded or job.get("think") or job.get("tools"):
-        return None
+    if not loaded or job.get("think") or job.get("tools") or job.get("helpers_off"):
+        return None                   # helpers_off: a helper's draft failed its second look; a stronger model redoes it
     fits = job.get("fits")
     for name in loaded:
         key = mr.loaded_key(name, policy)
@@ -1893,6 +1923,112 @@ _GATE = None
 
 class NoGate(RuntimeError):
     """strata-gate isn't installed (not: it's installed and broken)."""
+
+
+CHECK_WORDS = ("refused", "missing_input", "loop", "not_yes_no")
+_REFUSED = re.compile(r"^\W*(i('m| am) (sorry|unable|not able)|i (can ?not|can't|won't|am unable)|sorry,? (but )?i|"
+                      r"as an ai\b|i do not have the ability)", re.I)
+_MISSING = re.compile(r"\b(no (file|attachment|code|diff|document|text|content|image)s? (was|were|has been|is|are) "
+                      r"(provided|attached|included|given|visible)|you (have not|haven't|did not|didn't) (provided?|attach(ed)?|"
+                      r"included?|shared?|pasted?)|(don't|do not|cannot|can't) see (the|any|an) (file|attachment|code|diff|"
+                      r"document|content)|please (provide|share|paste|attach) the (file|code|diff|document|content|text))", re.I)
+
+
+def answer_checks(job, answer):
+    """Free checks on an answer, with no model call: a list of fixed words (CHECK_WORDS), empty when nothing
+    stands out. They look at shape only, never at whether the answer is right."""
+    text, found = str(answer or "").strip(), []
+    head = text[:1500]
+    if len(text) < 600 and _REFUSED.search(head):
+        found.append("refused")
+    if _MISSING.search(head):
+        found.append("missing_input")
+    lines = [ln.strip() for ln in text.splitlines() if len(ln.strip()) > 20]
+    if len(lines) >= 12 and len(set(lines)) <= len(lines) // 3:
+        found.append("loop")
+    if job.get("yesno") and not re.match(r"\W*(yes|no|unsure)\b", text, re.I):
+        found.append("not_yes_no")
+    return found
+
+
+SECOND_LOOK_WAIT_S = 20           # how long a second look may wait for Strata's turn; past it there is no verdict
+REDO_WAIT_S = 600                 # a draft handed on for a redo is kept as the answer if no redo came in this time
+SECOND_LOOK_ASK = (
+    "You are checking whether an ANSWER does the job a TASK asked for. Do not check whether its facts or code are "
+    "correct. Check only three things: it addresses the task that was asked; it is complete (not cut off part-way, "
+    "not a placeholder, not a refusal); it does not say that a file or input was missing. Reply with exactly one "
+    "line: PASS or FAIL, then a few words saying why.\n\n")
+DRAFT_KEPT_NOTE = "this is the first draft: it didn't pass a second look, and no stronger model was free to redo it in time"
+
+
+def second_look(job, answer):
+    """Ask the model on this PC (through strata-gate) whether a helper's answer does the job: {"verdict": "pass" |
+    "fail", "why": a few words}, or None when there is no verdict (no gate, Strata busy, an odd reply). It judges
+    'on task and complete', never 'correct': local models are too weak to review. Both texts stay on this PC."""
+    if os.environ.get("MODEL_ROUTER_SECOND_LOOK") == "off":
+        return None
+    try:
+        g = gate()
+        files = ""
+        for p in (job.get("files") or [])[:3]:
+            try:
+                files += f"\n--- {os.path.basename(p)} ---\n" + g._read(p, g.MAX_TEXT_BYTES).decode("utf-8", "replace")[:3000]
+            except (OSError, ValueError):
+                pass
+        ask = (SECOND_LOOK_ASK + "## TASK\n" + str(job.get("prompt") or "")[:6000]
+               + ("\n\n## FILES THE TASK CAME WITH (trimmed)" + files if files else "")
+               + "\n\n## ANSWER\n" + str(answer)[:24000] + "\n\n## Your one line (PASS or FAIL, then why)")
+        out = g.ask(ask, who="ModelRouter (second look)", max_tokens=60, wait=SECOND_LOOK_WAIT_S, timeout=90)
+    except Exception:             # no gate, Busy, a timeout, a model error: no verdict, the answer stands
+        return None
+    line = next((ln.strip() for ln in str(out or "").splitlines() if ln.strip()), "")
+    m = re.match(r"\W*(PASS|FAIL)\b\W*(.*)", line, re.I)
+    if not m:
+        return None
+    return {"verdict": m.group(1).lower(), "why": m.group(2).strip()[:160]}
+
+
+def redo_route(job, qs, policy):
+    """Where a waiting job can still run besides a helper lane: "pc" (a model on this PC fits it), "cloud" (the
+    job allows it and a cloud model is set up), or None."""
+    models = policy.get("models") or {}
+    here = lambda keys: isinstance(keys, dict) and any(      # a key the policy doesn't know is not a route
+        isinstance(models.get(k), dict) and models[k].get("server") in ("strata", "lemonade") for k in keys)
+    # fits can name the Ollama box's own model: that is the helper itself, not another route
+    if job.get("fits") is None or here(job.get("fits")) or here(job.get("fallback")):
+        return "pc" if qs.get("pc") else None
+    return "cloud" if (job.get("cloud_ok") and not job.get("images") and not qs.get("local_only") and cloud_cap(qs)
+                       and cloud_models(job.get("task"), policy, qs, job)) else None
+
+
+def look_over(job_id, asked, job, answer, ran_on):
+    """After a helper lane (the Ollama box, an added server) answers: the free checks, then a second look by the
+    model on this PC. Returns what was found (kept on the job and shown with the result), or "handed" when the
+    draft failed and the job went back to waiting for a stronger model ("Redo answers that fail" is on).
+    A failed look is not a mark: it never feeds weak_models."""
+    qs = queue_settings()
+    if not qs.get("second_look") or asked.get("draft"):
+        return None
+    found = answer_checks(asked, answer)
+    verdict = second_look(job, answer) if qs.get("pc") else None
+    if not found and not verdict:
+        return None
+    look = {"checks": found, "verdict": (verdict or {}).get("verdict"), "why": (verdict or {}).get("why"), "at": time.time()}
+    # "an input is missing" is the model's miss only when the job carried files; otherwise the sender left them out
+    bad = (look["verdict"] == "fail" or any(w in found for w in ("refused", "loop", "not_yes_no"))
+           or ("missing_input" in found and bool(asked.get("files"))))
+    look["failed"] = bad
+    named = asked.get("override") or {}                # the sender or the dashboard named a model: its answer stands
+    if bad and qs.get("redo") and not named.get("where") and not named.get("model"):
+        route = redo_route(asked, qs, _policy())
+        if route:
+            update(job_id, status="waiting", pid=None, ran_on=None, not_before=0, helpers_off=True, provider_skipped=True,
+                   second_look=look, draft={"answer": str(answer), "ran_on": ran_on, "at": time.time()},
+                   last_retry=f"{ran_on.get('server')}/{ran_on.get('model')}'s draft didn't pass a second look; "
+                              f"handed to {'this PC' if route == 'pc' else 'the cloud'} for a redo",
+                   **(dict(fits={}, cloud_not_before=0, **_unpin(asked)) if route == "cloud" else {}))
+            return "handed"
+    return look
 
 
 def gate():
@@ -2902,6 +3038,11 @@ def _run(job_id, where, model_id, think, inside_turn=None):
     job = load(job_id)
     if job.get("status") != "running":
         return 0
+    if job.get("difficulty") not in mr.DIFFICULTIES:
+        # Sent through a connector that started before levels existed: the worker has the current code.
+        level, hints = mr.difficulty(job.get("prompt"), job.get("context"), job.get("task"), job.get("think"),
+                                     job.get("yesno"), job.get("max_tokens"), len(job.get("images") or []))
+        job = update(job_id, difficulty=level, difficulty_by="guess", difficulty_why="; ".join(hints)[:200])
     asked = job
     notes = []
     try:
@@ -2944,6 +3085,12 @@ def _run(job_id, where, model_id, think, inside_turn=None):
         if where == "provider":
             started_on = load(job_id).get("ran_on") or {}
             ran_on.update({k: started_on.get(k) for k in ("provider", "name", "pc_lane")})
+        if where in ("ollama", "provider") and not asked.get("images") and not isinstance(answer, Cut):
+            look = look_over(job_id, asked, job, answer, ran_on)
+            if look == "handed":
+                return 0
+            if look:
+                update(job_id, second_look=look)
         want_note = not asked.get("yesno")
         if want_note and where in ("nvidia", "provider"):
             # A cloud job's note is made from the job itself: a second cloud call costs quota, and a follow-up job
@@ -3151,6 +3298,28 @@ def cancel(job_id, by="its sender"):
     return job
 
 
+CHECK_TEXT = {"refused": "it reads like a refusal", "missing_input": "it says a file or input was missing",
+              "loop": "it repeats itself", "not_yes_no": "it doesn't start with yes, no or unsure"}
+
+
+def look_lines(job):
+    """What the second look found, as lines for the sender. Quiet when the answer passed."""
+    look, d, out = job.get("second_look") or {}, job.get("draft") or {}, []
+    if not isinstance(look, dict) or not look.get("failed") and "missing_input" not in (look.get("checks") or []):
+        return out
+    why = [CHECK_TEXT[w] for w in look.get("checks") or [] if w in CHECK_TEXT]
+    if look.get("verdict") == "fail":
+        why.append("the model on this PC thinks it may not do the job" + (f" ({look['why']})" if look.get("why") else ""))
+    dro = d.get("ran_on") or {} if isinstance(d, dict) else {}
+    if dro and not d.get("kept") and job.get("status") == "done":
+        out.append(f"[second look: a first draft by {dro.get('model')} didn't pass ({'; '.join(why)}), so this answer is a redo]")
+    elif look.get("failed"):
+        out.append(f"[second look: {'; '.join(why)}. Check this answer before using it.]")
+    else:
+        out.append("[check: the answer says a file or input was missing, and the job named no files; send them with file_paths]")
+    return out
+
+
 def describe(job):
     took = ""
     if job.get("finished") and job.get("created"):
@@ -3181,6 +3350,7 @@ def describe(job):
         lines.append(f"[task: {job['task']} ({job.get('why')})]")
     if ro.get("notes"):
         lines.append("[" + "; ".join(ro["notes"]) + "]")
+    lines += look_lines(job)
     if job.get("tools"):
         tc = job.get("tool_calls") or []
         refused = sum(1 for c in tc if c.get("refused"))
