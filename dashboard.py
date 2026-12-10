@@ -470,6 +470,8 @@ def state():
         "backends": {k: bq.backend_ready(k) for k in bq.BACKENDS},
         "chains": {t: bq.cloud_chain(t, policy) for t in bq.CHAIN_TASKS},
         "cloud_known": bq.known_cloud_models(policy),
+        "cloud_afters": list(bq.CLOUD_AFTERS),
+        "cloud_rounds_choices": list(bq.CLOUD_ROUNDS),
         "pc": pc_stats(),
         "cloud_record": (rec := bq.cloud_record(policy)),
         "recommend": {t: bq.recommend_chain(t, policy, record=rec) for t in bq.CHAIN_TASKS},
@@ -588,7 +590,7 @@ class Handler(BaseHTTPRequestHandler):
             job_id = str(body.get("id") or "")
             action = "cancel" if self.path == "/api/cancel" else str(body.get("action") or "")
             if action == "cancel":
-                job = bq.cancel(job_id)
+                job = bq.cancel(job_id, by="the person watching the queue (on the dashboard)")
             elif action in ("top", "up", "down", "bottom"):
                 job = bq.move(job_id, action)
             elif action == "retry":
@@ -1033,6 +1035,11 @@ pre .nh.first { margin-top: 0; }
 @media (max-width: 640px) { .prow { grid-template-columns: 1fr; } }
 .step-label { font-size: .82rem; color: var(--text); overflow-wrap: anywhere; }
 .lflow .step { width: 210px; }
+.spread { display: flex; gap: 10px; align-items: flex-start; margin: 12px 0 2px; font-size: .86rem; cursor: pointer; }
+.spread.rounds { align-items: center; justify-content: space-between; }
+.spread.rounds select { flex: none; }
+.spread input { margin-top: 3px; accent-color: var(--accent); }
+.node .after { display: flex; gap: 6px; align-items: center; margin: 4px 0 2px; }
 .step-rec { font-size: .74rem; color: var(--faint); }
 .rec { margin-top: 14px; border: 1px solid rgba(230,126,0,.45); border-radius: 10px; background: var(--accent-soft); padding: 12px 14px; display: grid; gap: 8px; }
 .rec[hidden] { display: none; }
@@ -1241,7 +1248,7 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
       <div class="bars" id="pc-bars"></div>
     </div>
     <div class="box">
-      <h2>Limits <button class="info" type="button" data-tip="How many jobs each place may run at the same time. A change applies to the next job a place starts; jobs already running finish. The cloud only takes jobs whose sender allowed it (cloud_ok), when no local model fits them or they have waited 5 minutes. Each cloud model gets the wait set here before the next one is tried; Codex and OpenCode, when on, are tried after the others, with no tools and no files from this PC." aria-label="About Limits: How many jobs each place may run at the same time. A change applies to the next job a place starts; jobs already running finish. The cloud only takes jobs whose sender allowed it (cloud_ok), when no local model fits them or they have waited 5 minutes. Each cloud model gets the wait set here before the next one is tried; Codex and OpenCode, when on, are tried after the others, with no tools and no files from this PC."><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M8 7.2v4M8 4.9v.1"/></svg></button></h2>
+      <h2>Limits <button class="info" type="button" data-tip="How many jobs each place may run at the same time. A change applies to the next job a place starts; jobs already running finish. The cloud only takes jobs whose sender allowed it (cloud_ok), when no local model fits them or they have waited as long as Settings says (5 minutes unless changed). Each cloud model gets the wait set here before the next one is tried; Codex and OpenCode, when on, are tried after the others, with no tools and no files from this PC." aria-label="About Limits: How many jobs each place may run at the same time. A change applies to the next job a place starts; jobs already running finish. The cloud only takes jobs whose sender allowed it (cloud_ok), when no local model fits them or they have waited as long as Settings says (5 minutes unless changed). Each cloud model gets the wait set here before the next one is tried; Codex and OpenCode, when on, are tried after the others, with no tools and no files from this PC."><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M8 7.2v4M8 4.9v.1"/></svg></button></h2>
       <div class="limits">
         <label for="lim-cloud">Cloud</label><select id="lim-cloud" data-k="cloud_parallel"></select>
         <label for="lim-pc">This PC <span class="faint-note">Strata, Lemonade</span></label>
@@ -1351,6 +1358,14 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
       <div class="rec-b"><button class="btn primary" type="button" id="rec-use" data-k="rec-use">Use this order</button>
         <button class="btn" type="button" id="rec-close" data-k="rec-close">Close</button></div>
     </div>
+    <label class="spread"><input type="checkbox" id="spread" data-k="spread">
+      <span><b>Spread jobs across idle providers</b> <span class="side">When several cloud jobs run at once, each starts
+        on a provider that isn't busy (then follows the order below), so the queue moves faster. Off: every job starts at
+        step 1.</span></span></label>
+    <label class="spread rounds"><span><b>Cloud retries</b> <span class="side">Times the whole chain is tried for one
+      job, 10 minutes apart. Then a job only the cloud can do stops and tells its sender why; one a local model fits
+      waits for that model.</span></span>
+      <select id="rounds" data-k="rounds" aria-label="Cloud retries"></select></label>
     <ol class="flow" id="flow" aria-label="Cloud models in the order they are tried"></ol>
     <form class="add-model" id="add-form">
       <label for="add-model">Add a cloud model</label>
@@ -1515,7 +1530,7 @@ function cloudChip() {
   else if (!next) { cls += " down"; state = "every model sitting out"; }
   else { cls += " free"; state = "idle"; }
   return el("div", {class: cls,
-      title: "The cloud: jobs whose sender allowed it (cloud_ok) go here when no local model fits or they have waited 5 minutes. " +
+      title: "The cloud: jobs whose sender allowed it (cloud_ok) go here when no local model fits or they have waited as long as Settings says. " +
         (limit === 0 ? "Turned off under Limits. " : limit ? "Up to " + limit + " at once (Limits). " : "") +
         (next ? "Tried first: " + next + ". " : "") +
         (running.length ? "Running now: " + running.map(j => j.description).join("; ") + ". " : "") +
@@ -2339,6 +2354,10 @@ function renderSettings() {
   $("chain-sub").textContent = (chainTask === "default" ? "Used by every job type that has no chain of its own. " :
     own ? "" : "Same as Default until you change something here. ") +
     "Drag a model to change the order (or use its arrows). Each one gets its wait; if it fails or runs out of time, the next one takes over.";
+  $("spread").checked = data.settings.cloud_spread !== false;
+  const rd = $("rounds");
+  if (document.activeElement !== rd) rd.replaceChildren(...(data.cloud_rounds_choices || []).map(r =>
+    el("option", {value: String(r), text: r ? r + (r === 1 ? " time" : " times") : "no limit", selected: r === data.settings.cloud_rounds ? "" : null})));
   $("chain-reset").hidden = !(data.settings.chains || {})[chainTask];
   if (!chainBusy) renderFlow();
   renderRec();
@@ -2346,7 +2365,13 @@ function renderSettings() {
 function renderFlow() {
   const flow = $("flow"), c = chainDraft || data.chains[chainTask] || [];
   flow.replaceChildren();
-  flow.append(el("li", {class: "node start"}, el("b", {text: "A job that allows the cloud"}), el("span", {class: "side", text: TASK_NAME[chainTask].toLowerCase() + " jobs"})));
+  const after = data.settings.cloud_after, afters = (data.cloud_afters || []).includes(after) ? data.cloud_afters : [after].concat(data.cloud_afters || []);
+  flow.append(el("li", {class: "node start"}, el("b", {text: "A job that allows the cloud"}),
+    el("label", {class: "side after"}, "after waiting",
+      el("select", {"data-k": "cloud-after", "aria-label": "How long a job waits for a local model before the cloud",
+          onchange: (ev) => saveSettings({cloud_after: Number(ev.target.value)}, "wait before the cloud")},
+        ...afters.map(a => el("option", {value: String(a), text: a ? secs(a) : "no wait", selected: a === after ? "" : null})))),
+    el("span", {class: "side", text: "for a local model (it goes at once if none fits)"})));
   if (!c.length) flow.append(el("li", {class: "node", text: "No cloud models are set up: list them in config.json's \"cloud\"."}));
   const waits = data.cloud_waits || [];
   c.forEach((e, i) => {
@@ -2399,6 +2424,8 @@ function renderFlow() {
   flow.append(el("li", {class: "node end"}, el("b", {text: "Back to waiting"}), el("span", {class: "side", text: "a local model may take it; the cloud is tried again later"})));
 }
 $("add-form").addEventListener("submit", addModel);
+$("rounds").addEventListener("change", (ev) => saveSettings({cloud_rounds: Number(ev.target.value)}, "cloud retries"));
+$("spread").addEventListener("change", (ev) => saveSettings({cloud_spread: ev.target.checked}, "spread across idle providers " + (ev.target.checked ? "on" : "off")));
 $("chain-reset").addEventListener("click", () => saveSettings({chains: {[chainTask]: null}}, TASK_NAME[chainTask] + " back to config.json's order"));
 
 // ---------------------------------------------------------------- notices
@@ -2606,7 +2633,7 @@ const FAQ = [
   ["Where does my job run?", "On Strata, the shared local model server, or on Lemonade, a second local server, whichever has a model good enough for the task. Lemonade runs only while Strata has no model, so when several jobs do best on a Lemonade model, the queue takes a short turn: Strata and AI Git Bot wait (at most 10 min), then Strata comes back."],
   ["Why did my job run on Lemonade instead of Strata?", "AI Model Lab scored a Lemonade model best for its task, and enough such jobs were waiting while Strata was idle, so the queue switched to Lemonade for a short turn. Strata came back right after."],
   ["Why is my job waiting?", "Strata answers one request at a time and everyone takes turns: batch jobs, AI Git Bot reviews, other relay clients and model switches. The header shows who is using it; a job may also wait for a model that isn't loaded."],
-  ["When does a job go to the cloud?", "Only if it was submitted with cloud_ok, and no local model fits it or it has waited 5 minutes. Its prompt and files then leave this PC (NVIDIA first, then OpenRouter)."],
+  ["When does a job go to the cloud?", "Only if it was submitted with cloud_ok, and no local model fits it or it has waited as long as the Settings page says (5 minutes unless you change it). Its prompt and files then leave this PC (NVIDIA first, then OpenRouter)."],
   ["Why was my job refused?", "Some tasks are turned away on purpose. Code reviews are refused because local models found at most 3 of 10 real bugs in testing; ask Claude for reviews."],
   ["How do I carry work on from a job?", "After a job finishes, the same model writes a handoff note. Submit the follow-up with continue_from set to that job's id, once the id has come back; it then waits for the job and runs with its note and answer first."],
   ["What happens when a job fails?", "It retries with back-off. A job that still fails, or waits too long, shows as failed or expired. You can run it again, cancel it, or move waiting jobs from this page."],

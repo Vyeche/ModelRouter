@@ -428,7 +428,10 @@ def runnable_here(job, state, policy, fallback=False):  # noqa: D401
 CLOUD_MAX = 5                 # the most cloud jobs at once the dashboard offers
 CLOUD_WAITS = (120, 180, 300, 600)  # how long the dashboard lets one cloud model think before trying the next
 SETTINGS_DEFAULTS = {"cloud_parallel": CLOUD_PARALLEL, "pc": True, "ollama": True, "codex": False, "opencode": False,
-                     "cloud_wait": CLOUD_TIMEOUT, "chains": {}, "models": [], "local": {}}
+                     "cloud_wait": CLOUD_TIMEOUT, "chains": {}, "models": [], "local": {}, "cloud_after": CLOUD_AFTER_S,
+                     "cloud_spread": True, "cloud_rounds": 3}
+CLOUD_ROUNDS = (0, 1, 2, 3, 5, 10)    # times the whole cloud chain is tried for one job; 0 = no limit
+CLOUD_AFTERS = (0, 60, 120, 300, 600, 900)     # how long a job that allows the cloud waits for a local model first
 MODEL_ID = re.compile(r"[a-z0-9][a-z0-9-]*/[A-Za-z0-9._:/@+-]{1,160}")   # provider/model, as omp, codex or opencode take it
 MODELS_MAX = 30               # cloud models added on the Settings page
 CLOUD_PROVIDERS = ("nvidia", "openrouter", "codex", "opencode")
@@ -476,9 +479,15 @@ def queue_settings():
     c = saved.get("cloud_parallel")
     if isinstance(c, int) and not isinstance(c, bool) and 0 <= c <= CLOUD_MAX:
         s["cloud_parallel"] = c
-    for k in ("pc", "ollama", "codex", "opencode"):
+    for k in ("pc", "ollama", "codex", "opencode", "cloud_spread"):
         if isinstance(saved.get(k), bool):
             s[k] = saved[k]
+    r = saved.get("cloud_rounds")
+    if isinstance(r, int) and not isinstance(r, bool) and r in CLOUD_ROUNDS:
+        s["cloud_rounds"] = r
+    a = saved.get("cloud_after")
+    if isinstance(a, int) and not isinstance(a, bool) and a in CLOUD_AFTERS:
+        s["cloud_after"] = a
     w = saved.get("cloud_wait")
     if isinstance(w, int) and not isinstance(w, bool) and w in CLOUD_WAITS:
         s["cloud_wait"] = w
@@ -511,7 +520,7 @@ def _change_settings(changes):
         if k == "cloud_parallel":
             if isinstance(v, bool) or not isinstance(v, int) or not 0 <= v <= CLOUD_MAX:
                 raise ValueError(f"cloud jobs at once must be a whole number from 0 to {CLOUD_MAX}")
-        elif k in ("pc", "ollama", "codex", "opencode"):
+        elif k in ("pc", "ollama", "codex", "opencode", "cloud_spread"):
             if not isinstance(v, bool):
                 raise ValueError(f"{k} must be on or off")
         elif k == "chains":
@@ -551,6 +560,13 @@ def _change_settings(changes):
                     raise ValueError("a local chain lists each local model the lab knows once, on or off")
                 merged[t] = [{"model": e["model"], "on": e["on"]} for e in c]
             v = merged
+        elif k == "cloud_rounds":
+            if isinstance(v, bool) or v not in CLOUD_ROUNDS:
+                raise ValueError("cloud retries must be one of " + ", ".join("no limit" if r == 0 else str(r) for r in CLOUD_ROUNDS))
+        elif k == "cloud_after":
+            if isinstance(v, bool) or v not in CLOUD_AFTERS:
+                raise ValueError("the wait before the cloud must be one of " + ", ".join(
+                    "no wait" if a == 0 else f"{a // 60} min" for a in CLOUD_AFTERS))
         elif k == "cloud_wait":
             if isinstance(v, bool) or v not in CLOUD_WAITS:
                 raise ValueError("the wait per cloud model must be one of " + ", ".join(f"{w // 60} min" for w in CLOUD_WAITS))
@@ -738,7 +754,8 @@ def waiting_for(job, policy, qs=None):
         what += " (this PC is turned off in the queue's settings)"
     if job.get("cloud_ok") and not job.get("images"):
         what += ("; no cloud model is set up (config.json \"cloud\")" if not cloud_models(job.get("task"), policy, qs, job)
-                 else f"; the cloud after {CLOUD_AFTER_S // 60} min" if qs["cloud_parallel"]
+                 else ("; the cloud next" if not qs["cloud_after"] else f"; the cloud after {qs['cloud_after'] // 60} min")
+                 if qs["cloud_parallel"]
                  else "; the cloud is turned off in the queue's settings")
     return what
 
@@ -979,9 +996,10 @@ def dispatch():
                     continue
             if to_nas():
                 continue
-            if job.get("cloud_ok") and not job.get("images") and not job.get("tools") and cloud_busy < qs["cloud_parallel"] \
+            if job.get("cloud_ok") and not job.get("images") and not job.get("tools") and not job.get("cloud_given_up") \
+                    and cloud_busy < qs["cloud_parallel"] \
                     and job.get("cloud_not_before", 0) <= now and (
-                    job.get("fits") == {} or job.get("local_all_off") or now - job.get("created", now) >= CLOUD_AFTER_S) \
+                    job.get("fits") == {} or job.get("local_all_off") or now - job.get("created", now) >= qs["cloud_after"]) \
                     and cloud_models(job.get("task"), policy, qs, job):
                 cloud.append(_spawn(job["id"], "nvidia"))
                 cloud_busy += 1
@@ -1709,6 +1727,25 @@ def _cloud_live(job, live, force=False):
         update(job["id"], cloud_live={k: v for k, v in live.items() if not k.startswith("_")})
 
 
+def spread_order(job, order):
+    """The chain, started where it's least busy: models whose provider (nvidia, openrouter, codex, opencode, …) has
+    no cloud job running come first, then the rest; the chain's order is kept within each group, and every model is
+    still tried. Picked under a lock and claimed at once (cloud_live), so jobs starting together spread out."""
+    with open(os.path.join(jobs_dir(), "cloud-pick.lock"), "a") as lk:
+        fcntl.flock(lk, fcntl.LOCK_EX)
+        busy_m, busy_p = {}, {}
+        for j in all_jobs():
+            m = (j.get("cloud_live") or {}).get("model")
+            if j.get("id") != job["id"] and j.get("status") == "running" and m:
+                busy_m[m] = busy_m.get(m, 0) + 1
+                busy_p[m.split("/")[0]] = busy_p.get(m.split("/")[0], 0) + 1
+        out = sorted(order, key=lambda m: (busy_p.get(m.split("/")[0], 0), busy_m.get(m, 0), order.index(m)))
+        if out and not job.get("writing_note"):      # the handoff note's own call leaves the page's progress alone
+            with contextlib.suppress(Exception):
+                update(job["id"], cloud_live={"model": out[0], "phase": "starting", "started": time.time()})
+        return out
+
+
 def run_cloud(job):
     """The cloud models in turn (NVIDIA through omp, which keeps the key; then any backups turned on: Codex in its
     box, OpenCode with every tool off), no tools, no project context. Each gets the wait set under Limits."""
@@ -1719,6 +1756,8 @@ def run_cloud(job):
     notes = []
     qs = queue_settings()
     order = cloud_models(job.get("task"), policy, qs, job)
+    if qs["cloud_spread"]:          # Settings: start on a provider that isn't busy (on by default)
+        order = spread_order(job, [m for m in order if m not in cloud_skips()] or order)
     if not _have(omp_cmd()) and all(backend_of(m) == "omp" for m in order):
         raise RuntimeError("omp is not installed here, so cloud jobs can't run")
     workdir = tempfile.mkdtemp(prefix="mr-cloud-")
@@ -1760,6 +1799,29 @@ def run_cloud(job):
         shutil.rmtree(workdir, ignore_errors=True)
 
 
+def cloud_round_failed(job_id, job, e):
+    """The whole cloud chain failed for this job. Try again later, up to Settings' cloud retries; then a job only the
+    cloud can do stops, saying why, so whoever sent it can do the work itself, and one a local model fits keeps
+    waiting for that model, without the cloud."""
+    skips = cloud_skips()
+    pause = max(600, min((min(skips.values()) - time.time()) if skips else 600, 6 * 3600))
+    rounds = load(job_id).get("cloud_rounds", 0) + 1
+    limit = queue_settings()["cloud_rounds"]
+    if not limit or rounds < limit:
+        update(job_id, status="waiting", pid=None, ran_on=None, cloud_not_before=time.time() + pause,
+               cloud_rounds=rounds, last_retry=f"cloud unavailable ({str(e)[:240]})")
+        return "again"
+    why = f"the cloud chain failed {rounds} time" + ("s" if rounds > 1 else "") + f" ({str(e)[:300]})"
+    if job.get("fits") == {} or job.get("task") == "review":
+        update(job_id, status="failed", pid=None, finished=time.time(), cloud_rounds=rounds,
+               error=f"Stopped: {why}. No answer came back; do the work yourself, or submit it again later.")
+        notify("failed", "cloud", f"job {job_id}: stopped after {rounds} cloud tries")
+        return "stopped"
+    update(job_id, status="waiting", pid=None, ran_on=None, cloud_rounds=rounds, cloud_given_up=True,
+           last_retry=f"{why}; now waiting for a local model only")
+    return "local only"
+
+
 def _run(job_id, where, model_id, think, inside_turn=None):
     """One job in its own process (so cancel can stop just it), or inside a Lemonade turn's process."""
     job = load(job_id)
@@ -1793,11 +1855,7 @@ def _run(job_id, where, model_id, think, inside_turn=None):
             update(job_id, handoff=note, handoff_pending=False)
         return 0
     except CloudBusy as e:
-        # The cloud is busy or gone for now; a local model may still take it. Try the cloud again later.
-        skips = cloud_skips()
-        pause = max(600, min((min(skips.values()) - time.time()) if skips else 600, 6 * 3600))
-        update(job_id, status="waiting", pid=None, ran_on=None, cloud_not_before=time.time() + pause,
-               last_retry=f"cloud unavailable ({str(e)[:240]})")
+        cloud_round_failed(job_id, job, e)
     except Retry as e:
         # Not now: back to waiting, with a growing pause. Only MAX_WAIT_S ends the wait.
         n = load(job_id).get("retries", 0) + 1
@@ -1870,13 +1928,14 @@ def retry(job_id):
                   task=old.get("task") if "task named by the caller" in str(old.get("why") or "") else None)
 
 
-def cancel(job_id):
+def cancel(job_id, by="its sender"):
+    """Stop a job. by says who, for whoever collects it: "its sender" (the MCP cancel tool) or the dashboard."""
     job = _settle(load(job_id))
     if job.get("status") not in OPEN:
         return job
     pid = job.get("pid")
     in_turn = job.get("in_turn")
-    job = update(job_id, status="cancelled", finished=time.time(), in_turn=False)
+    job = update(job_id, status="cancelled", finished=time.time(), in_turn=False, cancelled_by=by)
     if pid and _alive(pid) and not in_turn:    # a Lemonade turn's process must finish its restore
         try:
             os.killpg(int(pid), signal.SIGTERM)   # the worker leads its own session: it and its children only
@@ -1918,6 +1977,9 @@ def describe(job):
                          + h["note"])
         elif job.get("handoff_pending"):
             lines.append("\n(The handoff note is being written.)")
+    elif job.get("status") == "cancelled":
+        lines.append(f"Stopped: cancelled by {job.get('cancelled_by') or 'its sender'} before an answer came back. "
+                     "Nothing ran to the end; do the work yourself, or submit it again if it's still needed.")
     elif job.get("error"):
         lines.append(job["error"])
     elif job.get("status") == "waiting":

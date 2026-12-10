@@ -127,7 +127,8 @@ The agent asks you for the machine-specific values; they stay in your config fil
   now: the job goes back to waiting, with a pause that doubles from 30 s up to 10 min. A job expires after
   12 hours of waiting. If the dispatcher dies (logout, reboot), the next `submit`, `result` or `queue` restarts it.
 - **Cloud, only with `cloud_ok`.** The prompt and its files leave this PC, so the caller has to allow it per
-  job. Such a job goes to the cloud when no local model fits it or after 5 minutes without a local turn. It runs
+  job. Such a job goes to the cloud when no local model fits it or after waiting without a local turn (5 minutes; change it at the start of the cloud chain on the Settings page,
+  from no wait to 15 minutes). It runs
   through `omp -p` with no tools, no project files, no session and a temp folder; omp keeps the keys. It tries
   `policy.json` `cloud.default` in order:
   NVIDIA Nemotron 3 Ultra → NVIDIA Kimi K3.1 Pro → NVIDIA Nemotron 3 Nano Omni → OpenRouter Nemotron 3 Ultra
@@ -254,6 +255,15 @@ The GIF and both screenshots use demo data.
   when the lab has measured it, answers here and their typical time, timeouts, and sign-in or limit stops.
   **Recommend an order** suggests one from that record (lab scores first, then fewest timeouts per answer, then
   fastest); a model that never answered but stopped 3+ times is suggested off. "Use this order" saves it.
+- **Spread across idle providers (Settings page, on by default):** when several cloud jobs run at once, each starts
+  on a provider (NVIDIA, OpenRouter, Codex, OpenCode) that has no cloud job running, then follows the chain, so three
+  jobs don't all wait on one provider. Every model in the chain is still tried. Turn it off to start every job at
+  step 1.
+- **Cloud retries (Settings page, 3 by default):** how many times the whole cloud chain is tried for one job, 10
+  minutes apart. Then a job only the cloud can do stops, and whoever sent it is told why when it collects the result
+  ("do the work yourself, or submit it again later"); a job a local model fits keeps waiting for that model.
+- **Stopped jobs explain themselves:** a job cancelled on the dashboard, or by its sender, tells whoever collects it
+  that it was stopped and by whom, so the AI that sent it knows to do the work itself.
 - **Providers (Settings page):** the servers the queue can send jobs to. The built-in ones are listed with their
   addresses: Strata (set by strata-gate, so it can't be changed here), Lemonade (started by the queue on this PC) and
   the Ollama box (its address can be changed). **Add a provider** adds any OpenAI-style server (LM Studio, a
