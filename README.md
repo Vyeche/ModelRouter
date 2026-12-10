@@ -209,6 +209,8 @@ Lab scores say how a model did on tests. The queue also keeps how it did on your
   model can take it. A job that has waited 15 minutes may go to it anyway. A notice says when that starts, and `field-stats` shows it as `held_back`. Marks never make
   a model fit a job, never touch Strata, Lemonade, the cloud order or a model named for the job, and never
   override Local only or `cloud_ok`. "Learn from marks" under Limits turns it off.
+- **On the page.** The Queue view's side column has a Marks card: each model's average mark by kind of job, and
+  which ones are held back.
 - **Without AI Model Lab.** A fresh install has no test scores, so these marks are its own evidence of which
   added model does what well.
 
@@ -494,7 +496,9 @@ home folder, and keys starting with `_` are notes.
 | `strata_terminal_path` | Strata's terminal checkout (guided runs start its server) | `~/Strata/terminal` | |
 
 The same folder holds `dashboard-token` (made on first run). Settings are read when a program starts: restart the dashboard (and reconnect MCP clients) after changing
-`config.json`.
+`config.json`. The same goes for an update of Model Router itself: a chat's connector keeps the code it started
+with, so after an update its replies say "Model Router was updated after this chat connected" until you reconnect
+it (Claude Code: `/mcp`).
 
 ## Data and settings
 - **Scores:** the lab file (`lab_path` above), read live, so new runs count straight away.

@@ -2137,6 +2137,22 @@ class StatsLedger(unittest.TestCase):
         # A mark outlives the job file: cleanup keeps it in the ledger.
         self.assertEqual(bq.stats_line(bq.load(b))["rating"], 6)
 
+    def test_a_connector_older_than_the_code_on_disk_says_so(self):
+        import mcp_server as ms
+        self.assertEqual(ms.stale_note("submit"), "")                       # nothing changed since it loaded
+        r = ms.call_tool("queue", {})
+        self.assertNotIn("was updated", r["content"][0]["text"])
+        old = dict(ms._loaded)
+        try:
+            ms._loaded["batch_queue.py"] = old["batch_queue.py"] - 60       # as if the file changed after loading
+            ms._stale_said[0] = 0.0
+            self.assertIn("Reconnect the model-router connector", ms.call_tool("queue", {})["content"][0]["text"])
+            self.assertNotIn("Reconnect", ms.call_tool("queue", {})["content"][0]["text"])     # not on every call
+            self.assertEqual(ms.stale_note("submit"), ms.STALE_NOTE)                           # but with every submit
+            self.assertEqual(ms.stale_note("queue", time.time() + ms.STALE_EVERY_S + 1), ms.STALE_NOTE)
+        finally:
+            ms._loaded.clear(); ms._loaded.update(old); ms._stale_said[0] = 0.0
+
     def test_a_mark_takes_up_to_three_fixed_reasons_and_the_export_has_readable_dates(self):
         import batch_queue as bq
         self.assertEqual(bq.rating_reasons("cut_off, partly,cut_off"), ["cut_off", "partly"])

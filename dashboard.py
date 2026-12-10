@@ -464,6 +464,23 @@ def local_chains(policy):
     return out
 
 
+_marks = [0.0, []]
+
+
+def marks():
+    """What the chats' marks say, for the page: one line per model and kind of job that has any, most-marked
+    first. Worked out at most every 30 s (it reads the whole ledger)."""
+    if time.time() - _marks[0] > 30:
+        rows = []
+        with contextlib.suppress(Exception):
+            rows = [{"server": r["server"], "model": r["model"], "task": r["task"], "rated": r["rated"],
+                     "avg": r["rating_avg"], "held_back": bool(r.get("held_back"))}
+                    for r in bq.field_stats()["rows"] if r.get("rated")]
+        rows.sort(key=lambda r: (-r["rated"], str(r["model"])))
+        _marks[:] = [time.time(), rows]
+    return _marks[1]
+
+
 def state():
     policy = bq._policy()            # with the cloud models from config.json
     st = mr.live_state(timeout=2)
@@ -542,6 +559,7 @@ def state():
         "chain_own": sorted(t for t in bq.CHAIN_TASKS if t in (policy.get("cloud") or {}) or t in bq.queue_settings()["chains"]),
         "cloud_waits": list(bq.CLOUD_WAITS), "cloud_ctxs": list(bq.CLOUD_CTXS), "cloud_learned": bq.cloud_context(),
         "notices": bq.notices()[:50],
+        "marks": marks(),
         "batch_rule": policy.get("batch_rule", ""),
         "jobs": out_jobs,
         "waiting_count": len(waiting),
@@ -988,6 +1006,13 @@ aside { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; align-c
 .fill { height: 100%; background: var(--wait); border-radius: 3px; transition: width .25s ease-out; }
 .loaded .fill { background: var(--accent); }
 .tag { font-size: .72rem; color: var(--accent-text); margin-left: 6px; font-family: var(--sans); }
+.tag.kind { color: var(--muted); }
+.mark { min-width: 0; }
+.mark .who { display: flex; align-items: baseline; min-width: 0; flex: 1 1 auto; }
+.mark .c { flex: none; }
+.mark .who .mono { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; overflow-wrap: normal; }
+.mark .tag { flex: none; white-space: nowrap; }
+.mark .held { margin-top: 5px; font-size: .78rem; color: var(--bad-text); }
 .side { font-size: .84rem; color: var(--muted); margin: 0; }
 .list { margin: 0; padding: 0; list-style: none; display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; font-size: .82rem; }
 .list li { display: flex; justify-content: space-between; gap: 8px; }
@@ -1405,6 +1430,11 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
         <summary id="cloud-sum">Cloud models, tried in order</summary>
         <ol class="list cloud-list" id="cloud"></ol>
       </details>
+    </div>
+    <div class="box" id="marks-box" hidden>
+      <h2>Marks <button class="info" type="button" data-tip="The average mark chats gave each model's answers, from 1 (useless) to 10 (used as it was), by kind of job. A helper model held back from a kind of job has averaged under 4 over at least 5 marks; Learn from marks under Limits turns that off." aria-label="About Marks: The average mark chats gave each model's answers, from 1 (useless) to 10 (used as it was), by kind of job. A helper model held back from a kind of job has averaged under 4 over at least 5 marks; Learn from marks under Limits turns that off."><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M8 7.2v4M8 4.9v.1"/></svg></button></h2>
+      <div class="bars" id="marks-bars"></div>
+      <p class="side" id="marks-more" hidden></p>
     </div>
   </aside>
 </main>
@@ -2369,6 +2399,21 @@ function renderSide() {
   const wtip = "Waiting jobs that need a model other than the loaded one. " + (data.batch_rule ? data.batch_rule + " " : "") +
     "The queue switches only for its own batched Lemonade turn; for another Strata model, a chat can switch with strata-pilot's switch_model.";
   $("wpm-info").dataset.tip = wtip; $("wpm-info").setAttribute("aria-label", "About Waiting per model: " + wtip);
+  const mk = data.marks || [];
+  $("marks-box").hidden = !mk.length;
+  $("marks-bars").replaceChildren(...mk.slice(0, 8).map(m => {
+    const parts = String(m.model).split("/"), last = parts[parts.length - 1];
+    const name = last.length <= 8 && parts.length > 1 ? parts.slice(-2).join("/") : last;   // "codex/default", not "default"
+    const kind = m.task || "general", sure = m.rated >= 3;       // one or two marks don't colour the bar
+    return el("div", {class: "bar mark " + (m.held_back || (sure && m.avg < 4) ? "bad" : sure && m.avg < 6 ? "warn" : "")},
+      el("div", {class: "bar-top"},
+        el("span", {class: "who"}, el("span", {class: "mono", text: name, title: m.model}), el("span", {class: "tag kind", text: kind})),
+        el("span", {class: "c", text: Number(m.avg).toFixed(1) + " · " + m.rated + (m.rated === 1 ? " mark" : " marks")})),
+      el("div", {class: "track"}, el("div", {class: "fill", style: "width:" + Math.max(1, Math.min(100, m.avg * 10)).toFixed(0) + "%"})),
+      m.held_back ? el("div", {class: "held", text: "Held back from " + kind + " jobs while another model can take them"}) : null);
+  }));
+  $("marks-more").textContent = mk.length > 8 ? (mk.length - 8) + " more: model-router batch field-stats" : "";
+  $("marks-more").hidden = mk.length <= 8;
   const bars = $("bars"); bars.replaceChildren();
   const entries = Object.entries(data.per_model).sort((a, b) => b[1] - a[1]);
   const max = Math.max(1, ...entries.map(e => e[1]));
