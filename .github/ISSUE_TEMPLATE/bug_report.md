@@ -6,27 +6,42 @@ labels: bug
 assignees: ''
 ---
 
-**Describe the bug**
-A clear and concise description of what went wrong.
+<!-- A security problem? Please don't open an issue: SECURITY.md says how to report it privately.
+Title: say what goes wrong in plain words, e.g. "A finished job still shows as running".
+Before pasting anything, remove prompts, answers, your user name, paths, hostnames and addresses. -->
 
-**To Reproduce**
-Steps to reproduce the behavior:
-1. Submit a job with `model-router batch submit ...` (or the MCP `submit` tool)...
-2. ...
-3. See error / wrong behavior.
+## In plain words
 
-**Expected behavior**
-What you expected to happen instead.
+<!-- 1–2 sentences anyone could follow, with no code names, file names or acronyms. What goes wrong today? -->
 
-**Environment (please complete):**
-- ModelRouter commit: [e.g. the output of `git log --oneline -1`]
-- Python version: [e.g. 3.12.3]
-- OS: [e.g. Ubuntu 24.04]
-- Model servers in use: [Strata / Lemonade / Ollama / cloud]
+## Type
 
-**Output**
-If applicable, paste the relevant output of `model-router batch result <job id>` or the dashboard.
-Remove prompts, answers, your user name, paths, hostnames and addresses first.
+Bug fix
 
-**Additional context**
-Anything else: settings changed in `config.json` or `policy.json`, etc.
+## Who notices
+
+<!-- Pick one: people using ModelRouter · contributors · nobody (internal only) -->
+
+## Why it matters
+
+<!-- What it stops you doing, or what it gets wrong, in everyday terms. -->
+
+## Steps to see it
+
+1.
+2.
+3.
+
+**What you expected instead:**
+
+## How you checked
+
+<!-- Does it happen every time? After a restart? On a fresh clone of main? -->
+
+## Technical details
+
+- ModelRouter commit (`git log --oneline -1`):
+- Python version and OS:
+- Model servers in use (Strata / Lemonade / Ollama / cloud):
+- Output of `model-router batch result <job id>` or the dashboard, with private text removed:
+- Settings you changed in `config.json` or `policy.json`, logs, links, related issues:

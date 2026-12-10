@@ -40,6 +40,11 @@ maintainer's `gauntlet-ok` label (the Tripwire), given again after any new push.
 Small, focused pull requests against `main`, with tests for behaviour changes and a note on how you checked it.
 Issues are just as welcome.
 
+Issue and pull request text starts in plain words and gets technical further down: **In plain words**, **Type**,
+**Who notices**, **Why**, **What changed** (or what you'd like, or steps to see it), **How it was checked**, then
+**Technical details**. The templates set this out; text written with `gh`, the API or an AI helper follows the
+same order. Titles say the outcome in plain words, e.g. "Dashboard: shows up on other devices after a reboot".
+
 ## Credit
 
 Contributors are listed in the README by the All Contributors bot. A maintainer adds someone by commenting

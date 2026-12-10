@@ -1,21 +1,40 @@
 ---
 name: Feature request
-about: Suggest an idea for ModelRouter
+about: Suggest something new or better for ModelRouter
 title: ''
 labels: enhancement
 assignees: ''
 ---
 
-**Is your feature request related to a problem? Please describe.**
-A clear and concise description of what the problem is. Ex. I'm always
-frustrated when [...] while sending side jobs to [...].
+<!-- Title: say the outcome in plain words, e.g. "Show how long each job waited". -->
 
-**Describe the solution you'd like**
-A clear and concise description of what you want to happen. Which part
-would it live in (router, batch queue, dashboard, tools, guided runs)?
+## In plain words
 
-**Describe alternatives you've considered**
-Any alternative solutions or workarounds you've considered.
+<!-- 1–2 sentences anyone could follow, with no code names, file names or acronyms. What would change for
+someone using ModelRouter? -->
 
-**Additional context**
-Examples, logs (with private text removed) or links are welcome here.
+## Type
+
+<!-- Pick one: New feature · Improvement · Docs · Maintenance (dependencies, CI, tooling) · Security -->
+
+## Who notices
+
+<!-- Pick one: people using ModelRouter · contributors · nobody (internal only) -->
+
+## Why
+
+<!-- The problem or need, in everyday terms. What do you do today instead? -->
+
+## What you'd like
+
+-
+-
+
+## How it could be checked
+
+<!-- How would we know it works? A test, something to try on the dashboard, a screenshot. -->
+
+## Technical details
+
+<!-- Which part it would live in (router, batch queue, dashboard, tools, guided runs), alternatives you
+considered, examples, logs with private text removed, links. Jargon is fine here. -->
