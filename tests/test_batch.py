@@ -1064,16 +1064,98 @@ class Dashboard(unittest.TestCase):
                 {"status": "waiting", "cloud_ok": True}]
         self.assertEqual(bq.cloud_slots_used(jobs), 1)
 
+    def test_backup_cloud_models_follow_the_settings_and_answer_without_tools(self):
+        import batch_queue as bq
+        policy = {"cloud": {"default": ["nvidia/a"]},
+                  "cloud_backups": {"_note": "x", "codex": ["codex/default"], "opencode": ["opencode/opencode/free-1"]}}
+        on = dict(bq.queue_settings(), codex=True, opencode=True)
+        old = bq.backend_ready
+        bq.backend_ready = lambda k: True
+        try:
+            self.assertEqual(bq.cloud_models(None, policy, bq.queue_settings()), ["nvidia/a"])        # off by default
+            self.assertEqual(bq.cloud_models(None, policy, on), ["nvidia/a", "codex/default", "opencode/opencode/free-1"])
+            self.assertEqual(bq.cloud_models(None, policy, on, {"images": ["x.png"]}), ["nvidia/a"])  # text only
+            bq.backend_ready = lambda k: k == "opencode"                                              # Codex not installed
+            self.assertEqual(bq.cloud_models(None, policy, on), ["nvidia/a", "opencode/opencode/free-1"])
+        finally:
+            bq.backend_ready = old
+        # Codex runs only in its box: no home folder, no work files, only its own folder bound.
+        box, _ = bq.codex_box()
+        self.assertEqual(box[0], "bwrap")
+        self.assertIn("--clearenv", box)
+        home = os.path.expanduser("~")
+        self.assertEqual(box[box.index("--tmpfs", box.index("/tmp") + 1) + 1], home)
+        binds = [box[i + 1] for i, a in enumerate(box) if a == "--bind"]
+        self.assertEqual(binds, [bq.codex_home()])
+        cmd, stdin = bq.cloud_call("codex/default", {"think": False}, "the task", self.tmp)
+        self.assertIn("--sandbox", cmd)
+        self.assertEqual(cmd[cmd.index("--sandbox") + 1], "read-only")
+        self.assertNotIn("-m", cmd)
+        self.assertTrue(stdin.startswith(bq.CLOUD_SYSTEM) and stdin.endswith("the task"))
+        # OpenCode: an agent with every tool off and every permission denied, written in the empty work folder.
+        cmd, stdin = bq.cloud_call("opencode/opencode/free-1", {"think": False}, "the task", self.tmp)
+        self.assertEqual(cmd[cmd.index("-m") + 1], "opencode/free-1")
+        agent = json.load(open(os.path.join(self.tmp, "opencode.json")))["agent"][cmd[cmd.index("--agent") + 1]]
+        self.assertEqual((agent["tools"], agent["permission"]), ({"*": False}, {"*": "deny"}))
+        # Answers and limits from each CLI's events.
+        codex_out = "\n".join(json.dumps(e) for e in [
+            {"type": "item.completed", "item": {"type": "agent_message", "text": "Let me look."}},
+            {"type": "item.completed", "item": {"type": "agent_message", "text": "The answer."}}])
+        self.assertEqual(bq.cloud_answer("codex/default", codex_out), ("The answer.", "codex/default", ""))
+        lim = json.dumps({"type": "turn.failed", "error": {"message": "You've hit your usage limit."}})
+        self.assertEqual(bq._skip_for(bq.cloud_answer("codex/default", lim)[2]), 3600)
+        oc = "\n".join(json.dumps(e) for e in [{"type": "text", "part": {"type": "text", "text": "Hi "}},
+                                                 {"type": "text", "part": {"type": "text", "text": "there"}}])
+        self.assertEqual(bq.cloud_answer("opencode/opencode/free-1", oc)[0], "Hi there")
+        free = json.dumps({"type": "error", "error": {"type": "provider.free-limit", "message": "Free usage limit reached.",
+                                                      "status": 429, "retryAfterMs": 7200000}})
+        self.assertEqual(bq._skip_for(bq.cloud_answer("opencode/opencode/free-1", free)[2]), 7200)
+
+    def test_sign_in_limits_and_timeouts_become_notices(self):
+        import batch_queue as bq
+        self.assertEqual(bq.notices(), [])
+        self.assertEqual(bq._limit_why("Error: Not logged in. Run codex login."), "401 Error: Not logged in. Run codex login.")
+        self.assertEqual(bq._skip_for("401 not logged in"), 1800)
+        bq._notice_for("codex/default", "401 Not logged in")
+        bq._notice_for("codex/default", "401 Not logged in")                  # the same open problem: counted once
+        bq._notice_for("opencode/opencode/free-1", "429 Free usage limit reached. retry-after-ms=7200000")
+        bq._notice_for("nvidia/a", "no answer in 5 min", timed_out=True)
+        bq._notice_for("nvidia/a", "500 server error")                        # nothing to act on: no notice
+        n = bq.notices()
+        self.assertEqual([(x["kind"], x["model"]) for x in n],
+                         [("timeout", "nvidia/a"), ("limit", "opencode/opencode/free-1"), ("login", "codex/default")])
+        self.assertEqual(n[2]["count"], 2)
+        self.assertEqual(n[1]["detail"], "Free usage limit reached.")          # no retry noise
+        self.assertAlmostEqual(n[1]["until"], time.time() + 7200, delta=5)
+        bq.mark_notices([n[0]["id"]])
+        self.assertTrue(bq.notices()[0]["seen"])
+        bq.mark_notices(dismiss=True)
+        self.assertTrue(all(x["dismissed"] for x in bq.notices()))
+        bq._notice_for("codex/default", "401 Not logged in")                  # after dismissing, a new one opens
+        self.assertEqual((bq.notices()[0]["count"], bq.notices()[0]["seen"]), (1, False))
+        # From the page: same checks as the other actions.
+        status, _, cookie, _ = self.req("POST", "/login", "token=" + self.tok, {"Content-Type": "application/x-www-form-urlencoded"})
+        jar = {"Cookie": cookie.split(";")[0]}
+        ok = dict(jar, **{"X-Batch-Dashboard": "1", "Origin": f"http://127.0.0.1:{self.port}"})
+        self.assertEqual(self.req("POST", "/api/notices", '{"dismiss": true}', jar)[0], 403)
+        self.assertEqual(self.req("POST", "/api/notices", '{"ids": "x"}', ok)[0], 400)
+        self.assertEqual(self.req("POST", "/api/notices", '{"dismiss": true}', ok)[0], 200)
+        state = json.loads(self.req("GET", "/api/state", headers=jar)[3])
+        self.assertTrue(all(x["dismissed"] for x in state["notices"]))
+        os.remove(os.path.join(bq.jobs_dir(), "notices.json"))
+
     def test_lane_limits_saved_checked_and_changed_from_the_page(self):
         import batch_queue as bq
-        self.assertEqual(bq.queue_settings(), {"cloud_parallel": 2, "pc": True, "ollama": True})   # defaults
+        D = {"cloud_parallel": 2, "pc": True, "ollama": True, "codex": False, "opencode": False, "cloud_wait": 300}
+        self.assertEqual(bq.queue_settings(), D)   # defaults
         with open(os.path.join(bq.jobs_dir(), "settings.json"), "w") as f:
             f.write('{"cloud_parallel": 99, "pc": "no", "ollama": false}')       # odd values fall back
-        self.assertEqual(bq.queue_settings(), {"cloud_parallel": 2, "pc": True, "ollama": False})
+        self.assertEqual(bq.queue_settings(), dict(D, ollama=False))
         self.assertEqual(bq.all_jobs(), [])                                      # the settings file is not a job
         bq.set_queue_settings(cloud_parallel=0, pc=False)
-        self.assertEqual(bq.queue_settings(), {"cloud_parallel": 0, "pc": False, "ollama": False})
-        for bad in ({"cloud_parallel": bq.CLOUD_MAX + 1}, {"cloud_parallel": True}, {"pc": 1}, {"colour": "red"}):
+        self.assertEqual(bq.queue_settings(), dict(D, cloud_parallel=0, pc=False, ollama=False))
+        for bad in ({"cloud_parallel": bq.CLOUD_MAX + 1}, {"cloud_parallel": True}, {"pc": 1}, {"colour": "red"},
+                    {"cloud_wait": 7}, {"cloud_wait": True}, {"codex": "yes"}):
             with self.assertRaises(ValueError):
                 bq.set_queue_settings(**bad)
         wf = bq.waiting_for({"fits": {}, "cloud_ok": True}, {"models": {}})
@@ -1093,7 +1175,7 @@ class Dashboard(unittest.TestCase):
         r = self.req("POST", "/api/settings", '{"cloud_parallel": 1, "pc": false}', ok)
         self.assertEqual((r[0], json.loads(r[3])["cloud_parallel"]), (200, 1))
         state = json.loads(self.req("GET", "/api/state", headers=jar)[3])
-        self.assertEqual(state["settings"], {"cloud_parallel": 1, "pc": False, "ollama": False})
+        self.assertEqual(state["settings"], dict(D, cloud_parallel=1, pc=False, ollama=False))
         self.assertEqual(state["cloud_max"], bq.CLOUD_MAX)
 
 

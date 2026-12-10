@@ -239,6 +239,18 @@ The GIF and both screenshots use demo data.
   jobs already running finish. With this PC off, jobs go to the Ollama box or the cloud (only jobs that allow it),
   or wait until it's back on. Saved in `~/.local/state/model-router/batch/settings.json`. Under it, the cloud
   models in the order they are tried (full names), and a line for any model sitting out after a failure.
+- **Backup cloud models:** under Limits, **Codex** and **OpenCode** can be turned on (off by default; shown only
+  when installed). They are tried after the NVIDIA list, for jobs that allow the cloud, text only:
+  - Codex uses your own `codex` sign-in and runs inside a bubblewrap box (`bwrap` is required) that holds only the
+    system's programs, an empty home with Codex's own folder, and an empty work folder. Codex always has a shell, so
+    the box is what keeps your files from being sent.
+  - OpenCode runs through `opencode run` (its background service) as an agent with every tool off, using only free
+    models that OpenCode's docs list as zero-retention and not used for training (`cloud_backups` in `policy.json`).
+  - **Wait per cloud model** (2, 3, 5 or 10 minutes) is how long each cloud model gets before the next is tried.
+- **Notices:** a page that lists cloud models that need signing in, hit a usage or rate limit, or keep timing out,
+  with what to do. A sign-in or limit problem also pops up an alert on the page. The queue skips that model meanwhile
+  (30 minutes after a sign-in error; until a limit's retry time) and tries the next one. Kept in
+  `~/.local/state/model-router/batch/notices.json`, with the model and error only, never a job's text.
 - **Buttons per job:** waiting jobs have **Run next**, **Up**, **Down** and **Cancel** (the dispatcher takes waiting
   jobs in this order, among those the loaded model can run); running jobs have **Cancel**; finished jobs have
   **Run again** (submits a copy). It never switches models.

@@ -313,6 +313,8 @@ def state():
         "cloud_skips": bq.cloud_skips(),
         "docs_url": docs_url(),
         "cloud_order": bq.cloud_models(None, policy),
+        "backends": {k: bq.backend_ready(k) for k in bq.BACKENDS},
+        "notices": bq.notices()[:50],
         "batch_rule": policy.get("batch_rule", ""),
         "jobs": out_jobs,
         "waiting_count": len(waiting),
@@ -403,12 +405,18 @@ class Handler(BaseHTTPRequestHandler):
                                            "HttpOnly; SameSite=Strict")
             time.sleep(1.5)   # slow down guessing
             return self._send(401, LOGIN.replace("{msg}", '<p class="err">That token is not right.</p>'), "text/html")
-        if self.path not in ("/api/cancel", "/api/job", "/api/settings") or self.headers.get("X-Batch-Dashboard") != "1" \
+        if self.path not in ("/api/cancel", "/api/job", "/api/settings", "/api/notices") or self.headers.get("X-Batch-Dashboard") != "1" \
                 or not self._authed():
             return self._send(403, '{"error": "refused"}')
         try:
             n = min(int(self.headers.get("Content-Length") or 0), 1000)
             body = json.loads(self.rfile.read(n) or b"{}")
+            if self.path == "/api/notices":
+                ids = body.get("ids") if isinstance(body, dict) else None
+                if ids is not None and not (isinstance(ids, list) and all(isinstance(i, str) for i in ids)):
+                    raise ValueError("ids must be a list")
+                bq.mark_notices(ids, dismiss=bool(body.get("dismiss")))
+                return self._send(200, '{"ok": true}')
             if self.path == "/api/settings":
                 if not isinstance(body, dict) or not body:
                     raise ValueError("nothing to change")
@@ -787,6 +795,25 @@ pre .nh { display: inline-block; margin-top: 2px; color: var(--accent-text); fon
 pre .nh.first { margin-top: 0; }
 .empty .last { margin: 14px 0 0; font-size: .84rem; color: var(--faint); }
 .empty .last .link { color: var(--muted); text-decoration-color: var(--line-2); }
+.nbadge { display: inline-block; min-width: 18px; margin-left: 6px; padding: 0 5px; border-radius: 9px; background: var(--accent);
+  color: #1a1a1a; font-size: .72rem; font-weight: 700; line-height: 18px; text-align: center; font-variant-numeric: tabular-nums; }
+.nbadge[hidden] { display: none; }
+.notices { list-style: none; margin: 16px 0 0; padding: 0; display: grid; gap: 10px; }
+.notice { border: 1px solid var(--line); border-left: 3px solid var(--wait); border-radius: 10px; background: var(--panel); padding: 12px 14px; display: grid; gap: 4px; }
+.notice.k-login, .notice.k-limit { border-left-color: var(--accent); }
+.notice.done { opacity: .6; }
+.notice .n-head { display: flex; justify-content: space-between; gap: 12px; align-items: baseline; }
+.notice .n-head .t { color: var(--muted); font-size: .8rem; white-space: nowrap; }
+.notice .n-model { color: var(--faint); font-size: .78rem; overflow-wrap: anywhere; }
+.notice .n-detail { color: var(--muted); font-size: .84rem; overflow-wrap: anywhere; }
+.notice .n-fix { font-size: .86rem; display: flex; gap: 12px; flex-wrap: wrap; align-items: baseline; }
+.pop { position: fixed; right: 20px; bottom: 20px; z-index: 50; width: min(380px, calc(100vw - 40px)); padding: 16px;
+  border: 1px solid rgba(230,126,0,.6); border-radius: 12px; background: var(--panel-2, var(--panel)); box-shadow: 0 12px 32px rgba(0,0,0,.45); }
+.pop-t { margin: 0 0 6px; font-weight: 600; }
+.pop-d { margin: 0 0 12px; color: var(--muted); font-size: .88rem; }
+.pop-b { display: flex; gap: 8px; justify-content: flex-end; }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: #1a1a1a; font-weight: 600; }
+.btn.primary:hover { filter: brightness(1.08); }
 .banner { width: calc(100% - 48px); max-width: 1192px; margin: 16px auto 0; padding: 10px 14px; border: 1px solid rgba(240,122,110,.45); background: var(--bad-soft);
   border-radius: var(--radius); color: var(--text); font-size: .88rem; }
 
@@ -905,7 +932,7 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
 <header class="top"><div class="top-in">
   <a class="brand" href="#" aria-label="Batch queue: home"><img src="/favicon.svg" width="26" height="26" alt=""><h1>Batch queue</h1></a>
   <nav class="views" aria-label="Views">
-    <a href="#" data-view="queue">Queue</a><a href="#stats" data-view="stats">Stats</a><a href="#help" data-view="help">Help</a>
+    <a href="#" data-view="queue">Queue</a><a href="#stats" data-view="stats">Stats</a><a href="#notices" data-view="notices">Notices<span class="nbadge" id="nbadge" hidden></span></a><a href="#help" data-view="help">Help</a>
   </nav>
   <div class="servers" id="servers"></div>
   <div class="fresh" id="fresh">Loading…</div>
@@ -936,13 +963,19 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
       </details>
     </div>
     <div class="box">
-      <h2>Limits <button class="info" type="button" data-tip="How many jobs each place may run at the same time. A change applies to the next job a place starts; jobs already running finish. The cloud only takes jobs whose sender allowed it (cloud_ok), when no local model fits them or they have waited 5 minutes." aria-label="About Limits: How many jobs each place may run at the same time. A change applies to the next job a place starts; jobs already running finish. The cloud only takes jobs whose sender allowed it (cloud_ok), when no local model fits them or they have waited 5 minutes."><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M8 7.2v4M8 4.9v.1"/></svg></button></h2>
+      <h2>Limits <button class="info" type="button" data-tip="How many jobs each place may run at the same time. A change applies to the next job a place starts; jobs already running finish. The cloud only takes jobs whose sender allowed it (cloud_ok), when no local model fits them or they have waited 5 minutes. Each cloud model gets the wait set here before the next one is tried; Codex and OpenCode, when on, are tried after the others, with no tools and no files from this PC." aria-label="About Limits: How many jobs each place may run at the same time. A change applies to the next job a place starts; jobs already running finish. The cloud only takes jobs whose sender allowed it (cloud_ok), when no local model fits them or they have waited 5 minutes. Each cloud model gets the wait set here before the next one is tried; Codex and OpenCode, when on, are tried after the others, with no tools and no files from this PC."><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M8 7.2v4M8 4.9v.1"/></svg></button></h2>
       <div class="limits">
         <label for="lim-cloud">Cloud</label><select id="lim-cloud" data-k="cloud_parallel"></select>
         <label for="lim-pc">This PC <span class="faint-note">Strata, Lemonade</span></label>
         <select id="lim-pc" data-k="pc"><option value="1">1 at a time</option><option value="0">Off</option></select>
         <label for="lim-ollama" id="lim-ollama-l" hidden>Ollama box</label>
         <select id="lim-ollama" data-k="ollama" hidden><option value="1">1 at a time</option><option value="0">Off</option></select>
+        <label for="lim-wait">Wait per cloud model</label>
+        <select id="lim-wait" data-k="cloud_wait"><option value="120">2 min</option><option value="180">3 min</option><option value="300">5 min</option><option value="600">10 min</option></select>
+        <label for="lim-codex" id="lim-codex-l" hidden>Codex <span class="faint-note">backup</span></label>
+        <select id="lim-codex" data-k="codex" hidden><option value="1">On</option><option value="0">Off</option></select>
+        <label for="lim-opencode" id="lim-opencode-l" hidden>OpenCode <span class="faint-note">backup</span></label>
+        <select id="lim-opencode" data-k="opencode" hidden><option value="1">On</option><option value="0">Off</option></select>
       </div>
       <p class="side lim-note" id="lim-note" hidden></p>
       <p class="side skips-line" id="skips" hidden></p>
@@ -968,6 +1001,19 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
   </div>
   <p class="foot" id="st-foot"></p>
 </main>
+<main id="v-notices" class="single" hidden>
+  <div class="st-head">
+    <div><h2 class="page">Notices</h2><p class="side">When a cloud model needs signing in, hits a usage or rate limit, or
+      keeps timing out. The queue skips it meanwhile and tries the next one.</p></div>
+    <button class="btn" type="button" id="n-clear" data-k="n-clear">Dismiss all</button>
+  </div>
+  <ul class="notices" id="notices"></ul>
+</main>
+<div class="pop" id="pop" role="alertdialog" aria-labelledby="pop-t" aria-describedby="pop-d" hidden>
+  <p class="pop-t" id="pop-t"></p><p class="pop-d" id="pop-d"></p>
+  <div class="pop-b"><button class="btn primary" type="button" id="pop-see">See notices</button>
+    <button class="btn" type="button" id="pop-ok">Dismiss</button></div>
+</div>
 <main id="v-help" class="single help" hidden>
   <h2 class="page">Help</h2>
   <p class="lead">This page shows the <b>batch queue</b>: side jobs that chats (Claude Code, OMP, OpenCode) hand to the local
@@ -1103,7 +1149,7 @@ function renderServers() {
     box.append(el("div", {class: "srv"}, "Not in the lab data: only jobs with an unclear task run"));
 }
 
-const PROVIDER = {nvidia: "NVIDIA", openrouter: "OpenRouter"};
+const PROVIDER = {nvidia: "NVIDIA", openrouter: "OpenRouter", codex: "Codex", opencode: "OpenCode"};
 function cloudChip() {
   // The cloud lane: which model is tried first (skipping any sitting out), how many cloud jobs run now, and the limit.
   const skips = data.cloud_skips || {}, order = data.cloud_order || [];
@@ -1540,13 +1586,15 @@ function renderLimits() {
     for (let n = 0; n <= data.cloud_max; n++)
       cloud.append(el("option", {value: String(n), text: n === 0 ? "Off" : n === 1 ? "1 at a time" : n + " at once"}));
   }
-  const want = {cloud_parallel: String(s.cloud_parallel), pc: s.pc ? "1" : "0", ollama: s.ollama ? "1" : "0"};
+  const want = {cloud_parallel: String(s.cloud_parallel), pc: s.pc ? "1" : "0", ollama: s.ollama ? "1" : "0",
+    cloud_wait: String(s.cloud_wait), codex: s.codex ? "1" : "0", opencode: s.opencode ? "1" : "0"};
   for (const sel of document.querySelectorAll(".limits select")) {
     if (sel === document.activeElement || sel.disabled) continue;    // don't move a control someone is using
     sel.value = want[sel.dataset.k];
     sel.classList.toggle("off", sel.value === "0");
   }
   $("lim-ollama").hidden = $("lim-ollama-l").hidden = !data.nas;
+  for (const k of ["codex", "opencode"]) $("lim-" + k).hidden = $("lim-" + k + "-l").hidden = !(data.backends || {})[k];
   const ollamaOn = !!data.nas && s.ollama;
   let note = "";
   if (!s.pc && !s.cloud_parallel && !ollamaOn) note = "Everything is off: new jobs wait until you turn something back on (up to 12 hours).";
@@ -1556,7 +1604,7 @@ function renderLimits() {
   $("lim-note").textContent = note; $("lim-note").hidden = !note;
 }
 for (const sel of document.querySelectorAll(".limits select")) sel.addEventListener("change", async () => {
-  const k = sel.dataset.k, v = k === "cloud_parallel" ? Number(sel.value) : sel.value === "1";
+  const k = sel.dataset.k, v = k === "cloud_parallel" || k === "cloud_wait" ? Number(sel.value) : sel.value === "1";
   sel.disabled = true;
   try {
     const r = await fetch("/api/settings", {method: "POST", headers: {"Content-Type": "application/json", "X-Batch-Dashboard": "1"},
@@ -1616,7 +1664,7 @@ function alertBanner(msg) { fetchMsg = msg; showBanner(); }
 function actionError(msg) { actMsg = msg; clearTimeout(actTimer); actTimer = setTimeout(() => { actMsg = ""; showBanner(); }, 10000); showBanner(); }
 function fromHash() {
   const h = location.hash.slice(1);
-  if (h === "stats" || h === "help") view = h;
+  if (h === "stats" || h === "help" || h === "notices") view = h;
   else { view = "queue"; tab = (h === "finished" || h === "all") ? h : "active"; }
 }
 function render(force) {
@@ -1630,15 +1678,81 @@ function render(force) {
 function renderAll(force) {
   const hash = view !== "queue" ? view : tab === "active" ? "" : tab;
   if (location.hash.slice(1) !== hash) history.replaceState(null, "", hash ? "#" + hash : location.pathname + location.search);
-  for (const v of ["queue", "stats", "help"]) $("v-" + v).hidden = view !== v;
+  for (const v of ["queue", "stats", "help", "notices"]) $("v-" + v).hidden = view !== v;
   for (const a of document.querySelectorAll(".views a"))
     if (a.dataset.view === view) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
   renderServers();
   if (tipFor && !tipFor.isConnected) hideTip();   // its element was redrawn
   if (view === "queue") { renderLemonReady(); renderToday(); renderTabs(); renderJobs(force); renderSide(); }
   else if (view === "stats") renderStats();
+  else if (view === "notices") renderNotices();
   else renderHelp();
+  renderNoticeBadge(); renderPop();
 }
+
+// ---------------------------------------------------------------- notices
+const BACKEND_NAME = {codex: "Codex", opencode: "OpenCode", omp: "NVIDIA"};
+const nName = (n) => n.backend === "omp" ? (PROVIDER[n.model.split("/")[0]] || n.model.split("/")[0]) : BACKEND_NAME[n.backend] || n.backend;
+const NOTICE_TITLE = {login: "needs signing in", limit: "hit a usage limit", timeout: "keeps timing out"};
+function noticeFix(n) {
+  if (n.kind === "login") return n.backend === "codex" ? "Run codex login in a terminal on this PC, then it's tried again within 30 minutes."
+    : n.backend === "opencode" ? "Run opencode auth login (or opencode service restart), then it's tried again within 30 minutes."
+    : "Check the API key in omp's settings; it's tried again within 30 minutes.";
+  if (n.kind === "limit") return (n.until && n.until > serverNow() ? "Skipped until it's back in " + until(n.until) + ". " : "") + "The next cloud model takes over meanwhile.";
+  return "Each try waited the time set under Limits. A longer wait, or a backup turned on there, may help.";
+}
+async function postNotices(body) {
+  try {
+    const r = await fetch("/api/notices", {method: "POST", headers: {"Content-Type": "application/json", "X-Batch-Dashboard": "1"}, body: JSON.stringify(body)});
+    if (r.status === 401 || r.status === 403) { location.href = "/login"; return; }
+  } catch (e) { actionError("Couldn't update the notices: " + e.message); }
+  refresh();
+}
+const openNotices = () => (data.notices || []).filter(n => !n.dismissed);
+function renderNoticeBadge() {
+  const unseen = openNotices().filter(n => !n.seen).length, b = $("nbadge");
+  b.hidden = !unseen; b.textContent = unseen;
+  b.closest("a").setAttribute("aria-label", unseen ? "Notices, " + unseen + " new" : "Notices");
+}
+let noticesMarked = "";
+function renderNotices() {
+  const list = $("notices"); list.replaceChildren();
+  const all = data.notices || [];
+  $("n-clear").hidden = !openNotices().length;
+  if (!all.length) list.append(el("li", {class: "side", text: "Nothing to report: every cloud model answered when asked."}));
+  for (const n of all) list.append(el("li", {class: "notice k-" + n.kind + (n.dismissed ? " done" : "")},
+    el("div", {class: "n-head"}, el("b", {text: nName(n) + " " + NOTICE_TITLE[n.kind]}),
+      el("span", {class: "t", text: (n.count > 1 ? n.count + " times, last " : "") + ago(n.last)})),
+    el("div", {class: "mono n-model", text: n.model}),
+    n.detail ? el("div", {class: "n-detail", text: n.detail}) : null,
+    el("div", {class: "n-fix"}, n.dismissed ? "Dismissed." : noticeFix(n),
+      n.dismissed ? null : el("button", {class: "link", type: "button", text: "Dismiss", "data-k": "n-" + n.id,
+        onclick: () => postNotices({ids: [n.id], dismiss: true})}))));
+  // Looking at the page counts as seeing them.
+  const unseen = openNotices().filter(n => !n.seen).map(n => n.id), key = unseen.join();
+  if (unseen.length && key !== noticesMarked) { noticesMarked = key; postNotices({ids: unseen}); }
+}
+$("n-clear").addEventListener("click", () => postNotices({dismiss: true}));
+// The popup: a sign-in or limit problem nobody has seen yet. One at a time, newest first.
+let popFor = null;
+function renderPop() {
+  const n = view === "notices" ? null : openNotices().find(n => !n.seen && (n.kind === "login" || n.kind === "limit"));
+  const pop = $("pop");
+  if (!n) { pop.hidden = true; popFor = null; return; }
+  if (popFor === n.id + n.last) return;
+  popFor = n.id + n.last;
+  $("pop-t").textContent = nName(n) + " " + NOTICE_TITLE[n.kind];
+  $("pop-d").textContent = noticeFix(n);
+  const wasHidden = pop.hidden;
+  pop.hidden = false;
+  if (wasHidden) $("pop-ok").focus({preventScroll: true});
+}
+$("pop-see").addEventListener("click", () => { $("pop").hidden = true; location.hash = "notices"; });
+$("pop-ok").addEventListener("click", () => {
+  const n = openNotices().find(n => n.id + n.last === popFor);
+  $("pop").hidden = true;
+  if (n) postNotices({ids: [n.id]});
+});
 window.addEventListener("hashchange", () => { hideTip(); fromHash(); openIds.clear(); if (data) render(true); scrollTo(0, 0); });
 fromHash();
 
