@@ -430,6 +430,12 @@ model-router batch service start|stop|restart|status|logs|enable|disable
 Tasks: `code`, `reasoning`, `long`, `vision`, `chat`, `agent`, `review`. Add `--no-log` to keep a call out of the decision log.
 
 ## Configuration
+
+**Without Strata.** strata-gate (the turn-taker in front of Strata) is a separate project that isn't public yet.
+Without it, and without AI Model Lab's scores file, the queue still runs jobs on the servers you add under
+Settings, Providers (LM Studio, a phone), on an Ollama box and in the cloud; only the Strata and Lemonade lanes and
+the Strata activity panel need it.
+
 Settings that differ from machine to machine (addresses, paths, MCP commands) live outside the repo, in
 `~/.config/model-router/config.json` (or the file `MODEL_ROUTER_CONFIG` names). Copy
 [config.example.json](config.example.json) there and change what differs. Every key is optional, `~` means your

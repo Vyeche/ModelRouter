@@ -443,7 +443,7 @@ def pc_stats():
 def local_chains(policy):
     """Each job type's local chain for the Settings page, with the server and the lab's score label per model."""
     try:
-        lab = mr.load_json(mr.LAB)
+        lab = mr.load_lab()
     except (OSError, ValueError):
         lab = {"rows": []}
     known, qs, out = bq.local_models(policy, lab), bq.queue_settings(), {}
