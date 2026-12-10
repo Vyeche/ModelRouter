@@ -52,6 +52,19 @@ def _load_config():
     return c
 
 
+def config_cloud():
+    """The cloud models this person set up in config.json's "cloud" (none in the repo): {"models": {task: [model, …]},
+    "backups": {"codex": […], "opencode": […]}}. Lists of text only; anything else is left out."""
+    c = CONFIG.get("cloud")
+    c = c if isinstance(c, dict) else {}
+    out = {}
+    for part in ("models", "backups"):
+        d = c.get(part) if isinstance(c.get(part), dict) else {}
+        out[part] = {k: [m for m in v if isinstance(m, str) and m] for k, v in d.items()
+                     if not k.startswith("_") and isinstance(v, list)}
+    return out
+
+
 def config_str(key, default=None):
     """A text setting from config.json; default when it's missing or not text."""
     v = CONFIG.get(key)

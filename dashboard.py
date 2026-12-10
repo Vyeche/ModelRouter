@@ -540,7 +540,7 @@ button:hover { background: #ff9216; }
 .err { color: #f07a6e; margin: 12px 0 0; }
 </style></head><body>
 <form method="post" action="/login">
-  <h1>Batch queue</h1>
+  <h1>Batch Queue</h1>
   <p>Sign in once on this device. The token is in <code>~/.config/model-router/dashboard-token</code> on the PC that runs the dashboard.</p>
   <label for="t">Token</label>
   <input id="t" name="token" type="password" autocomplete="current-password" required autofocus>
@@ -554,7 +554,7 @@ PAGE = r"""<!DOCTYPE html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Batch queue</title>
+<title>Batch Queue</title>
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <style>
 :root {
@@ -930,7 +930,7 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
 </head>
 <body>
 <header class="top"><div class="top-in">
-  <a class="brand" href="#" aria-label="Batch queue: home"><img src="/favicon.svg" width="26" height="26" alt=""><h1>Batch queue</h1></a>
+  <a class="brand" href="#" aria-label="Batch Queue: home"><img src="/favicon.svg" width="26" height="26" alt=""><h1>Batch Queue</h1></a>
   <nav class="views" aria-label="Views">
     <a href="#" data-view="queue">Queue</a><a href="#stats" data-view="stats">Stats</a><a href="#notices" data-view="notices">Notices<span class="nbadge" id="nbadge" hidden></span></a><a href="#help" data-view="help">Help</a>
   </nav>
@@ -1003,8 +1003,8 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
 </main>
 <main id="v-notices" class="single" hidden>
   <div class="st-head">
-    <div><h2 class="page">Notices</h2><p class="side">When a cloud model needs signing in, hits a usage or rate limit, or
-      keeps timing out. The queue skips it meanwhile and tries the next one.</p></div>
+    <div><h2 class="page">Notices</h2><p class="side">A history of problems: a cloud model that needs signing in, hits a
+      usage or rate limit or times out (the queue skips it meanwhile and tries the next one), and jobs that failed.</p></div>
     <button class="btn" type="button" id="n-clear" data-k="n-clear">Dismiss all</button>
   </div>
   <ul class="notices" id="notices"></ul>
@@ -1692,12 +1692,13 @@ function renderAll(force) {
 
 // ---------------------------------------------------------------- notices
 const BACKEND_NAME = {codex: "Codex", opencode: "OpenCode", omp: "NVIDIA"};
-const nName = (n) => n.backend === "omp" ? (PROVIDER[n.model.split("/")[0]] || n.model.split("/")[0]) : BACKEND_NAME[n.backend] || n.backend;
-const NOTICE_TITLE = {login: "needs signing in", limit: "hit a usage limit", timeout: "keeps timing out"};
+const nName = (n) => n.kind === "failed" ? (n.model.split("/")[0] === "nvidia" ? "Cloud:" : (n.model.split("/")[0][0] || "").toUpperCase() + n.model.split("/")[0].slice(1) + ":") : n.backend === "omp" ? (PROVIDER[n.model.split("/")[0]] || n.model.split("/")[0]) : BACKEND_NAME[n.backend] || n.backend;
+const NOTICE_TITLE = {login: "needs signing in", limit: "hit a usage limit", timeout: "keeps timing out", failed: "a job failed"};
 function noticeFix(n) {
   if (n.kind === "login") return n.backend === "codex" ? "Run codex login in a terminal on this PC, then it's tried again within 30 minutes."
     : n.backend === "opencode" ? "Run opencode auth login (or opencode service restart), then it's tried again within 30 minutes."
     : "Check the API key in omp's settings; it's tried again within 30 minutes.";
+  if (n.kind === "failed") return "Open the job in Finished to see what happened; Run again submits a copy.";
   if (n.kind === "limit") return (n.until && n.until > serverNow() ? "Skipped until it's back in " + until(n.until) + ". " : "") + "The next cloud model takes over meanwhile.";
   return "Each try waited the time set under Limits. A longer wait, or a backup turned on there, may help.";
 }

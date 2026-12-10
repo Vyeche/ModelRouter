@@ -91,7 +91,7 @@ CLOUD_TIMEOUT = int(os.environ.get("MODEL_ROUTER_CLOUD_TIMEOUT") or 300)
 CLOUD_PARALLEL = 2
 ID = re.compile(r"^[0-9a-f]{12}$")
 OPEN = ("waiting", "running")
-DEFAULT_CLOUD = ["nvidia/nvidia/nemotron-3-ultra-550b-a55b"]
+DEFAULT_CLOUD = []                 # cloud models are set up per machine, in config.json's "cloud"
 
 
 class Retry(Exception):
@@ -254,7 +254,14 @@ def cleanup():
 # ---------------------------------------------------------------- matching ----
 
 def _policy():
-    return mr.load_json(mr.POLICY)
+    """policy.json, with the cloud models from config.json's "cloud" (they aren't in the repo)."""
+    p = mr.load_json(mr.POLICY)
+    c = mr.config_cloud()
+    if c["models"]:
+        p["cloud"] = c["models"]
+    if c["backups"]:
+        p["cloud_backups"] = c["backups"]
+    return p
 
 
 TASKS_YOU_CAN_NAME = tuple(mr.TASKS)      # "review" only runs with cloud_ok (match)
@@ -476,7 +483,8 @@ def waiting_for(job, policy, qs=None):
     if not qs["pc"]:
         what += " (this PC is turned off in the queue's settings)"
     if job.get("cloud_ok") and not job.get("images"):
-        what += (f"; NVIDIA after {CLOUD_AFTER_S // 60} min" if qs["cloud_parallel"]
+        what += ("; no cloud model is set up (config.json \"cloud\")" if not cloud_models(job.get("task"), policy, qs, job)
+                 else f"; the cloud after {CLOUD_AFTER_S // 60} min" if qs["cloud_parallel"]
                  else "; the cloud is turned off in the queue's settings")
     return what
 
@@ -718,7 +726,8 @@ def dispatch():
                 continue
             if job.get("cloud_ok") and not job.get("images") and not job.get("tools") and cloud_busy < qs["cloud_parallel"] \
                     and job.get("cloud_not_before", 0) <= now and (
-                    job.get("fits") == {} or now - job.get("created", now) >= CLOUD_AFTER_S):
+                    job.get("fits") == {} or now - job.get("created", now) >= CLOUD_AFTER_S) \
+                    and cloud_models(job.get("task"), policy, qs, job):
                 cloud.append(_spawn(job["id"], "nvidia"))
                 cloud_busy += 1
                 continue
@@ -1240,7 +1249,8 @@ def _limit_why(msg, retry_ms=None, limited=False):
 # that keeps timing out. Kept in notices.json (newest first, at most NOTICES_MAX); one notice per open problem.
 # They carry the model and the CLI's error text, never a job's prompt or answer.
 NOTICES_MAX = 100
-NOTICE_KINDS = {"login": "needs signing in", "limit": "hit a usage or rate limit", "timeout": "timed out"}
+NOTICE_KINDS = {"login": "needs signing in", "limit": "hit a usage or rate limit", "timeout": "timed out",
+                "failed": "a job failed"}
 
 
 def _notices_path():
@@ -1505,7 +1515,9 @@ def _run(job_id, where, model_id, think, inside_turn=None):
         update(job_id, status="waiting", retries=n, pid=None, last_retry=str(e)[:300], ran_on=None,
                not_before=time.time() + min(RETRY_S * 2 ** (n - 1), 600))
     except Exception as e:
-        update(job_id, status="failed", finished=time.time(), error=f"{type(e).__name__}: {e}"[:500])
+        err = f"{type(e).__name__}: {e}"[:500]
+        update(job_id, status="failed", finished=time.time(), error=err)
+        notify("failed", f"{where}/{model_id}" if model_id else where, f"job {job_id}: {err[:240]}")
     return 0
 
 

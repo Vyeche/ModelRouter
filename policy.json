@@ -172,15 +172,7 @@
   "chat_floor_humaneval": 145,
   "batch_rule": "Switch only when the gate is idle and the waiting work outweighs the switch: about 3+ tasks, or 10+ minutes of expected work, for the other model.",
   "cloud": {
-    "_note": "Batch jobs submitted with cloud_ok only, through omp (it keeps the keys). Tried in order until one answers; a model answering 404/410 is skipped for a day, 429 until its retry time. Checked 2026-12-08: most NVIDIA catalog models answer 410 Gone. OpenRouter free models may log prompts: last resort.",
-    "review": ["nvidia/nvidia/nemotron-3-ultra-550b-a55b", "nvidia/moonshotai/kimi-k3.1-pro"],
-    "default": ["nvidia/nvidia/nemotron-3-ultra-550b-a55b", "nvidia/moonshotai/kimi-k3.1-pro",
-                "nvidia/nvidia/nemotron-3-nano-omni-30b-a3b-reasoning", "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free"]
-  },
-  "cloud_backups": {
-    "_note": "Tried after the task's cloud list, for jobs with cloud_ok, when turned on under Limits on the dashboard (off by default). Codex: your own codex sign-in, run in a bubblewrap box that holds no files from this PC. OpenCode: through OpenCode itself (its free models require it), as an agent with every tool off; only free models that OpenCode's Zen docs list as zero-retention and not used for training (checked 2026-12-09).",
-    "codex": ["codex/default"],
-    "opencode": ["opencode/opencode/deepseek-v4.1-flash-free", "opencode/opencode/hy4-flash-free"]
+    "_note": "Cloud models are set up per machine in config.json's \"cloud\" (see config.example.json), not here. Batch jobs submitted with cloud_ok only. Tried in order until one answers; a model answering 404/410 is skipped for a day, 429 until its retry time, 401 (needs signing in) for 30 minutes."
   },
   "ollama": {
     "_about": "A second Ollama box (an RTX 3060), tested by AI Model Lab 2026-12-08. The queue sends a job there only when the model already loaded fits it (or is its fallback), never asks for another model (that would swap the Ollama box's resident model), one job at a time, thinking off (reasoning_effort none). Touch ~/.local/state/model-router/ollama-paused to keep jobs off it (for example during lab tests). qwen3:14b is not listed on purpose: it spills to the CPU on the 3060 (5.4 tok/s).",

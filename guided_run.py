@@ -331,7 +331,9 @@ def ask_nas(messages, max_tokens=900, timeout=300):
     return (out["choices"][0]["message"].get("content") or "").strip(), out.get("usage") or {}
 
 
-CLOUD_REVIEWER = "nvidia/nvidia/nemotron-3-ultra-550b-a55b"
+# The cloud reviewer: the first omp model in config.json's cloud "review" list (or "default"); none set up, no cloud step.
+CLOUD_REVIEWER = next((m for m in (mr.config_cloud()["models"].get("review") or mr.config_cloud()["models"].get("default") or [])
+                       if not m.startswith(("codex/", "opencode/"))), None)
 CLOUD_TIMEOUT = 120               # past ~2 minutes, the next reviewer takes it
 # Strata's eval kit and terminal checkouts: config.json's evalkit_path and strata_terminal_path.
 EVALKIT = os.path.expanduser(mr.config_str("evalkit_path", "~/Strata/tests/evalkit"))
@@ -348,6 +350,8 @@ def ask_cloud(messages, timeout=CLOUD_TIMEOUT):
     empty working folder, and '@' defused so omp attaches no local file. Ornith itself stays local."""
     import tempfile
     import batch_queue as bq
+    if not CLOUD_REVIEWER:
+        raise RuntimeError('no cloud model is set up (config.json "cloud")')
     text = messages[1]["content"].replace("@", "@\u200b")
     work = tempfile.mkdtemp(prefix="guided-review-")
     t0 = time.time()

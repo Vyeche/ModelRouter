@@ -718,7 +718,7 @@ class BatchUnits(unittest.TestCase):
             for r in (bq.submit("Please do a code review of this diff.", "unit", cloud_ok=True),
                       bq.submit("x", "unit", task="review", cloud_ok=True)):
                 self.assertEqual((r["status"], r["task"], r["fits"]), ("waiting", "review", {}))
-            self.assertEqual(bq.cloud_models("review", bq._policy())[0], "nvidia/nvidia/nemotron-3-ultra-550b-a55b")
+            self.assertEqual(bq.cloud_models("review", bq._policy()), [])     # none in the repo: set up in config.json
             with self.assertRaises(ValueError):
                 bq.submit("Please do a code review of this diff.", "unit", cloud_ok=True, tools="web")
             # A cloud call made outside the queue is recorded as a finished job, in the stats too.
@@ -1121,6 +1121,14 @@ class Dashboard(unittest.TestCase):
         bq._notice_for("opencode/opencode/free-1", "429 Free usage limit reached. retry-after-ms=7200000")
         bq._notice_for("nvidia/a", "no answer in 5 min", timed_out=True)
         bq._notice_for("nvidia/a", "500 server error")                        # nothing to act on: no notice
+        self.assertEqual(len(bq.notices()), 3)
+        bq.notify("failed", "strata/iq3s", "job abc: RuntimeError: boom")        # failed jobs are kept too
+        self.assertEqual(bq.notices().pop(0)["kind"], "failed")
+        bq.mark_notices(dismiss=True)
+        d = [x for x in bq.notices() if x["kind"] != "failed"]
+        for x in d:
+            x["dismissed"] = x["seen"] = False
+        bq._save_notices(d)
         n = bq.notices()
         self.assertEqual([(x["kind"], x["model"]) for x in n],
                          [("timeout", "nvidia/a"), ("limit", "opencode/opencode/free-1"), ("login", "codex/default")])
@@ -1158,11 +1166,11 @@ class Dashboard(unittest.TestCase):
                     {"cloud_wait": 7}, {"cloud_wait": True}, {"codex": "yes"}):
             with self.assertRaises(ValueError):
                 bq.set_queue_settings(**bad)
-        wf = bq.waiting_for({"fits": {}, "cloud_ok": True}, {"models": {}})
+        wf = bq.waiting_for({"fits": {}, "cloud_ok": True}, {"models": {}, "cloud": {"default": ["nvidia/a"]}})
         self.assertIn("this PC is turned off", wf)
         self.assertIn("the cloud is turned off", wf)
         bq.set_queue_settings(cloud_parallel=3, pc=True)
-        self.assertIn("NVIDIA after", bq.waiting_for({"fits": {}, "cloud_ok": True}, {"models": {}}))
+        self.assertIn("the cloud after", bq.waiting_for({"fits": {}, "cloud_ok": True}, {"models": {}, "cloud": {"default": ["nvidia/a"]}}))
         # From the page: same checks as the job actions (signed in, own page, custom header).
         status, _, cookie, _ = self.req("POST", "/login", "token=" + self.tok,
                                         {"Content-Type": "application/x-www-form-urlencoded"})
