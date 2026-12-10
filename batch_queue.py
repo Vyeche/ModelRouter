@@ -865,10 +865,11 @@ def provider_for(job, provs, running, now, pc_busy, spare=True):
     picked = provider_pick(job, provs)
     if picked is not None:
         p, model = picked
-        return (p["id"], model) if p and provider_ready(p, model) and free(p) else None
+        return (p["id"], model) if p and provider_ready(p, model) and free(p) and provider_fits(job, p, model) else None
     soon = job.get("fits") == {} or job.get("local_all_off") or now - job.get("created", now) >= PROVIDER_AFTER_S
     for p, model in provider_choices(job, provs):
-        if (soon or f"{PROVIDER_PREFIX}{p['id']}/{model}" in (job.get("prov_first") or ())) and free(p):
+        if (soon or f"{PROVIDER_PREFIX}{p['id']}/{model}" in (job.get("prov_first") or ())) and free(p) \
+                and provider_fits(job, p, model):         # a job bigger than its loaded context is never offered
             return p["id"], model
     return None
 
@@ -931,11 +932,119 @@ def provider_wait_text(job, provs, spare=True):
 
 
 def _providers():
-    """Saved providers, or none if config.json can't be read right now (never stops the queue)."""
+    """Saved providers, or none if config.json can't be read right now (never stops the queue). Each carries ctx:
+    {model: tokens}, the context window its models are loaded with, where that is known (provider_ctx)."""
     try:
-        return prov.providers()
+        ps = prov.providers()
     except Exception:
         return []
+    known = provider_ctx()
+    for p in ps:
+        mine = (known.get(p.get("id")) or {}).get("models") or {}
+        p["ctx"] = {m: v["ctx"] for m, v in mine.items() if isinstance(v, dict) and isinstance(v.get("ctx"), int)}
+    return ps
+
+
+PROVIDER_CTX_S = 60          # how often an added server is asked what context its models are loaded with
+PROVIDER_CTX_LEARNED_S = 1800    # a size learned from a refusal is trusted this long (the owner may reload it bigger)
+
+
+def _pctx_path():
+    return os.path.join(jobs_dir(), "provider_ctx.json")
+
+
+def provider_ctx():
+    """{provider id: {"asked": when, "models": {model: {"ctx": tokens, "at": when, "src": "server" | "refusal"}}}}."""
+    try:
+        with open(_pctx_path()) as f:
+            d = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    return d if isinstance(d, dict) else {}
+
+
+def _save_provider_ctx(change):
+    with open(_pctx_path() + ".lock", "a") as lk:
+        fcntl.flock(lk, fcntl.LOCK_EX)
+        d = provider_ctx()
+        change(d)
+        tmp = _pctx_path() + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump(d, f)
+        os.replace(tmp, _pctx_path())
+
+
+def learn_provider_ctx(pid, model, ctx, src="refusal"):
+    def change(d):
+        d.setdefault(pid, {}).setdefault("models", {})[model] = {"ctx": int(ctx), "at": time.time(), "src": src}
+    _save_provider_ctx(change)
+
+
+def refresh_provider_ctx(provs, now=None):
+    """Ask each ready added server, at most every PROVIDER_CTX_S, what context its models are loaded with (LM
+    Studio says; many don't). What it says replaces what was known; a size learned from a refusal is kept for
+    PROVIDER_CTX_LEARNED_S, then dropped. Never fails the queue."""
+    now = now or time.time()
+    known = provider_ctx()
+    for p in provs:
+        if not provider_ready(p) or now - ((known.get(p["id"]) or {}).get("asked") or 0) < PROVIDER_CTX_S:
+            continue
+        try:
+            said = prov.loaded_context(p)
+        except Exception:
+            said = None
+
+        def change(d, p=p, said=said):
+            e = d.setdefault(p["id"], {})
+            e["asked"] = now
+            old = e.get("models") or {}
+            keep = {m: v for m, v in old.items() if isinstance(v, dict) and v.get("src") == "refusal"
+                    and now - (v.get("at") or 0) < PROVIDER_CTX_LEARNED_S and m not in (said or {})}
+            if said is None:                       # can't be reached: what was known stays
+                keep = {m: v for m, v in old.items() if isinstance(v, dict)
+                        and (v.get("src") != "refusal" or now - (v.get("at") or 0) < PROVIDER_CTX_LEARNED_S)}
+            e["models"] = dict(keep, **{m: {"ctx": n, "at": now, "src": "server"} for m, n in (said or {}).items()})
+        with contextlib.suppress(Exception):
+            _save_provider_ctx(change)
+
+
+def job_needs(job):
+    """About how many tokens of context a job needs: its prompt and files (estimated at 4 characters a token, so
+    a fifth is added) plus a little room to answer."""
+    return int((job.get("context") or 0) * 1.2) + 512
+
+
+def provider_room(job=None, provs=None, spare=None):
+    """One line for whoever sends jobs: how big a job each added server can take right now (from the context its
+    model is loaded with), and, for a job, which of them it is too big for. "" when Spare servers is off or no
+    server is ready. Sizes are about: tokens are estimated at 4 characters each."""
+    spare = queue_settings().get("spare") if spare is None else spare
+    ready = [p for p in (_providers() if provs is None else provs) if provider_ready(p)]
+    if not spare or not ready:
+        return ""
+    parts, too_big = [], []
+    for p in ready:
+        model = p["models"][0]
+        c = (p.get("ctx") or {}).get(model)
+        if not c:
+            parts.append(f"{p['name']} ({model}): its context size isn't known")
+            continue
+        room = max(0, int((c - 512) / 1.2))
+        parts.append(f"{p['name']} ({model}, {c:,} tokens of context loaded): jobs up to about {room:,} tokens "
+                     f"({room * 4:,} characters of prompt and files)")
+        if job and not provider_fits(job, p, model):
+            too_big.append(p["name"])
+    line = "Added servers take chat and code jobs. " + "; ".join(parts) + "."
+    if too_big:
+        line += (f" This job is about {job_needs(job):,} tokens: too big for {', '.join(too_big)}, so it waits for "
+                 "another model. Split it into smaller jobs if you want it there.")
+    return line
+
+
+def provider_fits(job, p, model):
+    """False only when the server's model is known to be loaded with less context than the job needs."""
+    c = (p.get("ctx") or {}).get(model)
+    return not c or job_needs(job) <= c
 
 
 CHAIN_TASKS = ("default",) + tuple(mr.TASKS)
@@ -1282,6 +1391,8 @@ def dispatch():
         policy = _policy()
         qs = queue_settings()
         lcache = {}
+        if qs["spare"]:
+            refresh_provider_ctx(_providers())
         provs = _providers()
         jobs = [local_view(j, policy, qs, _cache=lcache, provs=provs) for j in all_jobs()]   # Settings: local order
         waiting = sorted((j for j in jobs if j.get("status") == "waiting"), key=order_of)
@@ -1763,6 +1874,14 @@ def run_provider(job, pid, model):
         raise Retry("that added server is gone, switched off or no longer lists " + model)
     if not provider_job_ok(job):
         raise RuntimeError("this job can't go to an added server")      # never: provider_for prevents it
+    said = None
+    with contextlib.suppress(Exception):
+        said = prov.loaded_context(p, timeout=3)          # asked again just before sending: it may have been reloaded
+    if said and said.get(model):
+        learn_provider_ctx(pid, model, said[model], "server")
+        if job_needs(job) > said[model]:
+            raise HandBack(f"{p['name']} (an added server): {prov.TOO_BIG}: the job needs about {job_needs(job)} "
+                           f"tokens and {model} is loaded with {said[model]}")
     g = reader()
     text = body_text(job, g)
     think = bool(job.get("think"))
@@ -1789,6 +1908,9 @@ def run_provider(job, pid, model):
     except prov.NotNow as e:
         raise Retry(f"{p['name']} (an added server): {e}") from None
     except prov.Refused as e:
+        if e.ctx:
+            with contextlib.suppress(Exception):
+                learn_provider_ctx(pid, model, e.ctx)       # so the next job that big isn't offered to it
         raise HandBack(f"{p['name']} (an added server): {e}") from None
     except (RuntimeError, ValueError) as e:
         raise RuntimeError(f"{p['name']} (an added server): {e}") from None
@@ -3135,7 +3257,7 @@ def queue_text(who=None):
     jobs = [j for j in all_jobs() if not who or j.get("who") == who]
     strata = strata_now()
     if not jobs:
-        return "No batch jobs." + (f"\n{strata}" if strata else "")
+        return "\n".join(x for x in ("No batch jobs.", strata, provider_room()) if x)
     out = [strata] if strata else []
     for j in sorted(jobs, key=lambda j: (j.get("status") != "waiting", order_of(j)))[-30:]:
         extra = ""
@@ -3165,6 +3287,9 @@ def queue_text(who=None):
     if lt:
         out.append(f"Last Lemonade turn: {lt.get('model')}, {len(lt.get('ran') or [])} job(s), {lt.get('outcome')}"
                    + ("" if lt.get("restored", True) else " — STRATA DID NOT COME BACK; check it by hand"))
+    room = provider_room()
+    if room:
+        out.append(room)
     return "\n".join(out)
 
 

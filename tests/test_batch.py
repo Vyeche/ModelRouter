@@ -798,6 +798,27 @@ class BatchUnits(unittest.TestCase):
         j = bq.load("a" * 12)
         self.assertEqual(j["status"], "failed")
         self.assertIn("too big for the model it has loaded", j["error"])
+        # It named its context window in the refusal: remembered, so a job that big is not offered to it again,
+        # while a small one still is. What the server says itself replaces it.
+        self.assertEqual(bq.provider_ctx()[pid]["models"]["qwen-7b"]["ctx"], 8192)
+        p = next(x for x in bq._providers() if x["id"] == pid)
+        self.assertEqual(p["ctx"], {"qwen-7b": 8192})
+        big = {"status": "waiting", "task": "code", "fits": {}, "context": 9000}
+        self.assertIsNone(bq.provider_for(big, [p], set(), time.time(), False))
+        self.assertEqual(bq.provider_for(dict(big, context=3000), [p], set(), time.time(), False), (pid, "qwen-7b"))
+        self.assertEqual(bq.job_needs({"context": 1000}), 1712)
+        room = bq.provider_room(big, [p], True)                  # what the sender is told: the limit, and this job
+        self.assertIn("8,192 tokens of context loaded): jobs up to about 6,400 tokens", room)
+        self.assertIn("too big for LM Studio", room)
+        self.assertNotIn("too big", bq.provider_room(dict(big, context=3000), [p], True))
+        self.assertEqual(bq.provider_room(big, [p], False), "")                   # Spare servers off: nothing to say
+        old, prov.loaded_context = prov.loaded_context, lambda p, timeout=4: {"qwen-7b": 32768}
+        try:
+            bq.refresh_provider_ctx([p], time.time() + bq.PROVIDER_CTX_S + 1)
+        finally:
+            prov.loaded_context = old
+        p = next(x for x in bq._providers() if x["id"] == pid)
+        self.assertEqual(bq.provider_for(big, [p], set(), time.time(), False), (pid, "qwen-7b"))
         del seen[1:]                                             # the checks below count sends from here
         # Spare servers switched off after the job was handed over: never sent, back to waiting.
         bq.set_queue_settings(spare=False)

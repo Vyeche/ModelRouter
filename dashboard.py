@@ -118,9 +118,12 @@ def provider_list():
                 _pstat[p["id"]] = dict(st or {"ok": None, "why": "checking", "models": []}, when=now)
         if stale:
             threading.Thread(target=_check_provider, args=(p,), daemon=True).start()
+    known = bq.provider_ctx()
     for p in prov.public(full):
         st = _pstat.get(p["id"]) or {}
-        out.append(dict(p, status=st.get("ok"), why=st.get("why") or "", found=st.get("models") or []))
+        ctx = {m: v["ctx"] for m, v in ((known.get(p["id"]) or {}).get("models") or {}).items()
+               if isinstance(v, dict) and isinstance(v.get("ctx"), int)}
+        out.append(dict(p, status=st.get("ok"), why=st.get("why") or "", found=st.get("models") or [], ctx=ctx))
     return out
 
 
@@ -1957,6 +1960,8 @@ function actions(j) {
   return null;
 }
 
+const ctxK = (n) => n >= 1000 ? Math.round(n / 1024) + "K" : String(n);
+
 function where(j) {
   if (j.status === "waiting") return j.waiting_for ? ["Waiting for", j.waiting_for, true] : ["Waiting for", "a model that fits", true];
   if (j.ran_on && j.ran_on.server) {
@@ -2601,6 +2606,7 @@ function renderProviders() {
     ul.append(el("li", {class: "prow" + (p.on ? "" : " off")},
       el("div", {class: "pmain"}, el("b", {text: p.name}), el("span", {class: "tag", text: p.kind === "cloud" ? "cloud" : "local"}),
         el("span", {class: "side", text: (models.length ? models.length + " model" + (models.length > 1 ? "s" : "") + ": " + models.slice(0, 3).join(", ") + (models.length > 3 ? " · +" + (models.length - 3) + " more" : "") : "no models chosen") +
+          (models.length && p.ctx && p.ctx[models[0]] ? " · loaded with " + ctxK(p.ctx[models[0]]) + " of context (bigger jobs go elsewhere)" : "") +
           (p.on ? "" : " · switched off") + (p.kind === "local" && p.on && data.settings && data.settings.spare ? " · takes idle queue jobs" : "") + (p.status === false && p.why ? " · " + p.why : "")})),
       el("span", {class: "mono paddr", text: (() => { try { return new URL(p.base_url).host; } catch (e) { return p.base_url || ""; } })()}),
       el("span", {class: "pright"}, el("span", {class: "pbadge " + badge[0], text: badge[1]}),

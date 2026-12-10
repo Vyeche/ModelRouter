@@ -41,6 +41,10 @@ class Fake(BaseHTTPRequestHandler):
             if self.headers.get("Authorization") == "Bearer wrong":
                 return self._send(401, {"error": "bad key wrong"})
             return self._send(200, {"data": [{"id": "qwen2.5-7b-instruct"}, {"id": "llama-3.2-3b"}]})
+        if self.path == "/api/v0/models":                # LM Studio's own list: what each model is loaded with
+            return self._send(200, {"data": [{"id": "a-model", "state": "loaded", "loaded_context_length": 8192},
+                                             {"id": "b-model", "state": "not-loaded", "max_context_length": 4096},
+                                             {"id": "c-model", "state": "loaded", "loaded_context_length": "big"}]})
         if self.path == "/odd/models":
             return self._send(200, {"data": 1})
         if self.path == "/moved/models":
@@ -332,6 +336,9 @@ class Providers(unittest.TestCase):
             prov.chat({"base_url": f"http://127.0.0.1:{self.srv.server_port}/toobig"}, "m",
                       [{"role": "user", "content": "x"}], 50, timeout=10, on_progress=lambda *a: None)
         self.assertEqual(str(e.exception), prov.TOO_BIG)                       # never its own words
+        self.assertEqual(e.exception.ctx, 8192)                                # only the size it named
+        base = f"http://127.0.0.1:{self.srv.server_port}"
+        self.assertEqual(prov.loaded_context({"base_url": base + "/v1"}), {"a-model": 8192})       # loaded ones only
         # A server that answers in one piece anyway: read as before.
         p = {"base_url": f"http://127.0.0.1:{self.srv.server_port}/v1"}
         out = prov.chat(p, "m", [{"role": "user", "content": "hi"}], 50, timeout=10, on_progress=lambda *a: seen.append(a))

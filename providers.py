@@ -293,7 +293,8 @@ CHAT_MAX_BYTES = 4 << 20
 
 class Refused(RuntimeError):
     """The provider said no to this request itself (too big for the model it has loaded, or an error of its own):
-    asking again won't help, but another model might take the job."""
+    asking again won't help, but another model might take the job. ctx: the context window it named, if any."""
+    ctx = None
 
 
 TOO_BIG = "the job is too big for the model it has loaded (its context window is smaller than the prompt)"
@@ -303,7 +304,41 @@ _TOO_BIG_WORDS = ("context", "n_ctx", "too many tokens", "maximum length", "too 
 def _refusal(text):
     """Refused for a provider's own error text, which is never quoted (it could echo the prompt or the key)."""
     low = str(text).lower()
-    return Refused(TOO_BIG if any(w in low for w in _TOO_BIG_WORDS) else "it reported an error of its own")
+    e = Refused(TOO_BIG if any(w in low for w in _TOO_BIG_WORDS) else "it reported an error of its own")
+    m = _N_CTX.search(low)
+    if m and 256 <= int(m.group(1) or m.group(2)) <= 10_000_000:
+        e.ctx = int(m.group(1) or m.group(2))          # a number only: never its words
+    return e
+
+
+_N_CTX = re.compile(r'n_ctx\W{1,4}(\d{3,8})|context size \((\d{3,8}) tokens\)')
+
+
+def loaded_context(p, timeout=4):
+    """{model id: tokens}: the context window each model is loaded with right now, for a server that says so
+    (LM Studio's own /api/v0/models). {} when it doesn't say, None when it can't be reached. Read-only; same
+    address rules as chat; never a redirect; at most 1 MB read."""
+    try:
+        kind = kind_of(p["base_url"])
+        u = urllib.parse.urlsplit(p["base_url"])
+        req = urllib.request.Request(f"{u.scheme}://{u.netloc}/api/v0/models", headers={"Accept": "application/json"})
+        if p.get("api_key"):
+            req.add_header("Authorization", "Bearer " + p["api_key"])
+        with _opener(kind).open(req, timeout=timeout) as r:
+            d = json.loads(r.read(1 << 20))
+    except urllib.error.HTTPError:
+        return {}
+    except (urllib.error.URLError, TimeoutError, OSError):
+        return None
+    except ValueError:
+        return {}
+    out = {}
+    for m in (d.get("data") if isinstance(d, dict) and isinstance(d.get("data"), list) else []):
+        n = m.get("loaded_context_length") if isinstance(m, dict) else None
+        if isinstance(n, int) and not isinstance(n, bool) and n > 0 and isinstance(m.get("id"), str) \
+                and m.get("state") == "loaded":
+            out[m["id"]] = n
+    return out
 
 
 def _read_stream(r, on_progress):
@@ -398,7 +433,7 @@ def chat(p, model, messages, max_tokens, timeout=900, think=None, on_progress=No
             with contextlib.suppress(Exception):
                 why = e.read(4096).decode("utf-8", "replace").lower()
             if any(w in why for w in _TOO_BIG_WORDS):
-                raise Refused(TOO_BIG) from None
+                raise _refusal(why) from None
         raise RuntimeError(f"it answered HTTP {e.code}") from None
     except urllib.error.URLError as e:
         r = getattr(e, "reason", None)
