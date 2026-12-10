@@ -299,6 +299,8 @@ The GIF and both screenshots use demo data.
   - **Wait per cloud model** under Limits (2, 3, 5 or 10 minutes) is how long a cloud model may go without sending
     anything before the next is tried, unless its card on the Settings page sets its own. A model that is still
     thinking or writing keeps going, up to five times that wait.
+    OpenCode shows nothing until its answer is done, so it also gets time to write the job's max_tokens (at 30
+    tokens a second) before it counts as stuck.
   - A cloud model that sends an error as its reply (for example "too long for my context") is not taken as an
     answer: the next model is tried. A model whose context turned out too small is skipped for jobs that long.
   - When a local model gives an empty answer (its thinking used the whole budget) and the cloud is allowed, the job

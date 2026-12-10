@@ -1240,6 +1240,14 @@ class Dashboard(unittest.TestCase):
             _, _, timed_out = bq._stream_omp([sys.executable, "-c", quiet], "", tempfile.gettempdir(), lambda ev: None, 1.5)
             self.assertTrue(timed_out)
             self.assertLess(time.time() - t0, 4.5)
+            # OpenCode only answers at the end, so it gets time to write max_tokens before it counts as quiet.
+            _, _, timed_out = bq._stream_omp([sys.executable, "-c", "import time\ntime.sleep(2.5)\nprint('{}')"], "",
+                                             tempfile.gettempdir(), lambda ev: None, 1.5, 4)
+            self.assertFalse(timed_out)
+            self.assertEqual(bq.quiet_limit("nvidia/vendor/m", 120, 8000), 120)
+            self.assertEqual(bq.quiet_limit("codex/default", 120, 8000), 120)
+            self.assertEqual(bq.quiet_limit("opencode/opencode/m-free", 120, 8000), 120 + 8000 // 30)
+            self.assertEqual(bq.quiet_limit("opencode/opencode/m-free", 120, 32000), 120 * bq.CLOUD_RUN_CAP)
         finally:
             if old_dir is None:
                 os.environ.pop("MODEL_ROUTER_BATCH_DIR", None)
