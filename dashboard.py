@@ -483,7 +483,7 @@ def state():
         "backends": {k: bq.backend_ready(k) for k in bq.BACKENDS},
         "chains": {t: bq.cloud_chain(t, policy) for t in bq.CHAIN_TASKS},
         "cloud_known": bq.known_cloud_models(policy),
-        "cloud_afters": list(bq.CLOUD_AFTERS),
+        "cloud_afters": list(bq.CLOUD_AFTERS), "cloud_spills": list(bq.CLOUD_SPILLS),
         "cloud_rounds_choices": list(bq.CLOUD_ROUNDS),
         "pc": pc_stats(),
         "cloud_record": (rec := bq.cloud_record(policy)),
@@ -1067,6 +1067,7 @@ pre .nh.first { margin-top: 0; }
 .spread.rounds select { flex: none; }
 .spread input { margin-top: 3px; accent-color: var(--accent); }
 .node .after { display: flex; gap: 6px; align-items: center; margin: 4px 0 2px; }
+.node .spill { display: block; width: max-content; margin-top: 4px; }
 .step-rec { font-size: .74rem; color: var(--faint); }
 .rec { margin-top: 14px; border: 1px solid rgba(230,126,0,.45); border-radius: 10px; background: var(--accent-soft); padding: 12px 14px; display: grid; gap: 8px; }
 .rec[hidden] { display: none; }
@@ -2497,7 +2498,12 @@ function renderFlow() {
       el("select", {"data-k": "cloud-after", "aria-label": "How long a job waits for a local model before the cloud",
           onchange: (ev) => saveSettings({cloud_after: Number(ev.target.value)}, "wait before the cloud")},
         ...afters.map(a => el("option", {value: String(a), text: a ? secs(a) : "no wait", selected: a === after ? "" : null})))),
-    el("span", {class: "side", text: "for a local model (it goes at once if none fits)"})));
+    el("span", {class: "side", text: "for a local model (it goes at once if none fits)"}),
+    el("span", {class: "side", text: "or sooner, when this many jobs are ahead of it for this PC:"}),
+    el("select", {class: "spill", "data-k": "cloud-spill", "aria-label": "Go to a free cloud slot sooner when this many jobs are ahead for this PC",
+        onchange: (ev) => saveSettings({cloud_spill: Number(ev.target.value)}, "going to the cloud sooner")},
+      ...(data.cloud_spills || [0]).map(n => el("option", {value: String(n), text: n ? n + " jobs" : "never",
+        selected: n === data.settings.cloud_spill ? "" : null})))));
   if (!c.length) flow.append(el("li", {class: "node", text: "No cloud models are set up: list them in config.json's \"cloud\"."}));
   const waits = data.cloud_waits || [];
   c.forEach((e, i) => {
