@@ -296,8 +296,13 @@ The GIF and both screenshots use demo data.
     and none of your OpenCode history. Its free models refuse an agent with every tool off, so it keeps only its
     read-only tools (read, list, search), and its own rules refuse anything outside the box's empty work folder.
     Use free models whose provider doesn't keep or train on prompts.
-  - **Wait per cloud model** under Limits (2, 3, 5 or 10 minutes) is how long each cloud model gets before the next
-    is tried, unless its card on the Settings page sets its own.
+  - **Wait per cloud model** under Limits (2, 3, 5 or 10 minutes) is how long a cloud model may go without sending
+    anything before the next is tried, unless its card on the Settings page sets its own. A model that is still
+    thinking or writing keeps going, up to five times that wait.
+  - A cloud model that sends an error as its reply (for example "too long for my context") is not taken as an
+    answer: the next model is tried. A model whose context turned out too small is skipped for jobs that long.
+  - When a local model gives an empty answer (its thinking used the whole budget) and the cloud is allowed, the job
+    goes to the cloud instead of failing.
 - **Notices:** a history of problems, with what to do: cloud models that need signing in, hit a usage or rate
   limit, or time out, and jobs that failed. A sign-in or limit problem also pops up an alert on the page. The queue skips that model meanwhile
   (30 minutes after a sign-in error; until a limit's retry time) and tries the next one. Kept in

@@ -1192,6 +1192,39 @@ class Dashboard(unittest.TestCase):
             mr.CONFIG = old
             bq.set_queue_settings(chains={"default": None})
 
+    def test_cloud_error_reply_context_and_idle_timeout(self):
+        import batch_queue as bq
+        old_dir = os.environ.get("MODEL_ROUTER_BATCH_DIR")
+        os.environ["MODEL_ROUTER_BATCH_DIR"] = tempfile.mkdtemp()
+        try:
+            err = ("[ERROR: Error code: 400 - {'message': \"This model's maximum context length is 16384 tokens. "
+                   "However, you requested 16656 tokens\"}]")
+            out = json.dumps({"type": "message_end", "message": {"role": "assistant", "stopReason": "stop",
+                                                                  "content": [{"type": "text", "text": err}]}})
+            answer, _, why = bq.cloud_answer("nvidia/vendor/big", out)
+            self.assertEqual(answer, "")                          # an error sent as text is not an answer
+            self.assertIn("400", why)
+            self.assertTrue(bq.learn_context("nvidia/vendor/big", why))
+            self.assertEqual(bq.cloud_context(), {"nvidia/vendor/big": 16384})
+            self.assertFalse(bq.learn_context("nvidia/vendor/big", "something else"))
+            ok = json.dumps({"type": "message_end", "message": {"role": "assistant", "stopReason": "stop",
+                                                                 "content": [{"type": "text", "text": "fine"}]}})
+            self.assertEqual(bq.cloud_answer("nvidia/vendor/big", ok)[0], "fine")
+            # A CLI that keeps sending isn't stopped by the wait; one that goes quiet is.
+            chatty = "import time,sys\nfor i in range(5):\n print('{}',flush=True); time.sleep(0.5)"
+            _, _, timed_out = bq._stream_omp([sys.executable, "-c", chatty], "", tempfile.gettempdir(), lambda ev: None, 1.5)
+            self.assertFalse(timed_out)
+            quiet = "import time\ntime.sleep(5)"
+            t0 = time.time()
+            _, _, timed_out = bq._stream_omp([sys.executable, "-c", quiet], "", tempfile.gettempdir(), lambda ev: None, 1.5)
+            self.assertTrue(timed_out)
+            self.assertLess(time.time() - t0, 4.5)
+        finally:
+            if old_dir is None:
+                os.environ.pop("MODEL_ROUTER_BATCH_DIR", None)
+            else:
+                os.environ["MODEL_ROUTER_BATCH_DIR"] = old_dir
+
     def test_cloud_jobs_spread_across_idle_providers_and_wait_setting(self):
         import batch_queue as bq
         old = os.environ.get("MODEL_ROUTER_BATCH_DIR")

@@ -88,6 +88,7 @@ TURN_DEFAULTS = {"who": "model-router (Lemonade turn)", "max_s": 600, "restore_s
                  "batch_min": 4, "collect_s": 90, "idle_s": 45}
 RETRY_S = float(os.environ.get("MODEL_ROUTER_RETRY_S") or 30)   # first back-off after "not now"; doubles, max 10 min
 CLOUD_TIMEOUT = int(os.environ.get("MODEL_ROUTER_CLOUD_TIMEOUT") or 300)
+CLOUD_RUN_CAP = 5        # a cloud model still sending may run up to 5 times its wait in all
 CLOUD_PARALLEL = 2
 ID = re.compile(r"^[0-9a-f]{12}$")
 OPEN = ("waiting", "running")
@@ -1650,12 +1651,51 @@ def cloud_answer(model, out):
                 used = (m.get("provider", "nvidia") + "/" + m["model"]) if m.get("model") else model
                 why = m.get("errorMessage") or ("" if m.get("stopReason") in ("stop", "length", None)
                                                 else f"stopped: {m.get('stopReason')}")
+    if not why and ERROR_REPLY.match(answer or ""):      # some providers send their error as the reply's text
+        why, answer = _limit_why(answer.strip()[:300]), ""
     return answer, used, why
+
+
+ERROR_REPLY = re.compile(r"\s*\[?ERROR:\s*Error code:\s*\d{3}\b", re.I)
+CONTEXT_ERR = re.compile(r"maximum context length is (\d+) tokens", re.I)
+
+
+def _ctx_path():
+    return os.path.join(jobs_dir(), "cloud-context.json")
+
+
+def cloud_context():
+    """Context sizes learned from cloud models' "maximum context length is N tokens" errors: {model: N}."""
+    try:
+        with open(_ctx_path()) as f:
+            d = json.load(f)
+        return {k: int(v) for k, v in d.items() if isinstance(v, int)} if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def learn_context(model, why):
+    m = CONTEXT_ERR.search(why or "")
+    if not m:
+        return False
+    d = cloud_context()
+    d[model] = int(m.group(1))
+    with contextlib.suppress(OSError):
+        tmp = _ctx_path() + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump(d, f)
+        os.replace(tmp, _ctx_path())
+    return True
+
+
+def tokens_about(text):
+    return len(text or "") // 3          # a cautious guess: code and markup run about 3-4 characters a token
 
 
 def _stream_omp(cmd, text, workdir, on_event, timeout=None):
     """Run a cloud CLI, feeding it the prompt and reading its JSON events as they come (for live progress).
-    Returns (stdout, stderr, timed_out); stops it after timeout (default CLOUD_TIMEOUT) seconds."""
+    Returns (stdout, stderr, timed_out). It is stopped when nothing has come back for timeout seconds (default
+    CLOUD_TIMEOUT): a model that is visibly thinking or writing keeps going, up to CLOUD_RUN_CAP times that."""
     timeout = timeout or CLOUD_TIMEOUT
     with tempfile.TemporaryFile(mode="w+") as errf:
         p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errf, text=True, cwd=workdir)
@@ -1667,11 +1707,23 @@ def _stream_omp(cmd, text, workdir, on_event, timeout=None):
             except (BrokenPipeError, OSError):
                 pass
         threading.Thread(target=feed, daemon=True).start()
-        timer = threading.Timer(timeout, p.kill)
+        seen = {"last": time.monotonic(), "killed": False}
+        start, done = time.monotonic(), threading.Event()
+
+        def watch():
+            while not done.wait(1):
+                now = time.monotonic()
+                if now - seen["last"] > timeout or now - start > timeout * CLOUD_RUN_CAP:
+                    seen["killed"] = True
+                    with contextlib.suppress(OSError):
+                        p.kill()
+                    return
+        timer = threading.Thread(target=watch, daemon=True)
         timer.start()
         lines = []
         try:
             for line in p.stdout:
+                seen["last"] = time.monotonic()
                 lines.append(line)
                 try:
                     ev = json.loads(line)
@@ -1681,8 +1733,8 @@ def _stream_omp(cmd, text, workdir, on_event, timeout=None):
                     on_event(ev)
             p.wait()
         finally:
-            timed_out = not timer.is_alive() and p.returncode is not None and p.returncode < 0
-            timer.cancel()
+            done.set()
+            timed_out = seen["killed"] and p.returncode is not None and p.returncode < 0
         errf.seek(0)
         return "".join(lines), errf.read(), timed_out
 
@@ -1771,6 +1823,10 @@ def run_cloud(job):
             if backend_of(model) == "omp" and not _have(omp_cmd()):
                 notes.append(f"{model}: omp is not installed here")
                 continue
+            ctx = cloud_context().get(model)
+            if ctx and tokens_about(CLOUD_SYSTEM + text) + (job.get("max_tokens") or 0) > ctx:
+                notes.append(f"{model}: skipped, the job is too long for its {ctx}-token context")
+                continue
             cmd, stdin_text = cloud_call(model, job, text, workdir)
             wait = cloud_wait_for(model, job.get("task"), policy, qs)
             live = {"model": model, "try": tries.index(model) + 1, "of": len(tries), "started": time.time(),
@@ -1778,8 +1834,8 @@ def run_cloud(job):
             _cloud_live(job, live, force=True)
             out, err, timed_out = _stream_omp(cmd, stdin_text, workdir, lambda ev: _cloud_seen(job, live, ev), wait)
             if timed_out:
-                notes.append(f"{model}: no answer in {wait} s")
-                _notice_for(model, f"no answer in {wait // 60} min", timed_out=True)
+                notes.append(f"{model}: nothing came back for {wait} s")
+                _notice_for(model, f"nothing came back for {wait // 60} min", timed_out=True)
                 continue
             answer, used, why = cloud_answer(model, out)
             answer = clean(answer)
@@ -1790,6 +1846,9 @@ def run_cloud(job):
             if not why and not answer and (err or "").strip():
                 why = _limit_why((err or "").strip().splitlines()[-1][:300])   # e.g. "not logged in" on stderr
                 why = why if why[:3] in ("401", "429") else ""
+            if learn_context(model, why):
+                notes.append(f"{model}: the job is too long for it; trying the next model")
+                continue
             if _skip_for(why):
                 skip_cloud(model, _skip_for(why))
             _notice_for(model, why)
@@ -1863,6 +1922,12 @@ def _run(job_id, where, model_id, think, inside_turn=None):
                not_before=time.time() + min(RETRY_S * 2 ** (n - 1), 600))
     except Exception as e:
         err = f"{type(e).__name__}: {e}"[:500]
+        if str(e) == EMPTY and where != "nvidia" and asked.get("cloud_ok") and not asked.get("tools") \
+                and not asked.get("images") and asked.get("task") != "review":
+            # The local model ran out of room (thinking took the budget): the cloud may take it, so hand it over.
+            update(job_id, status="waiting", pid=None, ran_on=None, fits={}, not_before=0, cloud_not_before=0,
+                   last_retry=f"{where}/{model_id} gave an empty answer; handed to the cloud")
+            return 0
         update(job_id, status="failed", finished=time.time(), error=err)
         notify("failed", f"{where}/{model_id}" if model_id else where, f"job {job_id}: {err[:240]}")
     return 0
