@@ -505,6 +505,7 @@ def state():
                            for c in (j.get("tool_calls") or [])[:20]],
             "external": bool(j.get("external")),
             "cloud_live": j.get("cloud_live") if j.get("status") == "running" else None,
+            "prov_live": j.get("prov_live") if j.get("status") == "running" else None,
         })
     return {
         "now": time.time(),
@@ -1898,9 +1899,20 @@ function cloudProgress(j) {
       (timed ? " · " + secs(el_) + " so far, gives up in " + secs(left) : ""),
     timed ? el("div", {class: "track"}, el("div", {class: "fill", style: "width:" + Math.min(100, 100 * el_ / c.timeout) + "%"})) : null);
 }
+function provProgress(j) {
+  // An added server (LM Studio, a phone): thinking or writing, tokens so far against the job's budget, and speed.
+  const c = j.prov_live, name = j.ran_on.name || "Added server", n = (x) => Number(x || 0).toLocaleString();
+  if (!c || c.phase === "starting") return el("div", {class: "live", text: name + ": reading the prompt"});
+  const speed = c.tok_s ? " at " + Number(c.tok_s).toFixed(0) + " tok/s" : "";
+  const text = name + (c.phase === "thinking" ? ": thinking, " + n(c.tokens) + " tokens" : ": writing the answer, " + n(c.tokens) +
+    (c.max_tokens ? " of up to " + n(c.max_tokens) + " tokens (thinking included)" : " tokens")) + speed;
+  return el("div", {class: "live"}, text, c.max_tokens ? el("div", {class: "track"},
+    el("div", {class: "fill", style: "width:" + Math.min(100, 100 * (c.tokens || 0) / c.max_tokens) + "%"})) : null);
+}
 function progress(j) {
   const st = data.strata;
   if (j.status === "running" && j.ran_on && j.ran_on.server === "nvidia") return cloudProgress(j);
+  if (j.status === "running" && j.ran_on && j.ran_on.server === "provider") return provProgress(j);
   if (j.status !== "running" || !j.ran_on || j.ran_on.server !== "strata") return null;
   // Strata's numbers belong to whoever holds the turn: say so when this job is only in line.
   const g = data.gate;

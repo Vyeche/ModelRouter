@@ -688,6 +688,7 @@ class BatchUnits(unittest.TestCase):
         self.assertEqual(seen[0][:2], ("/v1/chat/completions", "Bearer fake-key-5"))
         self.assertEqual((seen[0][2]["model"], seen[0][2]["temperature"]), ("qwen-7b", 0.2))
         self.assertEqual(seen[0][2]["chat_template_kwargs"], {"enable_thinking": False})   # the job didn't ask to think
+        self.assertEqual({k: j["prov_live"][k] for k in ("phase", "max_tokens")}, {"phase": "starting", "max_tokens": 4000})
         self.assertFalse(os.path.exists(log) and open(log).read().strip())    # omp was never started
         self.assertIn("LM Studio (an added server)", bq.describe(j))
         self.assertEqual(bq.stats_line(j)["provider"], "LM Studio")
