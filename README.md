@@ -216,7 +216,8 @@ So the next model can take the work on:
   included), so step 3 still knows what step 1 found.
 
 MCP server `mcp_server.py` (name `model-router`): `advise`, `submit` (with optional `continue_from`), `result`,
-`queue`, `cancel`. (details: wiki [Clients](../../wiki/Clients))
+`queue`, `cancel`. Each tool call runs on its own thread, so a `result` that waits never holds up a quick call
+sent alongside it. A handoff note waits at most 90 seconds for Strata's turn; after that a plain note is made. (details: wiki [Clients](../../wiki/Clients))
 
 ## Dashboard
 (details: wiki [Dashboard](../../wiki/Dashboard))

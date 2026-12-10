@@ -26,6 +26,7 @@ import json
 import time
 import os
 import sys
+import threading
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, HERE)
@@ -268,7 +269,20 @@ def handle(msg):
     return {"jsonrpc": "2.0", "id": mid, "result": result}
 
 
+_out_lock = threading.Lock()
+
+
+def _send(reply):
+    if reply is not None:
+        with _out_lock:                      # one whole line at a time, whichever thread answers
+            sys.stdout.write(json.dumps(reply) + "\n")
+            sys.stdout.flush()
+
+
 def serve():
+    """One line in, one line out. A tool call runs on its own thread, so a `result` that waits (up to 10 minutes)
+    never holds up a quick `queue` or `result` sent alongside it; everything else is answered in order."""
+    workers = []
     for line in sys.stdin:
         line = line.strip()
         if not line:
@@ -276,12 +290,16 @@ def serve():
         try:
             msg = json.loads(line)
         except json.JSONDecodeError:
-            reply = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "parse error"}}
+            _send({"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "parse error"}})
+            continue
+        if isinstance(msg, dict) and msg.get("method") == "tools/call" and msg.get("id") is not None:
+            t = threading.Thread(target=lambda m=msg: _send(handle(m)), daemon=True)
+            t.start()
+            workers = [w for w in workers if w.is_alive()] + [t]
         else:
-            reply = handle(msg)
-        if reply is not None:
-            sys.stdout.write(json.dumps(reply) + "\n")
-            sys.stdout.flush()
+            _send(handle(msg))
+    for w in workers:                        # stdin closed: let calls in flight answer (a wait is at most 10 minutes)
+        w.join(timeout=600)
 
 
 def main():

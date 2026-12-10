@@ -315,6 +315,18 @@ class BatchE2E(unittest.TestCase):
         replies = [json.loads(l) for l in p.stdout.splitlines()]
         self.assertEqual(replies[0]["result"]["serverInfo"]["name"], "model-router")
         self.assertIn("cancelled", replies[1]["result"]["content"][0]["text"])
+        # 9b. A result that waits never holds up a quick call sent with it (a chat's parallel calls once hung).
+        with open(os.path.join(self.tmp, "jobs", "e" * 12 + ".json"), "w") as f:
+            json.dump({"id": "e" * 12, "who": "unit", "status": "running", "pid": os.getpid(), "prompt": "x",
+                       "created": time.time(), "started": time.time(), "ran_on": {"server": "strata", "model": "m"}}, f)
+        msgs = "\n".join(json.dumps(m) for m in (
+            {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "result", "arguments": {"job_id": "e" * 12, "wait_seconds": 3}}},
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "queue", "arguments": {}}})) + "\n"
+        t0 = time.time()
+        p = subprocess.run([sys.executable, "-I", MCP], input=msgs, capture_output=True, text=True, env=self.env)
+        os.remove(os.path.join(self.tmp, "jobs", "e" * 12 + ".json"))
+        self.assertEqual([json.loads(l)["id"] for l in p.stdout.splitlines()], [2, 1])   # the quick one first
+        self.assertLess(time.time() - t0, 30)
 
         # 10. An OMP-style call that wraps the whole argument object in one string still works.
         sys.path.insert(0, ROOT)

@@ -1726,6 +1726,9 @@ EMPTY = ("the model returned an empty answer (thinking may have used the whole b
          "resubmit with a larger max_tokens, or with think on")
 
 
+NOTE_WAIT = 90      # a handoff note waits this long for Strata's turn, then a plain note is made instead
+
+
 def run_strata(job, model_id, think):
     g = gate()
     model, _ = g.server_state()
@@ -1733,7 +1736,8 @@ def run_strata(job, model_id, think):
         raise Retry(f"Strata now has {model or 'nothing'} loaded, not {model_id}")
     try:
         return g.ask(job["prompt"], who=job["who"] + " (batch)", yesno=job["yesno"], think=think,
-                     images=job["images"], files=job["files"], max_tokens=job["max_tokens"], wait=GATE_WAIT), model
+                     images=job["images"], files=job["files"], max_tokens=job["max_tokens"],
+                     wait=NOTE_WAIT if job.get("writing_note") else GATE_WAIT), model
     except g.Busy as e:
         raise Retry(str(e)) from None
     except RuntimeError as e:
