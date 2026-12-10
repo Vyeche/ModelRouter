@@ -324,6 +324,9 @@ def _marks_in(rs, done):
                       ["Mixed (5 to 7)", sum(5 <= r["rating"] <= 7 for r in rated)],
                       ["Poor (1 to 4)", sum(r["rating"] <= 4 for r in rated)]],
             "reasons": sorted(([k, n] for k, n in reasons.items()), key=lambda kv: -kv[1]),
+            # how the marks fall by how hard the job looked: [level, marks, average]
+            "levels": [[lv, len(v), round(sum(v) / len(v), 1)] for lv in ("easy", "normal", "hard")
+                       for v in [[r["rating"] for r in rated if r.get("difficulty") == lv]] if v],
             "models": models[:12], "more": max(0, len(models) - 12)}
 
 
@@ -1490,7 +1493,8 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
     <div class="box-head"><h3 class="h">Marks</h3><p class="side" id="mk-sub"></p></div>
     <div class="st-grid mk-grid" id="mk-grid">
       <div><h4 class="h mk-h">How answers were marked</h4><div id="mix-band"></div>
-        <h4 class="h mk-h" style="margin-top:18px">Reasons given</h4><div id="mix-why"></div></div>
+        <h4 class="h mk-h" style="margin-top:18px">Reasons given</h4><div id="mix-why"></div>
+        <h4 class="h mk-h" style="margin-top:18px">By how hard the job looked</h4><div class="bars" id="mk-levels"></div></div>
       <div><h4 class="h mk-h">By model and kind of job</h4><div class="bars" id="mk-models"></div>
         <p class="side" id="mk-more" hidden></p></div>
     </div>
@@ -3188,6 +3192,12 @@ function renderStats() {
     mix(M.bands.filter(x => x[1]), $("mix-band"), k => k.startsWith("Poor") ? "c-bad" : k.startsWith("Mixed") ? "c-warn" : "c0");   // as the bars beside it
     if (M.reasons.length) mix(M.reasons.map(([k, n]) => [WHY[k] || k, n]), $("mix-why"));
     else $("mix-why").replaceChildren(el("p", {class: "side", text: "No reasons were given."}));
+    const lv = M.levels || [];
+    $("mk-levels").replaceChildren(...(lv.length ? lv.map(([k, n, avg]) => el("div", {class: "bar mark " + (n >= 3 && avg < 4 ? "bad" : n >= 3 && avg < 6 ? "warn" : "")},
+      el("div", {class: "bar-top"}, el("span", {class: "who"}, el("span", {text: k[0].toUpperCase() + k.slice(1)})),
+        el("span", {class: "c", text: Number(avg).toFixed(1) + " · " + n + (n === 1 ? " mark" : " marks")})),
+      el("div", {class: "track"}, el("div", {class: "fill", style: "width:" + Math.max(1, Math.min(100, avg * 10)).toFixed(0) + "%"}))))
+      : [el("p", {class: "side", text: "No marked job in this range has a level yet."})]));
     const held = (m) => (data.marks || []).some(x => x.held_back && x.server === m.server && x.model === m.model && x.task === m.task);
     $("mk-models").replaceChildren(...M.models.map(m => markRow(m, held(m))));
     $("mk-more").textContent = M.more ? M.more + " more: model-router batch field-stats" : ""; $("mk-more").hidden = !M.more;

@@ -537,6 +537,57 @@ def classify(prompt, images=0, extra_chars=0):
     return None, tokens or None, "no clear task"
 
 
+DIFFICULTIES = ("easy", "normal", "hard")
+_HARD = re.compile(r"\b(audit|prove|proof|derive|root cause|debug|race condition|deadlock|concurren\w+|security|"
+                   r"architect\w*|design\b|refactor|migrat\w+|trade-?offs?|edge cases?|step by step|thorough\w*|"
+                   r"in depth|every (file|case|function)|all (the )?(bugs|cases|callers))", re.I)
+_EASY = re.compile(r"\b(reword|rephrase|rewrite this sentence|summari[sz]e|tl;?dr|translate|rename|reformat|"
+                   r"proof-?read|spell-?check|list (the|all)\b|one (line|sentence|word|paragraph)|in a sentence|"
+                   r"yes or no|short answer|briefly|title for)", re.I)
+_PARTS = re.compile(r"^\s*(?:[-*]|\d+[.)])\s+\S", re.M)
+
+
+def difficulty(prompt, context=None, task=None, think=False, yesno=False, max_tokens=None, images=0):
+    """A plain-rules guess at how hard a job is: ("easy" | "normal" | "hard", [why, ...]). Points for size, the
+    kind of job, wording, how many parts it has and what the sender asked for; no model is called. It is a guess:
+    the sender can name the level instead, and marks show how well it tracks real results."""
+    text, pts, why = prompt or "", 0, []
+    tokens = context or len(text) // 4
+
+    def add(n, reason):
+        nonlocal pts
+        pts += n
+        why.append(reason)
+    if tokens >= 12000:
+        add(2, f"about {tokens // 1000}K tokens of input")
+    elif tokens >= 4000:
+        add(1, f"about {tokens // 1000}K tokens of input")
+    elif tokens <= 150 and not images and task in (None, "chat"):
+        add(-1, "a short prompt")      # a short code or reasoning job is not easy for being short
+    if task in ("reasoning", "agent", "review"):
+        add(1, f"a {task} job")
+    elif task == "chat":
+        add(-1, "a quick chat question")
+    hard = sorted({m.group(0).lower() for m in _HARD.finditer(text)})
+    if hard:
+        add(min(2, len(hard)), "asks for: " + ", ".join(hard[:3]))
+    easy = sorted({m.group(0).lower() for m in _EASY.finditer(text)})
+    if easy:
+        add(-min(2, len(easy)), "wording: " + ", ".join(easy[:3]))
+    if len(_PARTS.findall(text)) >= 4 or text.count("?") >= 3:
+        add(1, "several parts")
+    if think:
+        add(1, "thinking asked for")
+    if yesno:
+        add(-1, "a yes/no answer")
+    if isinstance(max_tokens, int) and not isinstance(max_tokens, bool):
+        if max_tokens >= 4000:
+            add(1, "a long answer asked for")
+        elif max_tokens <= 300:
+            add(-1, "a short answer asked for")
+    return ("hard" if pts >= 3 else "easy" if pts <= -1 else "normal"), why
+
+
 def suggest(prompt, images=0, extra_chars=0, thinking=None, state=None, caller=None, log=True, lab=None, policy=None):
     """One line worth showing before a job starts, or ''. Quiet unless it matters: a refused task (review), a
     thinking change, or a model that clearly does better (not speed alone)."""

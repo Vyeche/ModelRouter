@@ -2075,6 +2075,36 @@ class StatsLedger(unittest.TestCase):
         self.assertEqual(w["handed_off"], 8)
         self.assertEqual(dashboard.stats()["day"]["total"], 0)   # three days old: not in the last 24 h
 
+    def test_each_job_gets_a_difficulty_that_the_sender_can_name_and_the_numbers_keep(self):
+        import batch_queue as bq, mcp_server, dashboard
+        import model_router as mr
+        self.assertEqual(mr.difficulty("Reword this sentence to be shorter: the cat sat.", task="chat")[0], "easy")
+        hard = ("Audit this module for race conditions and find the root cause of the deadlock. Think step by step.\n"
+                + "- check the lock order\n- check the timeouts\n- check the retries\n- list every caller\n")
+        level, why = mr.difficulty(hard, context=15000, task="reasoning", think=True)
+        self.assertEqual(level, "hard")
+        self.assertTrue(any("15K tokens" in w for w in why) and any("audit" in w for w in why))
+        self.assertEqual(mr.difficulty("Write a function that parses this config file and returns a dict of the "
+                                       "settings, with a default for each missing key." * 3, task="code")[0], "normal")
+        self.assertEqual(mr.difficulty("", None, None)[0], "easy")                    # nothing to go on: a short prompt
+        j = bq.submit("Reword this sentence to be shorter: the cat sat.", who="t", description="d")
+        self.assertEqual((j["difficulty"], j["difficulty_by"]), ("easy", "guess"))
+        self.assertIn("[difficulty: easy (a guess:", bq.describe(j))
+        j2 = bq.submit("Reword this sentence to be shorter: the cat sat.", who="t", description="d", difficulty="hard")
+        self.assertEqual((j2["difficulty"], j2["difficulty_by"], j2["difficulty_why"]), ("hard", "its sender", None))
+        with self.assertRaises(ValueError):
+            bq.submit("x", who="t", description="d", difficulty="impossible")
+        r = mcp_server.call_tool("submit", {"prompt": "Reword this: hello there.", "description": "d", "difficulty": "hard"})
+        self.assertRegex(r["content"][0]["text"], r"[Dd]ifficulty: hard(, as its sender said| \(as you said\))")
+        self.assertEqual(bq.stats_line(j2)["difficulty"], "hard")
+        now = 1_000_000.0
+        rec = lambda mark, lv: {"status": "done", "created": now - 9, "started": now - 8, "finished": now - 5, "who": "a",
+                                "server": "strata", "model": "m", "task": "code", "rating": mark, "difficulty": lv}
+        recs = [rec(8, "easy"), rec(6, "easy"), rec(3, "hard"), rec(5, None), rec(9, "odd")]
+        self.assertEqual(dashboard.stats_for(recs, now)["all"]["marks"]["levels"], [["easy", 2, 7.0], ["hard", 1, 3.0]])
+        row = bq.field_stats(recs, policy={"models": {}})["rows"][0]
+        self.assertEqual(row["by_difficulty"], {"easy": [2, 7.0], "hard": [1, 3.0]})
+
     def test_ollama_rows_carry_the_labs_name_for_the_model(self):
         import batch_queue as bq
         pol = {"models": {"ollama-small-nothink": {"server": "ollama", "health_ids": ["small:4b"]}, "odd": "x",

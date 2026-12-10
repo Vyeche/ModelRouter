@@ -206,7 +206,8 @@ def stats_line(job):
             "think": bool(job.get("think")), "cut_off": bool(ran.get("truncated")), "retries": job.get("retries") or 0,
             "handed_back": bool(job.get("provider_skipped")), "context": job.get("context"),
             "tok_s": (job.get("prov_live") or {}).get("tok_s") if ran.get("server") == "provider" else None,
-            "rating": (job.get("rating") or {}).get("score"), "rating_reason": (job.get("rating") or {}).get("reason")}
+            "rating": (job.get("rating") or {}).get("score"), "rating_reason": (job.get("rating") or {}).get("reason"),
+            "difficulty": job.get("difficulty"), "difficulty_by": job.get("difficulty_by")}
 
 
 RATING_REASONS = ("correct", "partly", "wrong", "made_things_up", "missed_the_point", "false_finding", "empty",
@@ -368,6 +369,10 @@ def field_stats(records=None, policy=None):
                      "rated": len(marks), "rating_avg": round(sum(marks) / len(marks), 2) if marks else None,
                      "ratings": {str(n): marks.count(n) for n in range(1, 11) if marks.count(n)},
                      "reasons": reasons,
+                     # marks by how hard the job looked: {level: [marks, average]}
+                     "by_difficulty": {lv: [len(v), round(sum(v) / len(v), 1)] for lv in mr.DIFFICULTIES
+                                       for v in [[r["rating"] for r in rs if isinstance(r.get("rating"), int)
+                                                  and not isinstance(r.get("rating"), bool) and r.get("difficulty") == lv]] if v},
                      "last": max((r["finished"] if num(r.get("finished")) else 0) for r in rs) or None})
     weak = weak_models(None if records is None else records)
     for row in rows:      # what the marks changed here: this helper model no longer gets this kind of job by default
@@ -1446,8 +1451,11 @@ ENDED_BADLY = ("failed", "expired", "cancelled", "refused")
 
 
 def submit(prompt, who, think=False, yesno=False, files=(), images=(), max_tokens=None, cloud_ok=False,
-           description=None, continue_from=None, task=None, tools=None, model=None):
+           description=None, continue_from=None, task=None, tools=None, model=None, difficulty=None):
     prompt = str(prompt or "").strip()
+    difficulty = (str(difficulty).strip().lower() or None) if difficulty else None
+    if difficulty and difficulty not in mr.DIFFICULTIES:
+        raise ValueError(f"difficulty must be one of {', '.join(mr.DIFFICULTIES)}, not {difficulty!r}")
     tools = (str(tools).strip() or None) if tools else None      # blank: no tools, the same as leaving it out
     if tools:
         if tools not in tb.GROUPS:
@@ -1527,6 +1535,11 @@ def submit(prompt, who, think=False, yesno=False, files=(), images=(), max_token
         why += f"; uses {tools} tools, so it runs on Strata"
     job.update(task=task, context=ctx, why=why, fits=fits,
                guessed_chat=task == "chat" and "(the lab's chat task)" in why and not tools)
+    # How hard the job looks: the sender's word, else a guess from plain rules. Recorded and shown only, so marks
+    # can show how well it tracks real results before it steers anything.
+    level, hints = mr.difficulty(prompt, ctx, task, think, yesno, max_tokens, len(images))
+    job.update(difficulty=difficulty or level, difficulty_by="its sender" if difficulty else "guess",
+               difficulty_why=None if difficulty else "; ".join(hints)[:200])
     fb, gain = strata_fallback(task, ctx, fits, policy)
     if fb and not tools:
         job.update(fallback=fb, lemonade_gain=round(gain, 2) if gain else None)
@@ -3156,6 +3169,10 @@ def describe(job):
     if ov.get("model"):
         lines.append(f"[model: {ov['model']}, as its sender asked]" if ov.get("by") == "its sender"
                      else f"[model set to {ov['model']} on the dashboard]")
+    if job.get("difficulty"):
+        lines.append(f"[difficulty: {job['difficulty']}"
+                     + (", as its sender said]" if job.get("difficulty_by") == "its sender"
+                        else f" (a guess: {job.get('difficulty_why') or 'nothing stood out'})]"))
     if job.get("cloud_ok_by") == "the dashboard":
         lines.append("[the cloud was allowed by the person at the dashboard; the sender hadn't allowed it]")
     if job.get("continue_from"):
@@ -3629,6 +3646,7 @@ def main(argv=None):
     s.add_argument("--tools", choices=tuple(tb.GROUPS), help="let the model call one group of read-only tools "
                    "(runs on Strata only)")
     s.add_argument("--model", help="ask for one model: a lab key, or a cloud model id (needs --cloud-ok)")
+    s.add_argument("--difficulty", choices=mr.DIFFICULTIES, help="how hard the job is, when you know better than the guess")
     r = sub.add_parser("result")
     r.add_argument("id")
     r.add_argument("--wait", type=int, default=0, help="seconds to wait for it to finish (at most 600)")
@@ -3661,7 +3679,7 @@ def main(argv=None):
             return 0
         if a.cmd == "submit":
             job = submit(a.prompt, a.who, a.think, a.yesno, a.file, a.image, a.max_tokens, a.cloud_ok, a.desc,
-                         a.continue_from, a.task, a.tools, a.model)
+                         a.continue_from, a.task, a.tools, a.model, a.difficulty)
             if job["status"] in OPEN:
                 print(job["id"])
                 print(f"waiting for {job.get('waiting_for')}", file=sys.stderr)
