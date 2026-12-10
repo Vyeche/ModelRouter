@@ -498,6 +498,8 @@ class BatchUnits(unittest.TestCase):
         self.assertEqual(j["status"], "waiting")
         self.assertIn("Local only", j["last_retry"])
         self.assertFalse(os.path.exists(log) and open(log).read().strip())    # omp was never started
+        with self.assertRaises(bq.Retry):                                   # and the last step before a send refuses
+            bq.cloud_call("nvidia/vendor-a", {"id": "a" * 12}, "x", self.tmp)
         # Guided mode's cloud reviewer refuses too.
         import guided_run
         old = guided_run.CLOUD_REVIEWER

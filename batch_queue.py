@@ -1754,7 +1754,10 @@ def opencode_box(workdir):
 
 
 def cloud_call(model, job, text, workdir):
-    """(command, stdin text) for one cloud model."""
+    """(command, stdin text) for one cloud model. The last step before anything is sent: Local only is checked here
+    too, so the gap between run_cloud's check and the send is as short as it can be."""
+    if queue_settings().get("local_only"):
+        raise Retry(LOCAL_ONLY)
     k = backend_of(model)
     if k == "codex":
         box, real = codex_box()

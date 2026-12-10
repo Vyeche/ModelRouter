@@ -248,8 +248,9 @@ The GIF and both screenshots use demo data.
   models in the order they are tried (full names), and a line for any model sitting out after a failure.
 - **Local only (privacy switch):** a "Local only" button in the top bar, on every view. While it's on, nothing goes
   to the cloud, whatever a job's `cloud_ok` says: jobs run on this PC and the home network only, and jobs that need
-  the cloud (code reviews, jobs no local model fits) wait until it's turned off. A cloud job already running stops
-  before it tries another model, and goes back to waiting. A local answer that was cut off or came back empty isn't
+  the cloud (code reviews, jobs no local model fits) wait until it's turned off. A cloud call already under way
+  when it's switched on finishes (its prompt has already gone), but the job sends nothing more: it stops before
+  the next model and goes back to waiting. A local answer that was cut off or came back empty isn't
   handed to the cloud, and guided mode's cloud reviewer is skipped. The Limits number for the cloud is kept for
   when it's off again.
 - **Recent changes:** the Settings page lists the last 20 changes made there (newest first, kept in

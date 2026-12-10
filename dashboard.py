@@ -1307,7 +1307,7 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
   </nav>
   <div class="servers" id="servers"></div>
   <button class="lonly" id="local-only" type="button" aria-pressed="false" hidden
-    data-tip="Privacy switch. While it's on, nothing goes to the cloud, whatever a job allows: jobs run on this PC and the home network only, and jobs that need the cloud (code reviews, jobs no local model fits) wait until it's off. A cloud job already running stops before trying another model."><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3" y="7" width="10" height="7" rx="1.5"/><path class="shackle" d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/></svg><span id="local-only-t">Local only</span></button>
+    data-tip="Privacy switch. While it's on, nothing goes to the cloud, whatever a job allows: jobs run on this PC and the home network only, and jobs that need the cloud (code reviews, jobs no local model fits) wait until it's off. A cloud call already under way finishes (its prompt has already gone); the job stops before trying another model."><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3" y="7" width="10" height="7" rx="1.5"/><path class="shackle" d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/></svg><span id="local-only-t">Local only</span></button>
   <div class="fresh loading" id="fresh">Loading…</div>
   <div id="sr" class="sr-only" aria-live="polite"></div>
 </div></header>
