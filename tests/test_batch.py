@@ -626,6 +626,53 @@ class BatchUnits(unittest.TestCase):
             bq.submit("Step three", "unit", cloud_ok=True, continue_from="1" * 12)
         self.assertIn("without cloud_ok", str(e.exception))
 
+    def test_a_follow_up_gets_the_earlier_files_and_a_cut_answer_is_said_plainly(self):
+        bq = self.bq
+        src = os.path.join(self.tmp, "code.py")
+        gone = os.path.join(self.tmp, "gone.py")
+        other = os.path.join(self.tmp, "other.py")
+        for p in (src, other):
+            with open(p, "w") as f:
+                f.write("def real_function():\n    pass\n")
+        self.job(id="4" * 12, status="done", answer="found one bug", files=[src, gone], handoff={"note": "N"},
+                 ran_on={"server": "strata", "model": "m", "maybe_cut": True})
+        # Names no files: it gets the earlier job's again (those that still exist), and is told so.
+        j = bq.submit("Check the fix", "unit", continue_from="4" * 12)
+        self.assertEqual((j["files"], j["files_inherited"]), ([src], True))
+        text = bq.chain_prompt(j)
+        self.assertIn("the same ones the earlier job had", text)
+        self.assertIn("was cut off before its end", text)
+        self.assertLess(text.index("## What you have"), text.index("## Your task now"))
+        # Names its own: only those.
+        j = bq.submit("Check the other file", "unit", files=[other], continue_from="4" * 12)
+        self.assertEqual((j["files"], j["files_inherited"]), ([other], False))
+        # None left to give: the model is told not to guess.
+        os.remove(src)
+        j = bq.submit("Check the fix again", "unit", continue_from="4" * 12)
+        self.assertEqual(j["files"], [])
+        self.assertIn("NOT attached", bq.chain_prompt(j))
+        for j in bq.all_jobs():
+            if j["status"] == "waiting":
+                bq.cancel(j["id"])
+        # Strata doesn't say when it ran out of room: a long answer that stops mid-sentence is flagged "may be".
+        self.assertTrue(bq.maybe_cut("word " * 700 + "and then the", 1000))
+        self.assertFalse(bq.maybe_cut("word " * 700 + "and that is all.", 1000))
+        self.assertFalse(bq.maybe_cut("short and", 1000))
+        self.assertFalse(bq.maybe_cut("word " * 700 + "and then the", None))
+        self.job(id="5" * 12, status="running", prompt="List 17 things", max_tokens=1000)
+        said = iter(["item " * 700 + "17. the last one is", "Task: list\nDone: all 17 items\nLeft to do: none"])
+        old = bq.run_strata
+        bq.run_strata = lambda job, model_id, think: (next(said), "m")
+        try:
+            bq._run("5" * 12, "strata", "m", False)
+        finally:
+            bq.run_strata = old
+        j = bq.load("5" * 12)
+        self.assertTrue(j["ran_on"]["maybe_cut"])
+        self.assertIn("may be cut off", bq.describe(j))
+        self.assertIn("Cut off: the answer may stop before its end", j["handoff"]["note"])
+        self.assertIn("never say you changed", bq.NOTE_ASK)
+
     def test_cloud_jobs_get_a_plain_note_without_a_second_cloud_call(self):
         bq = self.bq
         self.job(id="3" * 12, status="running", prompt="Sum up the release notes", cloud_ok=True,

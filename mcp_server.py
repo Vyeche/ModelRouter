@@ -66,7 +66,8 @@ def tool_submit(args):
         return bq.describe(job)
     task = f" Guessed task: {job['task']} ({job.get('why')})." if job.get("task") else ""
     chain = (f" It continues job {job['continue_from']} (step {job.get('step')}): that job's handoff note and answer "
-             f"go before your prompt." if job.get("continue_from") else "")
+             f"go before your prompt." + (" It named no files, so it gets that job's files again." if job.get("files_inherited") else "")
+             if job.get("continue_from") else "")
     room = bq.provider_room(job) if bq.provider_job_ok(job) else ""
     return (f"Queued as job {job['id']}, waiting for {job.get('waiting_for')}.{task}{chain} Keep working; collect it "
             f"with result (job_id {job['id']})." + (" " + room if room else ""))
@@ -121,7 +122,7 @@ TOOLS = [
          "yesno": {"type": "boolean", "description": "Answer yes/no plus one short line."},
          "think": {"type": "boolean", "description": "Turn thinking on (slower; for harder jobs)."},
          "image_paths": {"type": "array", "items": {"type": "string"}, "description": "Local image files (never sent to the cloud)."},
-         "file_paths": {"type": "array", "items": {"type": "string"}, "description": "Local text files to include."},
+         "file_paths": {"type": "array", "items": {"type": "string"}, "description": "Local text files to include. They are read when the job runs, not when you submit it: a file you change while it waits is read as changed. A follow-up (continue_from) that names no files gets the earlier job's files again."},
          "max_tokens": {"type": "integer", "minimum": 1, "maximum": 32000, "description": "Answer length cap."},
          "cloud_ok": {"type": "boolean", "description": "Allow NVIDIA/OpenRouter (the prompt and files leave this PC). Default false."},
          "model": {"type": "string", "maxLength": 200,
