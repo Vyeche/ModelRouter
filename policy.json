@@ -54,7 +54,6 @@
       "need_ram_gb": 60,
       "max_ctx_k": 128,
       "needs_mount": "StrataNVMe",
-      "needs_ok": "VRAM headroom depends on config: reserve3072 is 12.5 GB used, but other configs leave about 0.8 GB free (under the 2 GB rule). Needs your OK.",
       "warn": "Model files exceed RAM; slows down when other jobs take RAM."
     },
     "ornith": {
@@ -66,7 +65,7 @@
       "need_ram_gb": 32,
       "max_ctx_k": 262,
       "needs_mount": "StrataNVMe",
-      "warn": "Never run below 128K context; keep --expert-vram 4.4. Vision untested. Timed out on the Blender agent task."
+      "warn": "Never run below 128K context; keep --expert-vram 4.4 (about 1.9 GB VRAM free on Strata 0.2.29, the maintainer's OK 2026-12-10). Vision untested. Timed out on the Blender agent task."
     },
     "lemonade-gemma4-12b-it-Q4_K_M-nothink": {
       "server": "lemonade",
