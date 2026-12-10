@@ -189,6 +189,21 @@ To keep jobs off it, turn it off under **Limits** on the dashboard, or (for exam
 Turn it off for good with `"enabled": false` in policy.json's `ollama` section. The tests set `MODEL_ROUTER_OLLAMA=off`,
 so they never reach the real Ollama box.
 
+## Marks, and real-world numbers for AI Model Lab
+
+Lab scores say how a model did on tests. The queue also keeps how it did on your real jobs:
+
+- **Marks.** A chat that has checked an answer marks it from 1 (useless) to 10 (used as it was) with the `rate`
+  tool (or `model-router batch rate <id> <1-10> [--reason correct|partly|wrong|made_things_up|…]`). Each `result`
+  reminds the sender to. The reason is one of a fixed list, never free text.
+- **Per model and kind of job.** `model-router batch field-stats` prints one row per server, model and task: jobs,
+  done, failed, cut off, median time, tokens a second (added servers), how many marks, their average and how many
+  of each mark. Never a prompt, an answer, a sender, a job id or an added server's name.
+- **The optional connection to AI Model Lab.** Set `field_stats_path` in `config.json` and the queue writes those
+  rows to that file every five minutes and after each mark, for the Lab (or your own scoring) to read. Off by
+  default; nothing is sent anywhere. Rows for Strata and Lemonade models carry the Lab's model key (`lab_key`).
+- Marks don't change routing yet: they are collected first.
+
 ## Handoff notes and follow-up jobs
 (details: wiki [Handoff Notes and Chains](../../wiki/Handoff-Notes-and-Chains))
 
@@ -431,6 +446,8 @@ Every caller should treat the router as optional: if it's missing, slow (over 4 
 ```
 model-router status                                    what is loaded now
 model-router advise --task reasoning [--context N] [--think|--no-think] [--json]
+model-router batch rate <id> <1-10> [--reason …]       mark a finished job's answer
+model-router batch field-stats                         how each model did on real jobs (JSON)
 model-router hint --task vision [--think|--no-think]   one line, or nothing
 echo "prompt" | model-router suggest [--images N] [--extra-chars N] [--think|--no-think]
 model-router table [--context N]                       ranking per task

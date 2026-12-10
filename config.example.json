@@ -2,6 +2,8 @@
   "_about": "Copy to ~/.config/model-router/config.json (or point MODEL_ROUTER_CONFIG at it) and change what differs on your machine. Every key is optional; ~ means your home folder. Keys starting with _ are notes and are ignored.",
   "lab_path": "~/.config/model-router/lab.json",
   "_lab_path": "AI Model Lab's scores (lab-ours.json): the measured results the router picks models from. MODEL_ROUTER_LAB overrides it.",
+  "field_stats_path": "",
+  "_field_stats_path": "Optional. A file the queue writes with how each model did on real jobs (counts, times and 1-10 marks per model and kind of job; never prompts or answers), for AI Model Lab or your own scoring to read. Empty: nothing is written. MODEL_ROUTER_FIELD_STATS overrides it.",
   "ollama_url": "http://127.0.0.1:11434",
   "_ollama_url": "A second Ollama box that keeps one model loaded. The queue only ever asks for that model. OLLAMA_URL overrides it.",
   "mcp": {
