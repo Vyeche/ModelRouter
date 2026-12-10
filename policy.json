@@ -36,7 +36,7 @@
     },
     "q4kxl": {
       "server": "strata",
-      "switch": "run script (Strata/runs, ec1024 config)",
+      "switch": "strata-model q4kxl",
       "health_ids": [
         "qwen3.8-flash-next-unsloth-ud-q4_k_xl"
       ],
@@ -47,12 +47,13 @@
     },
     "iq4xs": {
       "server": "strata",
-      "switch": "run script (evalkit/configs/iq4xs-reserve3072.json)",
+      "switch": "strata-model iq4xs",
       "health_ids": [
         "qwen3.8-flash-next-unsloth-ud-iq4_xs"
       ],
       "need_ram_gb": 60,
       "max_ctx_k": 128,
+      "needs_mount": "StrataNVMe",
       "needs_ok": "VRAM headroom depends on config: reserve3072 is 12.5 GB used, but other configs leave about 0.8 GB free (under the 2 GB rule). Needs your OK.",
       "warn": "Model files exceed RAM; slows down when other jobs take RAM."
     },
