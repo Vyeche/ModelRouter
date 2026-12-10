@@ -215,6 +215,7 @@ def stats_line(job):
             "handed_back": bool(job.get("provider_skipped")), "context": job.get("context"),
             "tok_s": (job.get("prov_live") or {}).get("tok_s") if ran.get("server") == "provider" else None,
             "rating": (job.get("rating") or {}).get("score"), "rating_reason": (job.get("rating") or {}).get("reason"),
+            "combine": job.get("combine") if job.get("combine") in ("draft", "check") else None,
             "difficulty": job.get("difficulty") or _level_now(job), "difficulty_by": job.get("difficulty_by") or "guess",
             # The second look at a helper's answer (fixed words only), so later marks can score the look itself.
             "look": _look_word(job), "checks": ",".join((job.get("second_look") or {}).get("checks") or []) or None,
@@ -1519,7 +1520,28 @@ ENDED_BADLY = ("failed", "expired", "cancelled", "refused")
 
 
 def submit(prompt, who, think=False, yesno=False, files=(), images=(), max_tokens=None, cloud_ok=False,
-           description=None, continue_from=None, task=None, tools=None, model=None, difficulty=None):
+           description=None, continue_from=None, task=None, tools=None, model=None, difficulty=None, combine=False,
+           _check_of=None):
+    """combine: two models work on it. The job is submitted as a first draft, and a second job (the one returned)
+    has a different model check the draft against the task and give the final answer. Both are ordinary jobs:
+    each goes only where it would be allowed on its own, and each counts against the limits."""
+    if combine and (tools or yesno or model):
+        raise ValueError("combine doesn't go with tools, yesno or a named model: it needs two models free to choose")
+    if combine:
+        draft = submit(prompt, who, think, False, files, images, max_tokens, cloud_ok,
+                       "First draft: " + short_description(description, prompt), continue_from, task, None, None, difficulty)
+        if draft["status"] not in OPEN:
+            return draft
+        update(draft["id"], combine="draft")
+        try:
+            check = submit(COMBINE_ASK, who, think, False, (), (), max_tokens, cloud_ok, description, draft["id"],
+                           draft.get("task") if draft.get("task") in TASKS_YOU_CAN_NAME else None, None, None,
+                           draft.get("difficulty"), _check_of=draft["id"])
+        except ValueError:
+            cancel(draft["id"])            # the second step couldn't be queued (the sender's job limit): no half job
+            raise
+        update(draft["id"], combine_check=check["id"])
+        return check
     prompt = str(prompt or "").strip()
     difficulty = (str(difficulty).strip().lower() or None) if difficulty else None
     if difficulty and difficulty not in mr.DIFFICULTIES:
@@ -1622,10 +1644,35 @@ def submit(prompt, who, think=False, yesno=False, files=(), images=(), max_token
                    + ("" if cloud_ok else "; submit with cloud_ok to let NVIDIA take it"))
         save(job)
         return job
+    if _check_of:
+        job.update(combine="check", other_than=_check_of)
     job["waiting_for"] = waiting_for(job, policy, provs=provs)
     save(job)
     ensure_dispatcher()
     return load(job["id"])
+
+
+COMBINE_WAIT_S = 600              # how long the checking step waits for a model other than the one that drafted
+COMBINE_ASK = ("Another model wrote the earlier answer above. Compare it with the earlier task, point by point: fix "
+               "what is wrong, add what is missing and drop what is off task. Then write the complete final answer "
+               "to that task, ready to use, not a list of comments. If the earlier answer is already right, write it "
+               "out again in full.")
+
+
+def same_as_draft(job, server, model, now=None):
+    """True when this job is the checking step of a combined job and (server, model) is the model that wrote the
+    draft: a second model should check it. After COMBINE_WAIT_S without another model, the same one may."""
+    pid = job.get("other_than")
+    if not pid:
+        return False
+    try:
+        parent = load(pid)
+    except (OSError, ValueError):
+        return False
+    ro = parent.get("ran_on") or {}
+    if (ro.get("server"), str(ro.get("model") or "").lower()) != (server, str(model or "").lower()):
+        return False
+    return (now or time.time()) - (parent.get("finished") or 0) < COMBINE_WAIT_S
 
 
 # ---------------------------------------------------------------- dispatcher ----
@@ -1761,7 +1808,8 @@ def dispatch():
                 # An added server on the home network (or this PC): chat and code jobs that would otherwise wait.
                 nonlocal busy_local
                 pick = provider_for(job, provs, prov_busy, now, busy_local or gate_busy or not qs["pc"], qs["spare"],
-                                    skip=lambda m: held_back(weak, "provider", m, job, qs, policy))
+                                    skip=lambda m: (held_back(weak, "provider", m, job, qs, policy)
+                                                    or same_as_draft(job, "provider", m, now)))
                 if not pick:
                     return False
                 p = next(x for x in provs if x["id"] == pick[0])
@@ -1795,7 +1843,7 @@ def dispatch():
                 hold = (state.get("server") == "strata" and not job.get("lemonade_skipped") and waited < t["collect_s"]
                         and now - (last_turn().get("ended") or 0) >= t["min_gap_s"])
                 name = runnable_on_ollama(job, nas_loaded, policy, fallback=not hold)
-                if not name or held_back(weak, "ollama", name, job, qs, policy):
+                if not name or held_back(weak, "ollama", name, job, qs, policy) or same_as_draft(job, "ollama", name, now):
                     return False
                 nas, busy_nas = _spawn(job["id"], "ollama", name, False), True
                 return True
@@ -1816,7 +1864,7 @@ def dispatch():
                                  and waited < t["collect_s"]
                                  and now - (last_turn().get("ended") or 0) >= t["min_gap_s"])
                 here = runnable_here(job, state, policy, fallback=not hold_for_turn)
-                if here:
+                if here and not same_as_draft(job, here[0], here[1], now):
                     local = _spawn(job["id"], here[0], here[1], here[2])
                     busy_local = True
                     continue
@@ -1879,7 +1927,9 @@ def chain_prompt(job):
     return (f"You are continuing earlier work: job {parent['id']}, done by {ro.get('model') or 'another model'}"
             f" on {ro.get('server') or '?'}.\n\n"
             f"## Handoff note from that job\n{note}\n\n"
-            f"## Earlier task (trimmed)\n{_trim(parent.get('prompt'), 3000)}\n\n"
+            # the checking step of a combined job compares the draft with the task: it needs the whole task
+            + (f"## Earlier task\n{_trim(parent.get('prompt'), CHAIN_ANSWER_CHARS)}\n\n" if job.get("combine") == "check"
+               else f"## Earlier task (trimmed)\n{_trim(parent.get('prompt'), 3000)}\n\n") +
             f"## Earlier answer (trimmed)\n{_trim(parent.get('answer'), CHAIN_ANSWER_CHARS)}\n\n"
             + _chain_files_line(job, parent) +
             f"## Your task now\n{job['prompt']}")
@@ -2991,6 +3041,13 @@ def run_cloud(job):
         order = [first] + [m for m in order if m != first]
     if qs["cloud_spread"] and not first:          # Settings: start on a provider that isn't busy (on by default)
         order = spread_order(job, [m for m in order if m not in cloud_skips()] or order)
+    if job.get("other_than"):                     # the checking step of a combined job: the drafting model goes last
+        try:
+            wrote = (load(job["other_than"]).get("ran_on") or {})
+        except (OSError, ValueError):
+            wrote = {}
+        if wrote.get("server") == "nvidia" and wrote.get("model") in order and len(order) > 1:
+            order = [m for m in order if m != wrote["model"]] + [wrote["model"]]
     if not _have(omp_cmd()) and all(backend_of(m) == "omp" for m in order):
         raise RuntimeError("omp is not installed here, so cloud jobs can't run")
     workdir = tempfile.mkdtemp(prefix="mr-cloud-")
@@ -3384,6 +3441,11 @@ def describe(job):
                         else f" (a guess: {job.get('difficulty_why') or 'nothing stood out'})]"))
     if job.get("cloud_ok_by") == "the dashboard":
         lines.append("[the cloud was allowed by the person at the dashboard; the sender hadn't allowed it]")
+    if job.get("combine") == "check":
+        lines.append(f"[combined: job {job.get('other_than')} wrote a first draft; this step checked it against the "
+                     "task and wrote the final answer]")
+    elif job.get("combine") == "draft":
+        lines.append(f"[combined: this is the first draft; job {job.get('combine_check')} checks it and gives the final answer]")
     if job.get("continue_from"):
         lines.append(f"[step {job.get('step', 2)} of chain {job.get('chain')}: continues job {job['continue_from']}]")
     if job.get("task"):
@@ -3856,6 +3918,8 @@ def main(argv=None):
     s.add_argument("--tools", choices=tuple(tb.GROUPS), help="let the model call one group of read-only tools "
                    "(runs on Strata only)")
     s.add_argument("--model", help="ask for one model: a lab key, or a cloud model id (needs --cloud-ok)")
+    s.add_argument("--combine", action="store_true", help="two models: one drafts, a different one checks the draft "
+                   "against the task and gives the final answer (two jobs; the id printed is the final one)")
     s.add_argument("--difficulty", choices=mr.DIFFICULTIES, help="how hard the job is, when you know better than the guess")
     r = sub.add_parser("result")
     r.add_argument("id")
@@ -3889,7 +3953,7 @@ def main(argv=None):
             return 0
         if a.cmd == "submit":
             job = submit(a.prompt, a.who, a.think, a.yesno, a.file, a.image, a.max_tokens, a.cloud_ok, a.desc,
-                         a.continue_from, a.task, a.tools, a.model, a.difficulty)
+                         a.continue_from, a.task, a.tools, a.model, a.difficulty, a.combine)
             if job["status"] in OPEN:
                 print(job["id"])
                 print(f"waiting for {job.get('waiting_for')}", file=sys.stderr)
