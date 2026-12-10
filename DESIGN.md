@@ -43,6 +43,8 @@ are, so it stays calm: dark panels, one warm accent, and colour only where it me
   the README banner, social preview and posts.
 - **States:** `ok` green for done, `bad` red for failed or refused, `wait` blue-grey for waiting. Each has a `-soft`
   background at about 13% for chips and rows.
+- **Where a job ran:** a bold **Local** in `ok` green (it stayed on this PC or your network) or **Cloud** in the
+  accent's text colour (it left this PC), before the model's name in each job row.
 - **Callers on the Strata activity chart:** `relay` lavender and `switch` yellow, so a model switch never looks like
   an ordinary job.
 - Text runs `text` > `muted` > `faint`. Never put body text in `faint`. `faint` is set so small labels still reach 4.5:1 on `panel_2`

@@ -863,6 +863,8 @@ h2 { margin: 0 0 10px; font-size: .95rem; font-weight: 600; color: var(--text); 
 .prompt { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .meta { display: flex; gap: 6px 14px; flex-wrap: wrap; margin-top: 2px; font-size: .8rem; color: var(--muted); }
 .meta .k { color: var(--faint); }
+.meta .lane { font-weight: 700; }                       /* where a job ran, at a glance: stayed here or left this PC */
+.meta .lane-local { color: var(--ok); } .meta .lane-cloud { color: var(--accent-text); }
 .mono { font-family: var(--mono); font-size: .8rem; }
 .right { display: flex; align-items: center; gap: 12px; font-size: .8rem; color: var(--faint);
   font-variant-numeric: tabular-nums; white-space: nowrap; }
@@ -1963,7 +1965,7 @@ function where(j) {
     const label = cloud ? (m.includes("/") ? m.slice(pre.length + 1) : m) + " (" + (PROVIDER[pre] || "cloud") + ")"
       : j.ran_on.server === "provider" ? m + " (" + (j.ran_on.name || j.ran_on.provider) + ", an added server)"
       : m + " (" + j.ran_on.server + ")";
-    return [j.status === "running" ? "Running on" : "Ran on", label + (j.ran_on.truncated ? " · cut off" : "")];
+    return [j.status === "running" ? "Running on" : "Ran on", label + (j.ran_on.truncated ? " · cut off" : ""), false, cloud ? "cloud" : "local"];
   }
   return null;
 }
@@ -2101,7 +2103,11 @@ function jobRow(j) {
       el("div", {class: "meta"},
         el("span", {class: "clip", title: j.who}, el("span", {class: "k"}, "by "), j.who),
         j.task ? el("span", {class: "clip", title: j.task}, el("span", {class: "k"}, "task "), j.task) : el("span", {class: "k", text: "any model"}),
-        w ? el("span", {}, el("span", {class: "k"}, w[0] + " "), w[2] ? el("span", {text: w[1]}) : el("span", {class: "mono", text: w[1]})) : null,
+        w ? el("span", {}, el("span", {class: "k"}, w[0] + " "),
+          w[3] ? el("b", {class: "lane lane-" + w[3], text: w[3] === "cloud" ? "Cloud" : "Local",
+            title: w[3] === "cloud" ? "This job left this PC: a cloud model answered it" : "This job stayed on this PC or your own network"}) : null,
+          w[3] ? " " : null,
+          w[2] ? el("span", {text: w[1]}) : el("span", {class: "mono", text: w[1]})) : null,
         j.tools ? el("span", {title: "May call read-only " + j.tools + " tools (runs on Strata only)"},
           el("span", {class: "k"}, "tools "), j.tools + (j.tool_calls.length ? " · " + j.tool_calls.length + " call" + (j.tool_calls.length > 1 ? "s" : "") : "")) : null,
         j.external ? el("span", {class: "k", title: "A cloud call made outside the queue (for example guided mode's reviewer), recorded here so every cloud use shows", text: "ran outside the queue"})
