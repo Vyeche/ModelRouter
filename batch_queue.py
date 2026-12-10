@@ -1223,7 +1223,10 @@ def codex_cmd():
 
 
 def opencode_cmd():
-    return os.environ.get("MODEL_ROUTER_OPENCODE") or shutil.which("opencode") or "opencode"
+    """OpenCode: MODEL_ROUTER_OPENCODE, else on PATH, else where OpenCode's own installer puts it (~/.opencode/bin;
+    a systemd service's PATH doesn't include that)."""
+    own = os.path.join(os.path.expanduser("~"), ".opencode", "bin", "opencode")
+    return os.environ.get("MODEL_ROUTER_OPENCODE") or shutil.which("opencode") or (own if os.path.isfile(own) else "opencode")
 
 
 def _have(cmd):
