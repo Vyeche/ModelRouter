@@ -245,6 +245,7 @@ def _get(url, timeout=3):
 def strata_base():
     if os.environ.get("STRATA_URL"):
         return os.environ["STRATA_URL"].rstrip("/")
+    refresh_config()                          # cheap when config.json hasn't changed
     if config_str("strata_url"):              # set on the Settings page: where to read Strata's state
         return config_str("strata_url").rstrip("/")
     for port in (8160, 8080):
