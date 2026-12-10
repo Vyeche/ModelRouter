@@ -22,6 +22,7 @@ GATE = os.environ.get("STRATA_GATE") or shutil.which("strata-gate")
 os.environ["MODEL_ROUTER_CONFIG"] = os.devnull  # never read this machine's config.json (real hosts, MCP commands)
 os.environ["MODEL_ROUTER_BATCH_DIR"] = tempfile.mkdtemp(prefix="mr-test-queue-")  # never the real queue or its settings
 os.environ["MODEL_ROUTER_OLLAMA"] = "off"     # never send test jobs to the real Ollama box (the policy enables it)
+os.environ["MODEL_ROUTER_SECOND_LOOK"] = "off"   # helper-lane tests never ask Strata for a second look (one test does)
 os.environ["MODEL_ROUTER_TOOLS"] = "off"      # never start the real MCP servers (tools tests use tests/fake_mcp.py)
 FAKE_MCP = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fake_mcp.py")
 
@@ -2005,7 +2006,7 @@ class Dashboard(unittest.TestCase):
 
     def test_lane_limits_saved_checked_and_changed_from_the_page(self):
         import batch_queue as bq
-        D = {"cloud_parallel": 2, "pc": True, "ollama": True, "codex": False, "opencode": False, "cloud_wait": 300, "chains": {}, "models": [], "local": {}, "cloud_after": bq.CLOUD_AFTER_S, "cloud_spread": True, "cloud_rounds": 3, "cloud_spill": 3, "cloud_ctx": {}, "local_only": False, "spare": False, "learn": True}
+        D = {"cloud_parallel": 2, "pc": True, "ollama": True, "codex": False, "opencode": False, "cloud_wait": 300, "chains": {}, "models": [], "local": {}, "cloud_after": bq.CLOUD_AFTER_S, "cloud_spread": True, "cloud_rounds": 3, "cloud_spill": 3, "cloud_ctx": {}, "local_only": False, "spare": False, "learn": True, "second_look": True, "redo": False}
         self.assertEqual(bq.queue_settings(), D)   # defaults
         with open(os.path.join(bq.jobs_dir(), "settings.json"), "w") as f:
             f.write('{"cloud_parallel": 99, "pc": "no", "ollama": false}')       # odd values fall back
@@ -2074,6 +2075,105 @@ class StatsLedger(unittest.TestCase):
         self.assertEqual(w["local"], 0.5)
         self.assertEqual(w["handed_off"], 8)
         self.assertEqual(dashboard.stats()["day"]["total"], 0)   # three days old: not in the last 24 h
+
+    def test_a_helpers_answer_gets_a_second_look_and_a_failed_draft_can_be_redone(self):
+        import batch_queue as bq, secrets
+        import model_router as mr
+        from unittest import mock
+        job = {"prompt": "Summarise the log.", "files": ["/nowhere/log.txt"], "yesno": False}
+        self.assertEqual(bq.answer_checks(job, "The backup ran and two datasets failed."), [])
+        self.assertEqual(bq.answer_checks(job, "I'm sorry, but I can't help with that."), ["refused"])
+        self.assertEqual(bq.answer_checks(job, "No file was provided, so here is general advice."), ["missing_input"])
+        self.assertEqual(bq.answer_checks(job, "\n".join(["The same line over and over again."] * 15)), ["loop"])
+        self.assertEqual(bq.answer_checks(dict(job, yesno=True), "It depends on the pool."), ["not_yes_no"])
+        self.assertEqual(bq.answer_checks(dict(job, yesno=True), "**Yes**, on line 4."), [])
+        self.assertEqual(bq.answer_checks(job, None), [])
+
+        class Gate:
+            MAX_TEXT_BYTES, says, asked = 1000, "FAIL - it stops half way", []
+
+            def _read(self, path, limit):
+                raise OSError("no such file")
+
+            def ask(self, prompt, **kw):
+                self.asked.append((prompt, kw))
+                if self.says == "busy":
+                    raise RuntimeError("Busy")
+                return self.says
+        g = Gate()
+        self.assertIsNone(bq.second_look(job, "an answer"))                    # switched off for tests: nothing is asked
+        with mock.patch.dict(os.environ, {"MODEL_ROUTER_SECOND_LOOK": "test"}), mock.patch.object(bq, "gate", lambda: g):
+            self.assertEqual(bq.second_look(job, "an answer"), {"verdict": "fail", "why": "it stops half way"})
+            self.assertEqual(g.asked[0][1]["wait"], bq.SECOND_LOOK_WAIT_S)
+            self.assertIn("Do not check whether its facts or code are correct", g.asked[0][0])
+            g.says = "**PASS**: on task"
+            self.assertEqual(bq.second_look(job, "an answer")["verdict"], "pass")
+            for odd in ("maybe", "", "busy"):                                  # no clear word, or Strata is busy: no verdict
+                g.says = odd
+                self.assertIsNone(bq.second_look(job, "an answer"))
+            with mock.patch.object(bq, "gate", side_effect=bq.NoGate("none")):  # no turn-taker installed: no verdict
+                self.assertIsNone(bq.second_look(job, "an answer"))
+
+            # In the worker: the look is kept and shown; with "redo" on, a failed draft goes back for a stronger model.
+            g.says = "FAIL - it answers another question"
+            pol = {"models": {"iq3s": {"server": "strata"}, "box": {"server": "ollama"}}}
+            ran = {"server": "ollama", "model": "small"}
+            def mk(**kw):
+                new = dict({"id": secrets.token_hex(6), "who": "t", "prompt": "Explain the plan.", "files": [],
+                            "status": "running", "created": time.time(), "task": "chat", "fits": {"iq3s": False}}, **kw)
+                bq.save(new)
+                return new
+            with mock.patch.object(bq, "_policy", lambda: pol):
+                j = mk()
+                look = bq.look_over(j["id"], j, j, "Some other answer.", ran)
+                self.assertEqual((look["verdict"], look["failed"]), ("fail", True))       # redo is off: shown, not redone
+                self.assertEqual(bq.load(j["id"])["status"], "running")
+                self.assertIn("Check this answer before using it", bq.look_lines(dict(j, second_look=look, status="done"))[0])
+                g.says = "PASS"
+                nf = bq.look_over(j["id"], j, j, "You haven't provided the file.", ran)   # no files were sent: the sender's slip
+                self.assertEqual((nf["checks"], nf["failed"]), (["missing_input"], False))
+                self.assertIn("send them with file_paths", bq.look_lines(dict(j, second_look=nf))[0])
+                self.assertEqual(bq.look_lines(dict(j, second_look={"verdict": "pass", "checks": [], "failed": False})), [])
+                g.says = "FAIL - off task"
+                bq.set_queue_settings(redo=True)
+                try:
+                    self.assertEqual(bq.look_over(j["id"], j, j, "Some other answer.", ran), "handed")
+                    back = bq.load(j["id"])
+                    self.assertEqual((back["status"], back["helpers_off"], back["draft"]["answer"]), ("waiting", True, "Some other answer."))
+                    self.assertEqual(back["fits"], {"iq3s": False})                        # this PC redoes it: nothing new is allowed
+                    self.assertIsNone(bq.runnable_on_ollama(back, ["small"], {"models": {"small": {"server": "ollama"}}}))
+                    self.assertFalse(bq.provider_job_ok(back))
+                    self.assertIsNone(bq.look_over(j["id"], back, back, "x", ran))        # a redo is not looked over again
+                    named = mk(override={"where": "ollama", "model": "box"})               # the sender named the model: kept
+                    self.assertNotEqual(bq.look_over(named["id"], named, named, "Some other answer.", ran), "handed")
+                    only = mk(fits={"box": False})                                         # no other model and no cloud: kept
+                    self.assertNotEqual(bq.look_over(only["id"], only, only, "Some other answer.", ran), "handed")
+                    bq.set_queue_settings(second_look=False)
+                    self.assertIsNone(bq.look_over(only["id"], only, only, "Some other answer.", ran))
+                finally:
+                    bq.set_queue_settings(redo=False, second_look=True)
+            # No stronger model in ten minutes: the draft is the answer, and says so.
+            bq.update(back["id"], draft=dict(back["draft"], at=time.time() - bq.REDO_WAIT_S - 5))
+            kept = bq._settle(bq.load(back["id"]))
+            self.assertEqual((kept["status"], kept["answer"], kept["ran_on"]["model"]), ("done", "Some other answer.", "small"))
+            self.assertIn(bq.DRAFT_KEPT_NOTE, kept["ran_on"]["notes"])
+            line = bq.stats_line(kept)
+            self.assertEqual((line["look"], line["draft_kept"], line["server"]), ("fail", True, "ollama"))
+            redo = dict(back, status="done", ran_on={"server": "strata", "model": "big"}, answer="A better answer.")
+            self.assertIn("a first draft by small didn't pass", bq.look_lines(redo)[0])
+            rl = bq.stats_line(redo)
+            self.assertEqual((rl["draft_server"], rl["draft_model"], rl["draft_kept"]), ("ollama", "small", False))
+            rows = bq.field_stats([rl, line, dict(line, look="pass", draft_kept=False, draft_model=None)], policy={"models": {}})["rows"]
+            self.assertEqual({r["model"]: r["looks"] for r in rows},
+                             {"big": {"pass": 0, "fail": 0, "redone": 0}, "small": {"pass": 1, "fail": 1, "redone": 1}})
+
+    def test_a_job_from_an_older_connector_gets_its_level_when_it_runs(self):
+        import batch_queue as bq, secrets
+        j = {"id": secrets.token_hex(6), "who": "t", "prompt": "Reword this: hello there.", "files": [], "images": [],
+             "status": "running", "created": time.time(), "task": "chat", "fits": {}}
+        bq.save(j)
+        bq._run(j["id"], "nowhere", "m", False)
+        self.assertEqual((bq.load(j["id"])["difficulty"], bq.load(j["id"])["difficulty_by"]), ("easy", "guess"))
 
     def test_each_job_gets_a_difficulty_that_the_sender_can_name_and_the_numbers_keep(self):
         import batch_queue as bq, mcp_server, dashboard
