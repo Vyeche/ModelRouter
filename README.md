@@ -246,6 +246,10 @@ The GIF and both screenshots use demo data.
   jobs already running finish. With this PC off, jobs go to the Ollama box or the cloud (only jobs that allow it),
   or wait until it's back on. Saved in `~/.local/state/model-router/batch/settings.json`. Under it, the cloud
   models in the order they are tried (full names), and a line for any model sitting out after a failure.
+- **Recent changes:** the Settings page lists the last 20 changes made there (newest first, kept in
+  `settings-history.json`, owner-only) with what each was before and after. Undo puts one queue setting or server
+  address back, unless it has changed again since. Provider changes are listed but can't be undone there, because
+  their API keys are never kept in the history (it says "key changed" instead).
   On the Settings page, a model's card in the cloud chain says why it sits out (a rate limit, it asked to sign in
   again, or the model is gone) and until when, with a "Try again now" button that puts it back at once.
 - **Cloud models are yours to set up:** none are in the repo. List them in `config.json`'s `"cloud"` (see

@@ -223,7 +223,10 @@ BUILTIN_KEYS = {"ollama": "ollama_url", "lemonade": "lemonade_url", "strata": "s
 BUILTIN_NAMES = {"ollama": "the Ollama box", "lemonade": "Lemonade", "strata": "Strata"}
 
 
-def set_builtin_url(which, url):
+_ANY = object()
+
+
+def set_builtin_url(which, url, only_if=_ANY):
     """A built-in server's address in config.json (ollama_url, lemonade_url, strata_url): this PC, the home network
     or Tailscale only. An empty url goes back to the default. Strata's is where the queue reads its state; jobs still
     reach Strata through strata-gate."""
@@ -238,6 +241,8 @@ def set_builtin_url(which, url):
             raise ValueError("that is Strata's address")
 
     def change(cfg):
+        if only_if is not _ANY and (cfg.get(BUILTIN_KEYS[which]) or None) != (only_if or None):
+            raise ValueError("that address has changed again since: set it on the page instead")
         if url:
             cfg[BUILTIN_KEYS[which]] = url
         else:

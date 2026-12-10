@@ -568,12 +568,95 @@ def queue_settings():
     return s
 
 
+HISTORY_MAX = 20                # Settings changes kept for "Recent changes" and undo
+SETTING_NAMES = {"cloud_parallel": "Cloud jobs at once", "pc": "This PC's lane", "ollama": "The Ollama box's lane",
+                 "codex": "Codex as a backup", "opencode": "OpenCode as a backup", "cloud_wait": "Wait per cloud model",
+                 "cloud_after": "Wait before the cloud", "cloud_spill": "Going to the cloud sooner",
+                 "cloud_spread": "Spreading cloud jobs", "cloud_rounds": "Cloud retries", "models": "Added cloud models",
+                 "chains": "Cloud chains", "local": "Local model order", "cloud_ctx": "Cloud context sizes"}
+
+
+def _history_path():
+    return os.path.join(jobs_dir(), "settings-history.json")
+
+
+def settings_history():
+    """Recent Settings changes, newest first: [{id, time, what, kind, key, before, after, undoable}]."""
+    try:
+        with open(_history_path()) as f:
+            d = json.load(f)
+    except (OSError, ValueError):
+        return []
+    return [e for e in d if isinstance(e, dict)] if isinstance(d, list) else []
+
+
+def record_setting(what, kind, key, before, after, undoable=True, undo_of=None):
+    """Add one change to the history (owner-only file, newest first, HISTORY_MAX kept). kind: "queue" (settings.json),
+    "address" (a built-in server's address) or "provider". Callers never pass an API key: only "key changed"."""
+    e = {"id": secrets.token_hex(4), "time": time.time(), "what": what, "kind": kind, "key": key,
+         "before": before, "after": after, "undoable": bool(undoable)}
+    if undo_of:
+        e["undo_of"] = undo_of
+    with open(_history_path() + ".lock", "a") as lk:
+        fcntl.flock(lk, fcntl.LOCK_EX)
+        h = ([e] + settings_history())[:HISTORY_MAX]
+        fd, tmp = tempfile.mkstemp(dir=jobs_dir(), suffix=".tmp")
+        try:
+            os.fchmod(fd, 0o600)
+            with os.fdopen(fd, "w") as f:
+                json.dump(h, f)
+            os.replace(tmp, _history_path())
+        except BaseException:
+            with contextlib.suppress(OSError):
+                os.unlink(tmp)
+            raise
+    return e
+
+
+def history_entry(entry_id):
+    e = next((x for x in settings_history() if x.get("id") == entry_id), None)
+    if e is None:
+        raise ValueError("that change is no longer in the list")
+    return e
+
+
 def set_queue_settings(**changes):
     """Change some of queue_settings() and save them. Raises ValueError for an unknown name or a bad value.
-    Jobs already running finish; the new limits apply to the next job each lane starts."""
+    Jobs already running finish; the new limits apply to the next job each lane starts. Each setting that really
+    changed goes to the history, so the Settings page can undo it."""
     with open(os.path.join(jobs_dir(), "settings.lock"), "a") as lk:
         fcntl.flock(lk, fcntl.LOCK_EX)              # two changes at once (two tabs): neither one is lost
-        return _change_settings(changes)
+        before = queue_settings()
+        s = _change_settings(changes)
+        for k in changes:
+            if before.get(k) != s.get(k):
+                record_setting(SETTING_NAMES.get(k, k), "queue", k, before.get(k), s.get(k))
+        return s
+
+
+def undo_setting(entry_id):
+    """Put one queue setting back to what it was before that change, unless it has changed again since."""
+    e = history_entry(entry_id)
+    if e.get("kind") != "queue" or not e.get("undoable"):
+        raise ValueError("that change can't be undone here")
+    with open(os.path.join(jobs_dir(), "settings.lock"), "a") as lk:
+        fcntl.flock(lk, fcntl.LOCK_EX)
+        s = queue_settings()
+        if e.get("key") not in SETTINGS_DEFAULTS:
+            raise ValueError("that setting no longer exists")
+        cur, before = s.get(e["key"]), e.get("before")
+        if cur != e.get("after"):
+            raise ValueError("that setting has changed again since: set it on the page instead")
+        if isinstance(cur, dict) or isinstance(before, dict):
+            # chains, local and cloud_ctx merge per entry: name every entry, null for the ones to drop
+            b, c = before if isinstance(before, dict) else {}, cur if isinstance(cur, dict) else {}
+            before = {k: b.get(k) for k in set(b) | set(c)}
+        try:
+            _change_settings({e["key"]: before})     # the same checks as a change on the page
+        except ValueError as err:
+            raise ValueError(f"can't put it back: {err}") from None
+        record_setting("Undo: " + e["what"], "queue", e["key"], e.get("after"), e.get("before"), undo_of=e["id"])
+    return queue_settings()
 
 
 def _change_settings(changes):
@@ -655,11 +738,15 @@ def _change_settings(changes):
         else:
             raise ValueError(f"unknown setting: {k}")
         s[k] = v
+    _save_settings(s)
+    return s
+
+
+def _save_settings(s):
     fd, tmp = tempfile.mkstemp(dir=jobs_dir(), suffix=".tmp")
     with os.fdopen(fd, "w") as f:
         json.dump(s, f)
     os.replace(tmp, _settings_path())
-    return s
 
 
 def ollama_settings(policy, qs=None):

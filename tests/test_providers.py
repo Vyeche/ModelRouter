@@ -165,6 +165,42 @@ class Providers(unittest.TestCase):
         self.assertNotIn("lemonade_url", cfg)
         self.assertNotIn("strata_url", cfg)
 
+    def test_settings_history_never_keeps_a_key_and_undoes_an_address(self):
+        import dashboard
+        import batch_queue as bq
+        old = os.environ.get("MODEL_ROUTER_BATCH_DIR")
+        os.environ["MODEL_ROUTER_BATCH_DIR"] = tempfile.mkdtemp()
+        try:
+            dashboard.provider_action({"action": "save", "provider": {"name": "Box", "base_url": self.base,
+                                                                      "api_key": "fake-hidden-7", "models": []}})
+            pid = prov.providers()[0]["id"]
+            dashboard.provider_action({"action": "save", "provider": {"id": pid, "name": "Box", "base_url": self.base,
+                                                                      "api_key": "fake-hidden-8", "models": []}})
+            dashboard.provider_action({"action": "lemonade", "url": "http://192.168.1.71:13305"})
+            dashboard.provider_action({"action": "remove", "id": pid})
+            with open(bq._history_path()) as f:
+                text = f.read()
+            self.assertNotIn("fake-hidden", text)                       # never a key, only that one changed
+            self.assertIn("key changed", text)
+            self.assertEqual(os.stat(bq._history_path()).st_mode & 0o777, 0o600)
+            h = bq.settings_history()
+            self.assertEqual([e["what"] for e in h], ["Provider Box", "Lemonade's address", "Provider Box", "Provider Box"])
+            with self.assertRaises(ValueError):
+                dashboard.undo_change(h[0]["id"])                      # providers can't be undone (no key kept)
+            dashboard.undo_change(h[1]["id"])                          # the address goes back to the default
+            self.assertIsNone(dashboard._builtin_url("lemonade"))
+            with self.assertRaises(ValueError):
+                dashboard.undo_change(h[1]["id"])                      # it has changed again since (the undo)
+            self.assertEqual(bq.settings_history()[0]["what"], "Undo: Lemonade's address")
+        finally:
+            for p in prov.providers():
+                prov.remove(p["id"])
+            prov.set_builtin_url("lemonade", "")
+            if old is None:
+                os.environ.pop("MODEL_ROUTER_BATCH_DIR", None)
+            else:
+                os.environ["MODEL_ROUTER_BATCH_DIR"] = old
+
     def test_dashboard_state_has_providers_but_no_keys_and_gpu_readings(self):
         import dashboard
         prov.save({"name": "Box", "base_url": self.base, "api_key": "fake-hidden-9", "models": []})
