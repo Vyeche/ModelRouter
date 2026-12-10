@@ -130,9 +130,10 @@ def builtin_servers():
         return urllib.parse.urlsplit(u).netloc
     base = mr.strata_base()
     return [{"id": "strata", "name": "Strata", "address": host(base) if base else "not answering",
-             "note": "Address set by strata-gate; every use goes through it", "edit": False},
-            {"id": "lemonade", "name": "Lemonade", "address": host(mr.LEMONADE),
-             "note": "On this PC; the queue starts it for its own batched turns", "edit": False},
+             "url": mr.config_str("strata_url") or (base or ""), "edit": True,
+             "note": "Where the queue reads Strata's state; jobs still go through strata-gate"},
+            {"id": "lemonade", "name": "Lemonade", "address": host(mr.LEMONADE), "url": mr.LEMONADE, "edit": True,
+             "note": "The queue starts it on this PC for its own batched turns"},
             {"id": "ollama", "name": "Ollama box", "address": host(mr.OLLAMA), "url": mr.OLLAMA,
              "note": "Keeps one model loaded; the queue only uses that one", "edit": True}]
 
@@ -163,9 +164,11 @@ def provider_action(body):
         name = prov.remove(str(body.get("id") or ""))
         bq.notify("changed", name, "Provider removed on the Settings page")
         return {"ok": True}
-    if a == "ollama":
-        url = prov.set_ollama_url(body.get("url"))
-        bq.notify("changed", "Ollama box", f"Address changed to {urllib.parse.urlsplit(url).netloc} on the Settings page")
+    if a in ("ollama", "lemonade", "strata"):
+        url = prov.set_builtin_url(a, body.get("url"))
+        name = {"ollama": "Ollama box", "lemonade": "Lemonade", "strata": "Strata"}[a]
+        bq.notify("changed", name, (f"Address changed to {urllib.parse.urlsplit(url).netloc}" if url
+                                    else "Address back to the default") + " on the Settings page")
         return {"ok": True}
     raise ValueError("unknown action")
 
@@ -2226,8 +2229,11 @@ function pdKind() {
 function openProv(p, builtin) {
   pd = {id: p ? p.id : null, builtin: builtin || null, models: new Set(p ? p.models : []), found: p ? (p.found || []) : [], keySet: p ? p.key_set : false, clear: false, armed: false};
   const b = !!builtin;
-  $("pd-title").textContent = b ? "Change the " + builtin.name + "'s address" : p ? "Configure " + p.name : "Add a provider";
-  $("pd-sub").textContent = b ? "This PC, the home network or Tailscale. The queue only ever uses the model it already has loaded." : "Enter its address and choose which models to use.";
+  $("pd-title").textContent = b ? "Change " + (builtin.id === "ollama" ? "the Ollama box" : builtin.name) + "'s address" : p ? "Configure " + p.name : "Add a provider";
+  $("pd-sub").textContent = !b ? "Enter its address and choose which models to use." :
+    "This PC, the home network or Tailscale. Leave it empty to go back to the default. " + ({ollama: "The queue only ever uses the model it already has loaded.",
+      lemonade: "The queue starts and stops Lemonade on this PC for its own turns, so it is usually 127.0.0.1.",
+      strata: "This is where the queue reads Strata's state. Jobs still reach Strata through strata-gate, which keeps its own address."})[builtin.id];
   for (const id of ["pd-name-f", "pd-key-f", "pd-models-f"]) $(id).hidden = b;
   $("pd-name").value = p ? p.name : "";
   $("pd-url").value = b ? (builtin.url || "") : p ? p.base_url : "";
@@ -2271,7 +2277,7 @@ $("pd-rm").addEventListener("click", async () => {
 $("pd-form").addEventListener("submit", async (ev) => {
   ev.preventDefault();
   try {
-    if (pd.builtin) await postProv({action: "ollama", url: $("pd-url").value.trim()});
+    if (pd.builtin) await postProv({action: pd.builtin.id, url: $("pd-url").value.trim()});
     else await postProv({action: "save", provider: {id: pd.id || undefined, name: $("pd-name").value.trim(), base_url: $("pd-url").value.trim(),
       api_key: $("pd-key").value.trim() || undefined, clear_key: pd.clear || undefined, models: [...pd.models], on: true}});
     $("prov-dlg").close(); refresh();

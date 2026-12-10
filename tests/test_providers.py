@@ -140,6 +140,22 @@ class Providers(unittest.TestCase):
         for bad in ("https://ollama.example.com", "http://127.0.0.1:8160"):
             with self.assertRaises(ValueError):
                 prov.set_ollama_url(bad)
+        prov.set_builtin_url("lemonade", "http://192.168.1.71:13305")
+        prov.set_builtin_url("strata", "http://192.168.1.72:8160")        # Strata may use its own ports
+        mr.refresh_config()
+        self.assertEqual(mr.LEMONADE, "http://192.168.1.71:13305")
+        self.assertEqual(mr.strata_base(), "http://192.168.1.72:8160")
+        with self.assertRaises(ValueError):
+            prov.set_builtin_url("lemonade", "http://127.0.0.1:8160")
+        with self.assertRaises(ValueError):
+            prov.set_builtin_url("strata", "https://strata.example.com")
+        prov.set_builtin_url("lemonade", "")                                # empty: back to the default
+        prov.set_builtin_url("strata", "")
+        mr.refresh_config()
+        with open(CFG) as f:
+            cfg = json.load(f)
+        self.assertNotIn("lemonade_url", cfg)
+        self.assertNotIn("strata_url", cfg)
 
     def test_dashboard_state_has_providers_but_no_keys_and_gpu_readings(self):
         import dashboard

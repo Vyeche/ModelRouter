@@ -219,19 +219,35 @@ def remove(pid):
     return _write_config(change)
 
 
-def set_ollama_url(url):
-    """The Ollama box's address (config.json's ollama_url): this PC, the home network or Tailscale only."""
+BUILTIN_KEYS = {"ollama": "ollama_url", "lemonade": "lemonade_url", "strata": "strata_url"}
+BUILTIN_NAMES = {"ollama": "the Ollama box", "lemonade": "Lemonade", "strata": "Strata"}
+
+
+def set_builtin_url(which, url):
+    """A built-in server's address in config.json (ollama_url, lemonade_url, strata_url): this PC, the home network
+    or Tailscale only. An empty url goes back to the default. Strata's is where the queue reads its state; jobs still
+    reach Strata through strata-gate."""
+    if which not in BUILTIN_KEYS:
+        raise ValueError("unknown server")
     url = str(url or "").strip().rstrip("/")
-    if kind_of(url) != "local":
-        raise ValueError("the Ollama box must be on this PC, the home network or Tailscale")
-    host, port = _host_port(url)
-    if (host == "localhost" or host.startswith("127.")) and port in STRATA_PORTS:
-        raise ValueError("that is Strata's address")
+    if url:
+        if kind_of(url) != "local":
+            raise ValueError(f"{BUILTIN_NAMES[which]} must be on this PC, the home network or Tailscale")
+        host, port = _host_port(url)
+        if which != "strata" and (host == "localhost" or host.startswith("127.")) and port in STRATA_PORTS:
+            raise ValueError("that is Strata's address")
 
     def change(cfg):
-        cfg["ollama_url"] = url
+        if url:
+            cfg[BUILTIN_KEYS[which]] = url
+        else:
+            cfg.pop(BUILTIN_KEYS[which], None)
     _write_config(change)
     return url
+
+
+def set_ollama_url(url):
+    return set_builtin_url("ollama", url)
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
