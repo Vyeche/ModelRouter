@@ -63,6 +63,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -782,7 +783,7 @@ def plain_note(job, answer, ran_on=None, why=None):
 def write_note(job, answer, where, model_id, ran_on=None, inside_turn=None):
     """Ask the model that answered for a handoff note; a plain one, saying why, if it can't."""
     ask = dict(job, prompt=note_prompt(job, answer), files=[], images=[], yesno=False, think=False,
-               max_tokens=NOTE_TOKENS)
+               max_tokens=NOTE_TOKENS, writing_note=True)
     try:
         if where == "strata":
             note, used = run_strata(ask, model_id, False)
@@ -1113,6 +1114,62 @@ CLOUD_SYSTEM = ("You are a careful assistant answering one self-contained task. 
                 "directly without preamble.")
 
 
+def _stream_omp(cmd, text, workdir, on_event):
+    """Run omp, feeding it the prompt and reading its JSON events as they come (for live progress).
+    Returns (stdout, stderr, timed_out); stops it after CLOUD_TIMEOUT."""
+    with tempfile.TemporaryFile(mode="w+") as errf:
+        p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errf, text=True, cwd=workdir)
+
+        def feed():
+            try:
+                p.stdin.write(text)
+                p.stdin.close()
+            except (BrokenPipeError, OSError):
+                pass
+        threading.Thread(target=feed, daemon=True).start()
+        timer = threading.Timer(CLOUD_TIMEOUT, p.kill)
+        timer.start()
+        lines = []
+        try:
+            for line in p.stdout:
+                lines.append(line)
+                try:
+                    ev = json.loads(line)
+                except ValueError:
+                    continue
+                with contextlib.suppress(Exception):     # progress is a nicety: never fail a job over it
+                    on_event(ev)
+            p.wait()
+        finally:
+            timed_out = not timer.is_alive() and p.returncode is not None and p.returncode < 0
+            timer.cancel()
+        errf.seek(0)
+        return "".join(lines), errf.read(), timed_out
+
+
+def _cloud_seen(job, live, ev):
+    """Update the live note from one omp event: thinking or writing, and how much so far."""
+    m = ev.get("message") if isinstance(ev.get("message"), dict) else {}
+    parts = [c for c in (m.get("content") or []) if isinstance(c, dict)] if m.get("role") == "assistant" else []
+    if parts:
+        live["chars"] = sum(len(c.get("text") or c.get("thinking") or "") for c in parts)
+        live["phase"] = "thinking" if parts[-1].get("type") == "thinking" else "writing"
+    out = (m.get("usage") or {}).get("output") if isinstance(m.get("usage"), dict) else None
+    if isinstance(out, (int, float)) and out:
+        live["tokens"] = int(out)
+    _cloud_live(job, live)
+
+
+def _cloud_live(job, live, force=False):
+    """Save what the cloud call is doing, at most every 2 s, for the dashboard."""
+    now = time.time()
+    if job.get("writing_note") or (not force and now - live.get("_saved", 0) < 2):
+        return
+    live["_saved"] = now
+    with contextlib.suppress(Exception):
+        update(job["id"], cloud_live={k: v for k, v in live.items() if not k.startswith("_")})
+
+
 def run_cloud(job):
     """NVIDIA through omp (it keeps the key), no tools, no project context. Tries each model in turn."""
     g = gate()
@@ -1125,7 +1182,9 @@ def run_cloud(job):
     workdir = tempfile.mkdtemp(prefix="mr-cloud-")
     try:
         skips = cloud_skips()
-        for model in cloud_models(job.get("task"), policy):
+        order = cloud_models(job.get("task"), policy)
+        tries = [m for m in order if m not in skips]
+        for model in order:
             if model in skips:
                 notes.append(f"{model}: skipped (gone or rate-limited earlier)")
                 continue
@@ -1133,14 +1192,15 @@ def run_cloud(job):
                    "--no-extensions", "--no-skills", "--no-rules", "--no-context-files", "--offline", "--no-title",
                    "--no-lsp", "--system-prompt", CLOUD_SYSTEM,
                    "--thinking", "medium" if job["think"] else "off"]
-            try:
-                p = subprocess.run(cmd, input=text, capture_output=True, text=True, timeout=CLOUD_TIMEOUT,
-                                   cwd=workdir)
-            except subprocess.TimeoutExpired:
+            live = {"model": model, "try": tries.index(model) + 1, "of": len(tries), "started": time.time(),
+                    "timeout": CLOUD_TIMEOUT, "phase": "waiting", "chars": 0}
+            _cloud_live(job, live, force=True)
+            out, err, timed_out = _stream_omp(cmd, text, workdir, lambda ev: _cloud_seen(job, live, ev))
+            if timed_out:
                 notes.append(f"{model}: no answer in {CLOUD_TIMEOUT} s")
                 continue
             answer, used, why = "", model, ""
-            for line in p.stdout.splitlines():
+            for line in out.splitlines():
                 try:
                     ev = json.loads(line)
                 except ValueError:
@@ -1158,7 +1218,7 @@ def run_cloud(job):
                 return answer, used, notes
             if _skip_for(why):
                 skip_cloud(model, _skip_for(why))
-            notes.append(f"{model}: {(why or (p.stderr or '').strip()[-200:] or 'empty answer')[:160]}")
+            notes.append(f"{model}: {(why or (err or '').strip()[-200:] or 'empty answer')[:160]}")
         raise CloudBusy("; ".join(notes))
     finally:
         shutil.rmtree(workdir, ignore_errors=True)
