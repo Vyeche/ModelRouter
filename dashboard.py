@@ -1392,7 +1392,7 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
         on a provider that isn't busy (then follows the order below), so the queue moves faster. Off: every job starts at
         step 1.</span></span></label>
     <label class="spread rounds"><span><b>Cloud retries</b> <span class="side">Times the whole chain is tried for one
-      job, 10 minutes apart. Then a job only the cloud can do stops and tells its sender why; one a local model fits
+      job, 10 minutes apart. Each model in the chain gets one try per round. Then a job only the cloud can do stops and tells its sender why; one a local model fits
       waits for that model.</span></span>
       <select id="rounds" data-k="rounds" aria-label="Cloud retries"></select></label>
     <ol class="flow" id="flow" aria-label="Cloud models in the order they are tried"></ol>
@@ -1693,7 +1693,7 @@ function cloudProgress(j) {
   const what = c.phase === "thinking" ? "thinking" : c.phase === "writing" ? "writing the answer" : "waiting for the first words";
   const size = c.tokens ? " · " + n(c.tokens) + " tokens" : c.chars ? " · " + n(c.chars) + " characters" : "";
   return el("div", {class: "live", title: c.model + (c.of > 1 ? " (models are tried in order; the next one takes over if this one fails)" : "")},
-    "Cloud: " + name + (c.of > 1 ? " (try " + c.try + " of " + c.of + ")" : "") + ", " + what + size + " · " +
+    "Cloud: " + name + (c.of > 1 ? " (model " + c.try + " of " + c.of + " in the chain)" : "") + ", " + what + size + " · " +
       secs(el_) + " so far, gives up in " + secs(left),
     el("div", {class: "track"}, el("div", {class: "fill", style: "width:" + Math.min(100, 100 * el_ / c.timeout) + "%"})));
 }
@@ -2766,7 +2766,7 @@ const FAQ = [
   ["Where does my job run?", "On Strata, the shared local model server, or on Lemonade, a second local server, whichever has a model good enough for the task. Lemonade runs only while Strata has no model, so when several jobs do best on a Lemonade model, the queue takes a short turn: Strata and AI Git Bot wait (at most 10 min), then Strata comes back."],
   ["Why did my job run on Lemonade instead of Strata?", "AI Model Lab scored a Lemonade model best for its task, and enough such jobs were waiting while Strata was idle, so the queue switched to Lemonade for a short turn. Strata came back right after."],
   ["Why is my job waiting?", "Strata answers one request at a time and everyone takes turns: batch jobs, AI Git Bot reviews, other relay clients and model switches. The header shows who is using it; a job may also wait for a model that isn't loaded."],
-  ["When does a job go to the cloud?", "Only if it was submitted with cloud_ok, and no local model fits it or it has waited as long as the Settings page says (5 minutes unless you change it). Its prompt and files then leave this PC (NVIDIA first, then OpenRouter)."],
+  ["When does a job go to the cloud?", "Only if it was submitted with cloud_ok, and no local model fits it or it has waited as long as the Settings page says (5 minutes unless you change it). Its prompt and files then leave this PC, and the cloud models are tried in the order of the cloud chain on the Settings page."],
   ["Why was my job refused?", "Some tasks are turned away on purpose. Code reviews are refused because local models found at most 3 of 10 real bugs in testing; ask Claude for reviews."],
   ["How do I carry work on from a job?", "After a job finishes, the same model writes a handoff note. Submit the follow-up with continue_from set to that job's id, once the id has come back; it then waits for the job and runs with its note and answer first."],
   ["What happens when a job fails?", "It retries with back-off. A job that still fails, or waits too long, shows as failed or expired. You can run it again, cancel it, or move waiting jobs from this page."],

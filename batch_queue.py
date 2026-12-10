@@ -1736,11 +1736,25 @@ def tokens_about(text):
     return len(text or "") // 3          # a cautious guess: code and markup run about 3-4 characters a token
 
 
-def _stream_omp(cmd, text, workdir, on_event, timeout=None):
+QUIET_TOKENS_PER_S = 30    # how fast a cloud CLI that shows nothing until it's done is assumed to write, at the slowest
+
+
+def quiet_limit(model, wait, max_tokens=None):
+    """How long a cloud CLI may send nothing before it is stopped. omp and Codex send progress as they go, so that is
+    the wait. OpenCode sends the whole answer only at the end (checked 2026-12-10: one event at the start, then
+    nothing until it is done), so it also gets time to write max_tokens at QUIET_TOKENS_PER_S, up to the run cap."""
+    if backend_of(model) != "opencode":
+        return wait
+    return min(wait * CLOUD_RUN_CAP, wait + (max_tokens or 4000) // QUIET_TOKENS_PER_S)
+
+
+def _stream_omp(cmd, text, workdir, on_event, timeout=None, quiet=None):
     """Run a cloud CLI, feeding it the prompt and reading its JSON events as they come (for live progress).
-    Returns (stdout, stderr, timed_out). It is stopped when nothing has come back for timeout seconds (default
-    CLOUD_TIMEOUT): a model that is visibly thinking or writing keeps going, up to CLOUD_RUN_CAP times that."""
+    Returns (stdout, stderr, timed_out). It is stopped when nothing has come back for quiet seconds (default the
+    timeout, CLOUD_TIMEOUT unless given): a model that is visibly thinking or writing keeps going, up to
+    CLOUD_RUN_CAP times the timeout."""
     timeout = timeout or CLOUD_TIMEOUT
+    quiet = quiet or timeout
     with tempfile.TemporaryFile(mode="w+") as errf:
         # Same process group as the worker, so the queue's Cancel (which stops the worker's group) stops it too.
         p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errf, text=True, cwd=workdir)
@@ -1758,7 +1772,7 @@ def _stream_omp(cmd, text, workdir, on_event, timeout=None):
         def watch():
             while not done.wait(1):
                 now = time.monotonic()
-                if now - seen["last"] > timeout or now - start > timeout * CLOUD_RUN_CAP:
+                if now - seen["last"] > quiet or now - start > timeout * CLOUD_RUN_CAP:
                     seen["killed"] = True
                     with contextlib.suppress(OSError):
                         p.kill()
@@ -1798,7 +1812,7 @@ def _cloud_seen(job, live, ev):
             live["tokens"] = u["output_tokens"]
         return _cloud_live(job, live)
     if part is not None:                                # OpenCode
-        if part.get("type") == "reasoning":
+        if part.get("type") in ("reasoning", "step-start"):     # step-start: it took the job; the answer comes at the end
             live["phase"] = "thinking"
         elif part.get("type") == "text":
             live["phase"], live["chars"] = "writing", live.get("chars", 0) + len(part.get("text") or "")
@@ -1877,13 +1891,15 @@ def run_cloud(job):
                 continue
             cmd, stdin_text = cloud_call(model, job, text, workdir)
             wait = cloud_wait_for(model, job.get("task"), policy, qs)
+            quiet = quiet_limit(model, wait, job.get("max_tokens"))
             live = {"model": model, "try": tries.index(model) + 1, "of": len(tries), "started": time.time(),
-                    "timeout": wait, "phase": "waiting", "chars": 0}
+                    "timeout": quiet, "phase": "waiting", "chars": 0}
             _cloud_live(job, live, force=True)
-            out, err, timed_out = _stream_omp(cmd, stdin_text, workdir, lambda ev: _cloud_seen(job, live, ev), wait)
+            out, err, timed_out = _stream_omp(cmd, stdin_text, workdir, lambda ev: _cloud_seen(job, live, ev), wait, quiet)
             if timed_out:
-                notes.append(f"{model}: nothing came back for {wait} s")
-                _notice_for(model, f"nothing came back for {wait // 60} min", timed_out=True)
+                notes.append(f"{model}: nothing came back for {quiet} s")
+                _notice_for(model, f"nothing came back for {quiet // 60} min {quiet % 60} s" if quiet % 60
+                            else f"nothing came back for {quiet // 60} min", timed_out=True)
                 continue
             answer, used, why = cloud_answer(model, out)
             answer = Cut(clean(answer)) if isinstance(answer, Cut) else clean(answer)
