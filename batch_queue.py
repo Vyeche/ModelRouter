@@ -1734,7 +1734,8 @@ def run_provider(job, pid, model):
     think = bool(job.get("think"))
     try:
         out = prov.chat(p, model, [{"role": "user", "content": text}],
-                        job["max_tokens"] or (24000 if think else 600 if job["yesno"] else 4000), timeout=900)
+                        job["max_tokens"] or (24000 if think else 600 if job["yesno"] else 4000), timeout=900,
+                        think=think)
     except prov.NotNow as e:
         raise Retry(f"{p['name']} (an added server): {e}") from None
     except (RuntimeError, ValueError) as e:
@@ -2496,6 +2497,14 @@ def _run(job_id, where, model_id, think, inside_turn=None):
                **({"provider_not_before": pause} if where == "provider" else {"not_before": pause}))
     except Exception as e:
         err = f"{type(e).__name__}: {e}"[:500]
+        if str(e) == EMPTY and where == "provider" and (asked.get("override") or {}).get("where") != "provider":
+            # An added server's model thought until the budget ran out (LM Studio's Ornith does with a small
+            # max_tokens): give the job back to this PC and the Ollama box rather than failing it. provider_skipped
+            # keeps it off added servers from now on; the cloud rules stay as they were.
+            update(job_id, status="waiting", pid=None, ran_on=None, provider_skipped=True,
+                   last_retry=f"{model_id} (an added server) gave an empty answer (its thinking may have used the "
+                              "whole budget); handed back to the other local models")
+            return 0
         if str(e) == EMPTY and where != "nvidia" and asked.get("cloud_ok") and not asked.get("tools") \
                 and not asked.get("images") and asked.get("task") != "review" and not queue_settings().get("local_only"):
             # The local model ran out of room (thinking took the budget): the cloud may take it, so hand it over.
