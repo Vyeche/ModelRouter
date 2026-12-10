@@ -1055,10 +1055,6 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
     <div class="jobs" id="jobs" role="tabpanel"><div class="empty">Loading jobs…</div></div>
   </section>
   <aside>
-    <div class="box pc" id="pc-box" hidden>
-      <h2>This PC <button class="info" type="button" data-tip="Memory in use, CPU busy, and pressure: the share of the last 10 seconds in which some program had to wait for the CPU or for memory. Pressure above a few percent means the PC is short of it, and local models slow down." aria-label="About This PC: memory in use, CPU busy, and pressure (time programs waited for CPU or memory in the last 10 seconds)."><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M8 7.2v4M8 4.9v.1"/></svg></button></h2>
-      <div class="bars" id="pc-bars"></div>
-    </div>
     <div class="box" id="wpm-box" hidden>
       <h2>Waiting per model <button class="info" type="button" id="wpm-info" data-tip="Waiting jobs that need a model other than the loaded one. The queue switches only for its own batched Lemonade turn; for another Strata model, a chat can switch with strata-pilot's switch_model." aria-label="About Waiting per model: Waiting jobs that need a model other than the loaded one. The queue switches only for its own batched Lemonade turn; for another Strata model, a chat can switch with strata-pilot's switch_model."><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M8 7.2v4M8 4.9v.1"/></svg></button></h2>
       <div class="bars" id="bars"></div>
@@ -1072,6 +1068,10 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
         <h3 class="h">Recent turns</h3>
         <ul class="list" id="gate-recent"></ul>
       </details>
+    </div>
+    <div class="box pc" id="pc-box" hidden>
+      <h2>This PC <button class="info" type="button" data-tip="Memory in use, CPU busy, and pressure: the share of the last 10 seconds in which some program had to wait for the CPU or for memory. Pressure above a few percent means the PC is short of it, and local models slow down." aria-label="About This PC: memory in use, CPU busy, and pressure (time programs waited for CPU or memory in the last 10 seconds)."><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M8 7.2v4M8 4.9v.1"/></svg></button></h2>
+      <div class="bars" id="pc-bars"></div>
     </div>
     <div class="box">
       <h2>Limits <button class="info" type="button" data-tip="How many jobs each place may run at the same time. A change applies to the next job a place starts; jobs already running finish. The cloud only takes jobs whose sender allowed it (cloud_ok), when no local model fits them or they have waited 5 minutes. Each cloud model gets the wait set here before the next one is tried; Codex and OpenCode, when on, are tried after the others, with no tools and no files from this PC." aria-label="About Limits: How many jobs each place may run at the same time. A change applies to the next job a place starts; jobs already running finish. The cloud only takes jobs whose sender allowed it (cloud_ok), when no local model fits them or they have waited 5 minutes. Each cloud model gets the wait set here before the next one is tried; Codex and OpenCode, when on, are tried after the others, with no tools and no files from this PC."><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M8 7.2v4M8 4.9v.1"/></svg></button></h2>
@@ -1908,7 +1908,7 @@ function renderRec() {
   const cur = (chainDraft || data.chains[chainTask] || []).map(e => e.model).join();
   for (const e of rec) list.append(el("li", {class: e.on ? "" : "off"},
     el("span", {class: "mono", text: e.model.split("/").pop()}), el("span", {class: "side", text: (e.on ? "" : "off: ") + recordText(e.model)})));
-  $("rec-use").disabled = rec.map(e => e.model).join() === cur && rec.every((e, i) => e.on === (data.chains[chainTask][i] || {}).on) ? "" : null;
+  $("rec-use").disabled = rec.map(e => e.model).join() === cur && rec.every((e, i) => e.on === ((chainDraft || data.chains[chainTask])[i] || {}).on);
 }
 $("rec-open").addEventListener("click", () => { recOpen = true; renderRec(); });
 $("rec-close").addEventListener("click", () => { recOpen = false; renderRec(); });
@@ -1930,8 +1930,9 @@ function addModel(ev) {
   const inp = $("add-model"), m = inp.value.trim(), have = data.settings.models || [];
   if (!/^[a-z0-9][a-z0-9-]*\/[A-Za-z0-9._:\/@+-]{1,160}$/.test(m)) { actionError("Write it as provider/model, e.g. nvidia/vendor/model-name"); return; }
   if ((data.cloud_known || []).includes(m)) { actionError("That model is already in the chain."); return; }
-  inp.value = "";
-  saveSettings({models: have.concat([m])}, "added " + m);
+  saveSettings({models: have.concat([m])}, "added " + m).then(() => {
+    if ((data.cloud_known || []).includes(m)) inp.value = "";      // a refused name stays, to be corrected
+  });
 }
 function removeModel(m) {
   saveSettings({models: (data.settings.models || []).filter(x => x !== m)}, "removed " + m);

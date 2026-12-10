@@ -359,6 +359,14 @@ SETTINGS_DEFAULTS = {"cloud_parallel": CLOUD_PARALLEL, "pc": True, "ollama": Tru
                      "cloud_wait": CLOUD_TIMEOUT, "chains": {}, "models": []}
 MODEL_ID = re.compile(r"[a-z0-9][a-z0-9-]*/[A-Za-z0-9._:/@+-]{1,160}")   # provider/model, as omp, codex or opencode take it
 MODELS_MAX = 30               # cloud models added on the Settings page
+CLOUD_PROVIDERS = ("nvidia", "openrouter", "codex", "opencode")
+
+
+def cloud_provider_ok(m, policy=None):
+    """An added model must name a cloud provider (or one config.json's cloud models use): never a local one (Strata,
+    Lemonade, Ollama), which would skip strata-gate, run a review locally, or make the Ollama box swap."""
+    have = {x.split("/")[0] for x in known_cloud_models(policy or _policy(), {"models": []})}
+    return bool(MODEL_ID.fullmatch(m)) and m.split("/")[0] in set(CLOUD_PROVIDERS) | have - {"strata", "lemonade", "ollama", "local"}
 CHAIN_MAX = 20                # models in one cloud chain
 
 
@@ -397,7 +405,8 @@ def queue_settings():
         s["cloud_wait"] = w
     m = saved.get("models")
     if isinstance(m, list):
-        s["models"] = [x for x in m if isinstance(x, str) and MODEL_ID.fullmatch(x)][:MODELS_MAX]
+        s["models"] = [x for x in m if isinstance(x, str) and MODEL_ID.fullmatch(x)
+                       and x.split("/")[0] not in ("strata", "lemonade", "ollama", "local")][:MODELS_MAX]
     ch = saved.get("chains")
     if isinstance(ch, dict):
         s["chains"] = {t: [{"model": e["model"], "on": e["on"], "wait": e.get("wait")} for e in c]
@@ -443,6 +452,8 @@ def _change_settings(changes):
             if not isinstance(v, list) or len(v) > MODELS_MAX or len(set(v)) != len(v) \
                     or not all(isinstance(x, str) and MODEL_ID.fullmatch(x) for x in v):
                 raise ValueError("a cloud model is written provider/model, e.g. nvidia/vendor/model-name")
+            if not all(cloud_provider_ok(x) for x in v):
+                raise ValueError("an added model must be a cloud one: " + ", ".join(CLOUD_PROVIDERS))
         elif k == "cloud_wait":
             if isinstance(v, bool) or v not in CLOUD_WAITS:
                 raise ValueError("the wait per cloud model must be one of " + ", ".join(f"{w // 60} min" for w in CLOUD_WAITS))

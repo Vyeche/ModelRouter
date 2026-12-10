@@ -1200,7 +1200,8 @@ class Dashboard(unittest.TestCase):
             bq.set_queue_settings(models=["openrouter/vendor/new-model:free"])          # added on the page
             p = bq._policy()
             self.assertEqual(bq.cloud_chain("code", p)[-1]["model"], "openrouter/vendor/new-model:free")
-            for bad in (["no-slash"], ["nvidia/a", "nvidia/a"], ["Nvidia/a"], ["nvidia/a b"]):
+            for bad in (["no-slash"], ["nvidia/a", "nvidia/a"], ["Nvidia/a"], ["nvidia/a b"], ["ollama/x"],
+                        ["strata/qwen"], ["lemonade/m"], ["someplace/model"]):
                 with self.assertRaises(ValueError):
                     bq.set_queue_settings(models=bad)
             record = {"nvidia/slow": {"done": 4, "secs": 200, "timeouts": 0, "limits": 0, "lab": None},
