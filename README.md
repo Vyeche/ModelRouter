@@ -140,7 +140,8 @@ The agent asks you for the machine-specific values; they stay in your config fil
   (free; may log prompts, so last). NVIDIA's free models are shared with the world and sometimes busy or gone:
   a model that answers 404/410 is skipped for a day, a 429 until its retry time. If every model fails, the job
   goes back to waiting (a local model may still take it) and tries the cloud again after 10 min to 6 h.
-  An `@` in the prompt gets a zero-width space after it, because omp would otherwise attach `@/path` files.
+  An `@` in the prompt gets a zero-width space after it, because omp would otherwise attach `@/path` files; a
+  note at the end tells the model the character is the queue's, so a reviewer doesn't report it as a bug.
   Images never go to the cloud.
   OpenCode's free models can be a backup (below).
 - **Empty answers** count as failures with a clear message (thinking used the budget), not as done.

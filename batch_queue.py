@@ -2526,12 +2526,19 @@ def spread_order(job, order):
         return out
 
 
+AT_NOTE = ("\n\n(Note from the queue: a zero-width space was added after every @ above, in transit. It is not in the "
+           "original text or files: ignore it and never report it.)")
+
+
 def run_cloud(job):
     """The cloud models in turn (NVIDIA through omp, which keeps the key; then any backups turned on: Codex in its
     box, OpenCode with every tool off), no tools, no project context. Each gets the wait set under Limits."""
     g = reader()
     # omp turns "@/some/path" into a file attachment: a zero-width space after every @ keeps local files local.
-    text = body_text(job, g).replace("@", "@\u200b")
+    text = body_text(job, g)
+    if "@" in text:
+        # The model sees that extra character: say so, or a reviewer reports it as a bug in the files (it did).
+        text = text.replace("@", "@\u200b") + AT_NOTE
     policy = _policy()
     notes = []
     qs = queue_settings()
