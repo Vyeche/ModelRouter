@@ -202,7 +202,13 @@ Lab scores say how a model did on tests. The queue also keeps how it did on your
 - **The optional connection to AI Model Lab.** Set `field_stats_path` in `config.json` and the queue writes those
   rows to that file every five minutes and after each mark, for the Lab (or your own scoring) to read. Off by
   default; nothing is sent anywhere. Rows for Strata and Lemonade models carry the Lab's model key (`lab_key`).
-- Marks don't change routing yet: they are collected first.
+- **Marks steer the helper lanes.** A helper model (the Ollama box, a spare server) whose marks for one kind of
+  job average under 4 of 10, over at least 5 jobs in the last 30 days, stops getting that kind of job while another
+  model can take it. A notice says when that starts, and `field-stats` shows it as `held_back`. Marks never make
+  a model fit a job, never touch Strata, Lemonade, the cloud order or a model named for the job, and never
+  override Local only or `cloud_ok`. "Learn from marks" under Limits turns it off.
+- **Without AI Model Lab.** A fresh install has no test scores, so these marks are its own evidence of which
+  added model does what well.
 
 ## Handoff notes and follow-up jobs
 (details: wiki [Handoff Notes and Chains](../../wiki/Handoff-Notes-and-Chains))

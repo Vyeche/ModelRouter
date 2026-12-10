@@ -232,6 +232,55 @@ def rate(job_id, rating, who, reason=None):
     return job
 
 
+MARKS_MIN = 5            # marks a model needs on one kind of job before they steer anything
+MARKS_BELOW = 4.0        # an average under this (of 10) holds a helper model back from that kind of job
+MARKS_DAYS = 30          # only marks this recent count: a model, or how it is loaded, can change
+
+
+def weak_models(records=None, now=None):
+    """{(server, model, task): (average, marks)} for models whose own marks on one kind of job are poor: at least
+    MARKS_MIN marks in the last MARKS_DAYS days averaging under MARKS_BELOW. The queue's own senders gave them
+    (rate). They only ever hold a helper lane back (held_back); they never make a model fit a job."""
+    now = now or time.time()
+    marks = {}
+    for r in (stats_records() if records is None else records):
+        if not isinstance(r, dict) or not isinstance(r.get("rating"), int) or isinstance(r.get("rating"), bool) \
+                or not isinstance(r.get("model"), str):
+            continue
+        t = r.get("finished")
+        if isinstance(t, (int, float)) and now - t > MARKS_DAYS * 86400:
+            continue
+        marks.setdefault((r.get("server"), r["model"], r.get("task")), []).append(r["rating"])
+    return {k: (round(sum(v) / len(v), 1), len(v)) for k, v in marks.items()
+            if len(v) >= MARKS_MIN and sum(v) / len(v) < MARKS_BELOW}
+
+
+def other_route(job, qs, policy):
+    """Whether a waiting job can still run somewhere besides a helper lane (the Ollama box as a fallback, an added
+    server): a model on this PC fits it, or the cloud may take it. Without one, a poorly marked helper still
+    gets the job: a weak answer beats none."""
+    if job.get("fits") or job.get("fallback") or job.get("fits") is None:
+        return bool(qs.get("pc"))
+    return bool(job.get("cloud_ok") and not job.get("images") and not qs.get("local_only") and cloud_cap(qs)
+                and cloud_models(job.get("task"), policy, qs, job))
+
+
+def held_back(weak, server, model, job, qs, policy):
+    """True when marks say this helper model does this kind of job badly and the job has another way to run.
+    Only for the helper lanes (Ollama box, added servers), only when "Learn from marks" is on, and never for a
+    model the sender or the dashboard named for the job."""
+    if not weak or not qs.get("learn") or (job.get("override") or {}).get("where"):
+        return False
+    hit = weak.get((server, model, job.get("task")))
+    if not hit or not other_route(job, qs, policy):
+        return False
+    if not any(n.get("kind") == "marks" and n.get("model") == f"{server}/{model}" and not n.get("dismissed")
+               for n in notices()):
+        notify("marks", f"{server}/{model}", f"average mark {hit[0]} of 10 from {hit[1]} {job.get('task') or 'general'} "
+               "jobs: those jobs now go to another model when one can take them (Limits: Learn from marks)")
+    return True
+
+
 FIELD_STATS_SCHEMA = 1
 FIELD_STATS_S = 300              # how often the dispatcher rewrites the file while it runs
 _field_written = [0.0]
@@ -280,6 +329,10 @@ def field_stats(records=None, policy=None):
                      "ratings": {str(n): marks.count(n) for n in range(1, 11) if marks.count(n)},
                      "reasons": reasons,
                      "last": max((r["finished"] if num(r.get("finished")) else 0) for r in rs) or None})
+    weak = weak_models(None if records is None else records)
+    for row in rows:      # what the marks changed here: this helper model no longer gets this kind of job by default
+        raw = "nvidia" if row["server"] == "cloud" else row["server"]
+        row["held_back"] = raw in ("ollama", "provider") and (raw, row["model"], row["task"]) in weak
     return {"schema": FIELD_STATS_SCHEMA, "source": "model-router", "generated": time.time(),
             "rating_scale": "1 (useless) to 10 (used as it was), given by the chat that sent the job",
             "rows": rows}
@@ -557,7 +610,7 @@ CLOUD_WAITS = (120, 180, 300, 600)  # how long the dashboard lets one cloud mode
 SETTINGS_DEFAULTS = {"cloud_parallel": CLOUD_PARALLEL, "pc": True, "ollama": True, "codex": False, "opencode": False,
                      "cloud_wait": CLOUD_TIMEOUT, "chains": {}, "models": [], "local": {}, "cloud_after": CLOUD_AFTER_S,
                      "cloud_spread": True, "cloud_rounds": 3, "cloud_spill": 3, "cloud_ctx": {},
-                     "local_only": False, "spare": False}
+                     "local_only": False, "spare": False, "learn": True}
 CLOUD_ROUNDS = (0, 1, 2, 3, 5, 10)    # times the whole cloud chain is tried for one job; 0 = no limit
 CLOUD_AFTERS = (0, 60, 120, 300, 600, 900)     # how long a job that allows the cloud waits for a local model first
 CLOUD_CTXS = (8192, 16384, 32768, 65536, 131072, 262144, 1048576)   # the Settings page's context sizes to pick from
@@ -670,7 +723,7 @@ def queue_settings():
     c = saved.get("cloud_parallel")
     if isinstance(c, int) and not isinstance(c, bool) and 0 <= c <= CLOUD_MAX:
         s["cloud_parallel"] = c
-    for k in ("pc", "ollama", "codex", "opencode", "cloud_spread", "local_only", "spare"):
+    for k in ("pc", "ollama", "codex", "opencode", "cloud_spread", "local_only", "spare", "learn"):
         if isinstance(saved.get(k), bool):
             s[k] = saved[k]
     r = saved.get("cloud_rounds")
@@ -710,7 +763,7 @@ SETTING_NAMES = {"cloud_parallel": "Cloud jobs at once", "pc": "This PC's lane",
                  "cloud_after": "Wait before the cloud", "cloud_spill": "Going to the cloud sooner",
                  "cloud_spread": "Spreading cloud jobs", "cloud_rounds": "Cloud retries", "models": "Added cloud models",
                  "chains": "Cloud chains", "local": "Local model order", "cloud_ctx": "Cloud context sizes",
-                 "local_only": "Local only (privacy)", "spare": "Spare servers"}
+                 "local_only": "Local only (privacy)", "spare": "Spare servers", "learn": "Learning from marks"}
 
 
 def _history_path():
@@ -802,7 +855,7 @@ def _change_settings(changes):
         if k == "cloud_parallel":
             if isinstance(v, bool) or not isinstance(v, int) or not 0 <= v <= CLOUD_MAX:
                 raise ValueError(f"cloud jobs at once must be a whole number from 0 to {CLOUD_MAX}")
-        elif k in ("pc", "ollama", "codex", "opencode", "cloud_spread", "local_only", "spare"):
+        elif k in ("pc", "ollama", "codex", "opencode", "cloud_spread", "local_only", "spare", "learn"):
             if not isinstance(v, bool):
                 raise ValueError(f"{k} must be on or off")
         elif k == "chains":
@@ -947,7 +1000,7 @@ def provider_pick(job, provs):
     return (p, str(ov.get("model") or "").split("/", 1)[-1]) if p else (None, None)
 
 
-def provider_for(job, provs, running, now, pc_busy, spare=True):
+def provider_for(job, provs, running, now, pc_busy, spare=True, skip=None):
     """Which added server takes this waiting job now: (provider id, model) or None.
     provs: prov.providers(); running: ids of providers with a job running (one at a time each); pc_busy: this PC's
     lane is busy, off or held, so a provider on this PC itself waits too (it shares the PC's lane and GPU).
@@ -970,7 +1023,7 @@ def provider_for(job, provs, running, now, pc_busy, spare=True):
     soon = job.get("fits") == {} or job.get("local_all_off") or now - job.get("created", now) >= PROVIDER_AFTER_S
     for p, model in provider_choices(job, provs):
         if (soon or f"{PROVIDER_PREFIX}{p['id']}/{model}" in (job.get("prov_first") or ())) and free(p) \
-                and provider_fits(job, p, model):         # a job bigger than its loaded context is never offered
+                and provider_fits(job, p, model) and not (skip and skip(model)):   # too big, or poorly marked
             return p["id"], model
     return None
 
@@ -1316,7 +1369,9 @@ def waiting_for(job, policy, qs=None, short=False, provs=None):
                          + (", " if strata and nas else "") + ", ".join(n + " (Ollama)" for n in nas))
         if lemon:
             parts.append(("or " if strata else "") + f"{len(lemon)} Lemonade model" + ("s" if len(lemon) > 1 else "")
-                         + " (only while Strata has no model)")
+                         + " (only while Strata has no model)"
+                         + ("; else Strata or the Ollama box answers it" if not strata and not nas
+                            and (job.get("fallback") or job.get("guessed_chat")) else ""))
         what = " ".join(parts)
     if not qs["pc"]:
         what += " (this PC is turned off in the queue's settings)"
@@ -1519,7 +1574,11 @@ def dispatch():
             with contextlib.suppress(Exception):
                 write_field_stats()
         if qs["spare"]:
-            refresh_provider_ctx_soon()            # in the background: a slow server never holds the line up
+            refresh_provider_ctx_soon()
+        weak = {}
+        if qs.get("learn"):
+            with contextlib.suppress(Exception):
+                weak = weak_models()            # in the background: a slow server never holds the line up
         provs = _providers()
         jobs = [local_view(j, policy, qs, _cache=lcache, provs=provs) for j in all_jobs()]   # Settings: local order
         waiting = sorted((j for j in jobs if j.get("status") == "waiting"), key=order_of)
@@ -1576,7 +1635,8 @@ def dispatch():
             def to_provider():
                 # An added server on the home network (or this PC): chat and code jobs that would otherwise wait.
                 nonlocal busy_local
-                pick = provider_for(job, provs, prov_busy, now, busy_local or gate_busy or not qs["pc"], qs["spare"])
+                pick = provider_for(job, provs, prov_busy, now, busy_local or gate_busy or not qs["pc"], qs["spare"],
+                                    skip=lambda m: held_back(weak, "provider", m, job, qs, policy))
                 if not pick:
                     return False
                 p = next(x for x in provs if x["id"] == pick[0])
@@ -1610,7 +1670,7 @@ def dispatch():
                 hold = (state.get("server") == "strata" and not job.get("lemonade_skipped") and waited < t["collect_s"]
                         and now - (last_turn().get("ended") or 0) >= t["min_gap_s"])
                 name = runnable_on_ollama(job, nas_loaded, policy, fallback=not hold)
-                if not name:
+                if not name or held_back(weak, "ollama", name, job, qs, policy):
                     return False
                 nas, busy_nas = _spawn(job["id"], "ollama", name, False), True
                 return True
@@ -2382,7 +2442,8 @@ def _limit_why(msg, retry_ms=None, limited=False):
 # They carry the model and the CLI's error text, never a job's prompt or answer.
 NOTICES_MAX = 100
 NOTICE_KINDS = {"login": "needs signing in", "limit": "hit a usage or rate limit", "timeout": "timed out",
-                "failed": "a job failed", "changed": "settings changed", "memory": "short of memory"}
+                "failed": "a job failed", "changed": "settings changed", "memory": "short of memory",
+                "marks": "poorly marked"}
 
 
 def _notices_path():

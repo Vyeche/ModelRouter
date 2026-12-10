@@ -1394,6 +1394,8 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
         <select id="lim-ollama" data-k="ollama" hidden><option value="1">1 at a time</option><option value="0">Off</option></select>
         <label for="lim-spare" id="lim-spare-l" hidden>Spare servers <span class="faint-note" id="lim-spare-n"></span></label>
         <select id="lim-spare" data-k="spare" hidden><option value="1">1 each</option><option value="0">Off</option></select>
+        <label for="lim-learn">Learn from marks <button class="info" type="button" data-tip="Chats mark answers from 1 to 10. While this is on, a helper model (the Ollama box or a spare server) whose marks for one kind of job average under 4 of 10, over at least 5 jobs, stops getting that kind of job when another model can take it. A notice says when that happens." aria-label="About Learn from marks: Chats mark answers from 1 to 10. While this is on, a helper model (the Ollama box or a spare server) whose marks for one kind of job average under 4 of 10, over at least 5 jobs, stops getting that kind of job when another model can take it. A notice says when that happens."><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M8 7.2v4M8 4.9v.1"/></svg></button></label>
+        <select id="lim-learn" data-k="learn"><option value="1">On</option><option value="0">Off</option></select>
         <label for="lim-wait">Wait per cloud model <a class="faint-note" href="#settings">chain</a></label>
         <select id="lim-wait" data-k="cloud_wait"><option value="120">2 min</option><option value="180">3 min</option><option value="300">5 min</option><option value="600">10 min</option></select>
       </div>
@@ -2295,7 +2297,7 @@ function renderLimits() {
       cloud.append(el("option", {value: String(n), text: n === 0 ? "Off" : n === 1 ? "1 at a time" : n + " at once"}));
   }
   const want = {cloud_parallel: String(s.cloud_parallel), pc: s.pc ? "1" : "0", ollama: s.ollama ? "1" : "0", spare: s.spare ? "1" : "0",
-    cloud_wait: String(s.cloud_wait), codex: s.codex ? "1" : "0", opencode: s.opencode ? "1" : "0"};
+    cloud_wait: String(s.cloud_wait), codex: s.codex ? "1" : "0", opencode: s.opencode ? "1" : "0", learn: s.learn === false ? "0" : "1"};
   for (const sel of document.querySelectorAll(".limits select")) {
     if (sel === document.activeElement || sel.disabled) continue;    // don't move a control someone is using
     sel.value = want[sel.dataset.k];
