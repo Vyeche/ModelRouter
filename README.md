@@ -209,6 +209,14 @@ Lab scores say how a model did on tests. The queue also keeps how it did on your
   no model is called. The sender can name it instead (`difficulty` in `submit`, `--difficulty` in the terminal).
   The reply and `result` show the level and why. For now it is only recorded: the Stats page and `field-stats`
   (`by_difficulty`) show the marks per level, so you can see how well it tracks real results.
+- **A second look at helper answers.** When the Ollama box or an added server answers, the queue runs a few free
+  checks (a refusal, "no file was provided", the same line over and over, a yes/no job with no yes or no) and then
+  asks the model on this PC one short question: does this answer do the job, and is it complete? It never asks
+  whether the answer is correct; local models are too weak for that. A fail is shown with the result. With
+  **Redo failed answers** on (Limits; off at first), a failed draft goes back to the queue for a stronger model:
+  this PC first, the cloud only if the job has `cloud_ok`. If none takes it within 10 minutes the first draft is
+  kept and says so. No verdict (no strata-gate, Strata busy for 20 s) means the answer stands. A failed look is
+  not a mark; `field-stats` counts looks per model (`looks`) so marks can show how good the look itself is.
 - **Marks steer the helper lanes.** A helper model (the Ollama box, a spare server) whose marks for one kind of
   job average under 4 of 10, over at least 5 jobs in the last 30 days, stops getting that kind of job while another
   model can take it. A job that has waited 15 minutes may go to it anyway. A notice says when that starts, and `field-stats` shows it as `held_back`. Marks never make
