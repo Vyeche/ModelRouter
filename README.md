@@ -265,8 +265,10 @@ The GIF and both screenshots use demo data.
 - **Stopped jobs explain themselves:** a job cancelled on the dashboard, or by its sender, tells whoever collects it
   that it was stopped and by whom, so the AI that sent it knows to do the work itself.
 - **Providers (Settings page):** the servers the queue can send jobs to. The built-in ones are listed with their
-  addresses: Strata (set by strata-gate, so it can't be changed here), Lemonade (started by the queue on this PC) and
-  the Ollama box (its address can be changed). **Add a provider** adds any OpenAI-style server (LM Studio, a
+  addresses, and each can be changed (this PC, the home network or Tailscale only; empty goes back to the default):
+  the Ollama box, Lemonade (the queue starts it on this PC for its turns, so usually 127.0.0.1), and Strata. For
+  Strata this is where the queue reads its state (`strata_url`); jobs still reach Strata through strata-gate, which
+  keeps its own address. **Add a provider** adds any OpenAI-style server (LM Studio, a
   llama.cpp server, vLLM, or a cloud API): a name, its base URL (e.g. `http://192.168.1.50:1234/v1`), an optional
   API key, and the models to use, typed in or picked after **Test** lists them. The address decides what it is: this
   PC, the home network or Tailscale (an IP, or localhost) is local; any other address is cloud, must use https, and

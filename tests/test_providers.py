@@ -4,6 +4,7 @@ server on 127.0.0.1 stands in for LM Studio; config.json is a temp file. Nothing
 """
 import json
 import os
+import socket
 import stat
 import sys
 import tempfile
@@ -65,6 +66,11 @@ class Providers(unittest.TestCase):
         cls.srv = ThreadingHTTPServer(("127.0.0.1", 0), Fake)
         threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
         cls.base = f"http://127.0.0.1:{cls.srv.server_port}/v1"
+        cls.no_loopback = None
+        try:                                    # some CI runners can't reach their own 127.0.0.1
+            socket.create_connection(("127.0.0.1", cls.srv.server_port), timeout=3).close()
+        except OSError as e:
+            cls.no_loopback = f"can't connect to 127.0.0.1 here ({e})"
 
     @classmethod
     def tearDownClass(cls):
@@ -118,8 +124,10 @@ class Providers(unittest.TestCase):
         self.assertEqual(prov.providers(), [])
 
     def test_check_lists_models_without_leaking_the_reply(self):
+        if self.no_loopback:
+            self.skipTest(self.no_loopback)
         ok, ids, why = prov.check(self.base, "fake-key-123")
-        self.assertTrue(ok)
+        self.assertTrue(ok, why)
         self.assertEqual(ids, ["qwen2.5-7b-instruct", "llama-3.2-3b"])
         self.assertIn(("/v1/models", "Bearer fake-key-123"), SEEN)
         ok, ids, why = prov.check(self.base, "wrong")
@@ -140,6 +148,22 @@ class Providers(unittest.TestCase):
         for bad in ("https://ollama.example.com", "http://127.0.0.1:8160"):
             with self.assertRaises(ValueError):
                 prov.set_ollama_url(bad)
+        prov.set_builtin_url("lemonade", "http://192.168.1.71:13305")
+        prov.set_builtin_url("strata", "http://192.168.1.72:8160")        # Strata may use its own ports
+        mr.refresh_config()
+        self.assertEqual(mr.LEMONADE, "http://192.168.1.71:13305")
+        self.assertEqual(mr.strata_base(), "http://192.168.1.72:8160")
+        with self.assertRaises(ValueError):
+            prov.set_builtin_url("lemonade", "http://127.0.0.1:8160")
+        with self.assertRaises(ValueError):
+            prov.set_builtin_url("strata", "https://strata.example.com")
+        prov.set_builtin_url("lemonade", "")                                # empty: back to the default
+        prov.set_builtin_url("strata", "")
+        mr.refresh_config()
+        with open(CFG) as f:
+            cfg = json.load(f)
+        self.assertNotIn("lemonade_url", cfg)
+        self.assertNotIn("strata_url", cfg)
 
     def test_dashboard_state_has_providers_but_no_keys_and_gpu_readings(self):
         import dashboard
