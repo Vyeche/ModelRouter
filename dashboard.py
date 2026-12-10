@@ -131,7 +131,8 @@ def builtin_servers():
     base = mr.strata_base()
     return [{"id": "strata", "name": "Strata", "address": host(base) if base else "not answering",
              "url": mr.config_str("strata_url") or (base or ""), "edit": True,
-             "note": "Where the queue reads Strata's state; jobs still go through strata-gate"},
+             "note": "Where the queue reads Strata's state; jobs go through strata-gate, which has its own address "
+                     "(Change says how to move it)"},
             {"id": "lemonade", "name": "Lemonade", "address": host(mr.LEMONADE), "url": mr.LEMONADE, "edit": True,
              "note": "The queue starts it on this PC for its own batched turns"},
             {"id": "ollama", "name": "Ollama box", "address": host(mr.OLLAMA), "url": mr.OLLAMA,
@@ -2515,7 +2516,9 @@ function openProv(p, builtin) {
   $("pd-sub").textContent = !b ? "Enter its address and choose which models to use." :
     "This PC, the home network or Tailscale. Leave it empty to go back to the default. " + ({ollama: "The queue only ever uses the model it already has loaded.",
       lemonade: "The queue starts and stops Lemonade on this PC for its own turns, so it is usually 127.0.0.1.",
-      strata: "This is where the queue reads Strata's state. Jobs still reach Strata through strata-gate, which keeps its own address."})[builtin.id];
+      strata: "This is where the queue reads Strata's state. Jobs reach Strata through strata-gate, which has its own address and isn't changed here. " +
+        "To move that too, set STRATA_URL to the new address for the user that runs the queue: for example a line STRATA_URL=http://… in ~/.config/environment.d/strata.conf " +
+        "(then sign out and in again), or in /etc/environment for everyone on this PC. Then restart model-router-dashboard."})[builtin.id];
   for (const id of ["pd-name-f", "pd-key-f", "pd-models-f"]) $(id).hidden = b;
   $("pd-name").value = p ? p.name : "";
   $("pd-url").value = b ? (builtin.url || "") : p ? p.base_url : "";

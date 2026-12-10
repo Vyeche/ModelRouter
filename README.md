@@ -287,7 +287,10 @@ The GIF and both screenshots use demo data.
   addresses, and each can be changed (this PC, the home network or Tailscale only; empty goes back to the default):
   the Ollama box, Lemonade (the queue starts it on this PC for its turns, so usually 127.0.0.1), and Strata. For
   Strata this is where the queue reads its state (`strata_url`); jobs still reach Strata through strata-gate, which
-  keeps its own address. **Add a provider** adds any OpenAI-style server (LM Studio, a
+  keeps its own address and isn't changed there. To move that too, set `STRATA_URL` for the user that runs the
+  queue: a line `STRATA_URL=http://…` in `~/.config/environment.d/strata.conf` (then sign out and in again), or
+  in `/etc/environment` for everyone on the PC; then restart `model-router-dashboard`. `STRATA_URL` also wins over
+  `strata_url` for where the queue reads Strata's state, so both point at the same place. **Add a provider** adds any OpenAI-style server (LM Studio, a
   llama.cpp server, vLLM, or a cloud API): a name, its base URL (e.g. `http://192.168.1.50:1234/v1`), an optional
   API key, and the models to use, typed in or picked after **Test** lists them. The address decides what it is: this
   PC, the home network or Tailscale (an IP, or localhost) is local; any other address is cloud, must use https, and
