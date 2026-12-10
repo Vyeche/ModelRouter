@@ -430,9 +430,11 @@ CLOUD_MAX = 5                 # the most cloud jobs at once the dashboard offers
 CLOUD_WAITS = (120, 180, 300, 600)  # how long the dashboard lets one cloud model think before trying the next
 SETTINGS_DEFAULTS = {"cloud_parallel": CLOUD_PARALLEL, "pc": True, "ollama": True, "codex": False, "opencode": False,
                      "cloud_wait": CLOUD_TIMEOUT, "chains": {}, "models": [], "local": {}, "cloud_after": CLOUD_AFTER_S,
-                     "cloud_spread": True, "cloud_rounds": 3, "cloud_spill": 3}
+                     "cloud_spread": True, "cloud_rounds": 3, "cloud_spill": 3, "cloud_ctx": {}}
 CLOUD_ROUNDS = (0, 1, 2, 3, 5, 10)    # times the whole cloud chain is tried for one job; 0 = no limit
 CLOUD_AFTERS = (0, 60, 120, 300, 600, 900)     # how long a job that allows the cloud waits for a local model first
+CLOUD_CTXS = (8192, 16384, 32768, 65536, 131072, 262144, 1048576)   # the Settings page's context sizes to pick from
+CTX_MIN, CTX_MAX = 1000, 2_000_000
 CLOUD_SPILLS = (0, 2, 3, 5)    # a job may go to a free cloud slot sooner when this many are ahead of it for this PC; 0 = off
 
 
@@ -507,6 +509,10 @@ def queue_settings():
     a = saved.get("cloud_after")
     if isinstance(a, int) and not isinstance(a, bool) and a in CLOUD_AFTERS:
         s["cloud_after"] = a
+    cx = saved.get("cloud_ctx")
+    if isinstance(cx, dict):
+        s["cloud_ctx"] = {m: n for m, n in cx.items() if isinstance(m, str) and isinstance(n, int)
+                          and not isinstance(n, bool) and CTX_MIN <= n <= CTX_MAX}
     sp = saved.get("cloud_spill")
     if isinstance(sp, int) and not isinstance(sp, bool) and sp in CLOUD_SPILLS:
         s["cloud_spill"] = sp
@@ -585,6 +591,22 @@ def _change_settings(changes):
         elif k == "cloud_rounds":
             if isinstance(v, bool) or v not in CLOUD_ROUNDS:
                 raise ValueError("cloud retries must be one of " + ", ".join("no limit" if r == 0 else str(r) for r in CLOUD_ROUNDS))
+        elif k == "cloud_ctx":
+            # From a cloud card on the Settings page: {model: tokens}; null forgets what was set (learned sizes stay).
+            if not isinstance(v, dict):
+                raise ValueError("context sizes map a cloud model to its tokens")
+            known = set(known_cloud_models(_policy(), s))
+            merged = dict(s.get("cloud_ctx") or {})
+            for m, n in v.items():
+                if m not in known:
+                    raise ValueError(f"{m} isn't a cloud model set up here")
+                if n is None:
+                    merged.pop(m, None)
+                elif isinstance(n, bool) or not isinstance(n, int) or not CTX_MIN <= n <= CTX_MAX:
+                    raise ValueError(f"a context size is a whole number of tokens from {CTX_MIN:,} to {CTX_MAX:,}")
+                else:
+                    merged[m] = n
+            v = merged
         elif k == "cloud_spill":
             if isinstance(v, bool) or v not in CLOUD_SPILLS:
                 raise ValueError("going to the cloud sooner takes one of " + ", ".join(
@@ -1772,6 +1794,26 @@ def cloud_context():
         return {}
 
 
+def context_for(model, qs=None):
+    """A cloud model's context size: the one set on the Settings page, else the one learned from its errors."""
+    return ((qs or queue_settings()).get("cloud_ctx") or {}).get(model) or cloud_context().get(model)
+
+
+def forget_context(model):
+    """The Settings page's "Forget": drop a learned size (it is learned again on the model's next context error)."""
+    if model not in cloud_context():
+        raise ValueError("no size was learned for that model")
+    with open(_ctx_path() + ".lock", "a") as lk:
+        fcntl.flock(lk, fcntl.LOCK_EX)
+        d = cloud_context()
+        d.pop(model, None)
+        tmp = _ctx_path() + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump(d, f)
+        os.replace(tmp, _ctx_path())
+    return {"ok": True}
+
+
 def learn_context(model, why):
     m = CONTEXT_ERR.search(why or "")
     if not m:
@@ -1940,7 +1982,7 @@ def run_cloud(job):
             if backend_of(model) == "omp" and not _have(omp_cmd()):
                 notes.append(f"{model}: omp is not installed here")
                 continue
-            ctx = cloud_context().get(model)
+            ctx = context_for(model, qs)
             if ctx and tokens_about(CLOUD_SYSTEM + text) + (job.get("max_tokens") or 0) > ctx:
                 notes.append(f"{model}: skipped, the job is too long for its {ctx}-token context")
                 continue

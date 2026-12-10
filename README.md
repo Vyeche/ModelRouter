@@ -309,6 +309,8 @@ The GIF and both screenshots use demo data.
     stops is not taken as an answer: the next model in the chain is tried.
   - A cloud model that sends an error as its reply (for example "too long for my context") is not taken as an
     answer: the next model is tried. A model whose context turned out too small is skipped for jobs that long.
+    Each cloud card on the Settings page has a "Context" size (8K to 1M, or unknown) to set it up front; a size
+    set there comes first, and a size learned from errors shows on the card with a "Forget" button.
   - When a local model gives an empty answer (its thinking used the whole budget) and the cloud is allowed, the job
     goes to the cloud instead of failing.
   - An answer cut off because the model ran out of room (max_tokens) is marked "cut off" in the job and in
