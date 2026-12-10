@@ -332,11 +332,82 @@ def turn_settings(policy):
     return t
 
 
+def local_models(policy, lab=None):
+    """Local models (lab keys) the lab scores and policy places on Strata, Lemonade or the Ollama box, best known
+    first: {key: server}."""
+    try:
+        lab = lab if lab is not None else mr.load_json(mr.LAB)
+    except (OSError, ValueError):
+        return {}
+    out = {}
+    for row in lab.get("rows") or []:
+        k = mr.model_key(row)
+        pm = policy["models"].get(k) or {}
+        srv = pm.get("server") or ("lemonade" if k.startswith("lemonade-") else None)
+        if srv in LOCAL_SERVERS and not pm.get("skip") and not mr.is_denied(row, policy):
+            out.setdefault(k, srv)
+    return out
+
+
+def local_chain(task, policy, qs=None, lab=None):
+    """A job type's local models in order of preference, each on or off: the order saved on the Settings page,
+    else the lab's order for the task (candidates). Models the lab can't use for the task are left out; new ones
+    come at the end, on. Off narrows which models may take a job; the order is a preference (which Lemonade model a
+    turn loads, and which lane goes first), never a fallback: a job runs on whatever fitting model is loaded."""
+    qs = qs or queue_settings()
+    try:
+        lab = lab if lab is not None else mr.load_json(mr.LAB)
+    except (OSError, ValueError):
+        lab = {"rows": []}
+    known = local_models(policy, lab)
+    if task and task != "default":
+        base = [k for k, _ in mr.candidates(lab, policy, task) if k in known]
+    else:
+        base = list(known)
+    saved = (qs.get("local") or {}).get(task or "default") or (qs.get("local") or {}).get("default") or []
+    chain = [dict(e) for e in saved if e["model"] in base]
+    have = {e["model"] for e in chain}
+    return chain + [{"model": k, "on": True} for k in base if k not in have]
+
+
+def local_view(job, policy, qs, lab=None, _cache=None):
+    """The job as the dispatcher sees it with the Settings page's local chain applied: fits and fallback narrowed
+    to models switched on and put in the chain's order; local_off lists the models switched off (for a job any loaded
+    model may take). Never saved: the job file keeps the lab's own picks. No saved chain: the job as it is."""
+    lc = qs.get("local") or {}
+    task = job.get("task")
+    if not lc or job.get("tools") or task == "review":
+        return job
+    if not (lc.get(task) or lc.get("default")):
+        return job
+    key = task or "default"
+    if _cache is not None and key in _cache:
+        chain = _cache[key]
+    else:
+        chain = local_chain(task, policy, qs, lab)
+        if _cache is not None:
+            _cache[key] = chain
+    off = {e["model"] for e in chain if not e["on"]}
+    if not off and not lc.get(task) and not lc.get("default"):
+        return job
+    rank = {e["model"]: i for i, e in enumerate(chain)}
+    v = dict(job, local_off=sorted(off))
+    for f in ("fits", "fallback"):
+        d = job.get(f)
+        if isinstance(d, dict) and d:
+            v[f] = {k: d[k] for k in sorted(d, key=lambda k: rank.get(k, len(rank))) if k not in off}
+    if job.get("fits") and not v["fits"]:
+        v["local_all_off"] = True
+    return v
+
+
 def runnable_here(job, state, policy, fallback=False):  # noqa: D401
     """Which local server can run this job now: ('strata'|'lemonade', model_id, think) or None."""
     server, model_id = state.get("server"), state.get("model_id")
     if not server or not model_id:
         return None
+    if mr.loaded_key(model_id, policy) in (job.get("local_off") or ()):
+        return None                        # switched off for this job type on the Settings page
     if job.get("tools") and server != "strata":
         return None                        # tools jobs run on Strata only
     fits = job.get("fits")
@@ -356,10 +427,17 @@ def runnable_here(job, state, policy, fallback=False):  # noqa: D401
 CLOUD_MAX = 5                 # the most cloud jobs at once the dashboard offers
 CLOUD_WAITS = (120, 180, 300, 600)  # how long the dashboard lets one cloud model think before trying the next
 SETTINGS_DEFAULTS = {"cloud_parallel": CLOUD_PARALLEL, "pc": True, "ollama": True, "codex": False, "opencode": False,
-                     "cloud_wait": CLOUD_TIMEOUT, "chains": {}, "models": []}
+                     "cloud_wait": CLOUD_TIMEOUT, "chains": {}, "models": [], "local": {}}
 MODEL_ID = re.compile(r"[a-z0-9][a-z0-9-]*/[A-Za-z0-9._:/@+-]{1,160}")   # provider/model, as omp, codex or opencode take it
 MODELS_MAX = 30               # cloud models added on the Settings page
 CLOUD_PROVIDERS = ("nvidia", "openrouter", "codex", "opencode")
+LOCAL_SERVERS = ("strata", "lemonade", "ollama")
+
+
+def _local_ok(chain):
+    """A saved local chain: a list of {model: lab key, on}."""
+    return isinstance(chain, list) and len(chain) <= 60 and all(
+        isinstance(e, dict) and isinstance(e.get("model"), str) and isinstance(e.get("on"), bool) for e in chain)
 
 
 def cloud_provider_ok(m, policy=None):
@@ -407,6 +485,10 @@ def queue_settings():
     if isinstance(m, list):
         s["models"] = [x for x in m if isinstance(x, str) and MODEL_ID.fullmatch(x)
                        and x.split("/")[0] not in ("strata", "lemonade", "ollama", "local")][:MODELS_MAX]
+    lc = saved.get("local")
+    if isinstance(lc, dict):
+        s["local"] = {t: [{"model": e["model"], "on": e["on"]} for e in c]
+                      for t, c in lc.items() if t in LOCAL_TASKS and _local_ok(c)}
     ch = saved.get("chains")
     if isinstance(ch, dict):
         s["chains"] = {t: [{"model": e["model"], "on": e["on"], "wait": e.get("wait")} for e in c]
@@ -454,6 +536,20 @@ def _change_settings(changes):
                 raise ValueError("a cloud model is written provider/model, e.g. nvidia/vendor/model-name")
             if not all(cloud_provider_ok(x) for x in v):
                 raise ValueError("an added model must be a cloud one: " + ", ".join(CLOUD_PROVIDERS))
+        elif k == "local":
+            # From the Settings page: {task: [{model, on}]} over local models the lab scores; null resets a task.
+            if not isinstance(v, dict) or any(t not in LOCAL_TASKS for t in v):
+                raise ValueError("local must map job types (not review) to lists")
+            known = set(local_models(_policy()))
+            merged = dict(s.get("local") or {})
+            for t, c in v.items():
+                if c is None:
+                    merged.pop(t, None)
+                    continue
+                if not _local_ok(c) or any(e["model"] not in known for e in c) or len({e["model"] for e in c}) != len(c):
+                    raise ValueError("a local chain lists each local model the lab knows once, on or off")
+                merged[t] = [{"model": e["model"], "on": e["on"]} for e in c]
+            v = merged
         elif k == "cloud_wait":
             if isinstance(v, bool) or v not in CLOUD_WAITS:
                 raise ValueError("the wait per cloud model must be one of " + ", ".join(f"{w // 60} min" for w in CLOUD_WAITS))
@@ -486,7 +582,7 @@ def runnable_on_ollama(job, loaded, policy, fallback=False):
     fits = job.get("fits")
     for name in loaded:
         key = mr.loaded_key(name, policy)
-        if not key or policy["models"].get(key, {}).get("server") != "ollama":
+        if not key or policy["models"].get(key, {}).get("server") != "ollama" or key in (job.get("local_off") or ()):
             continue
         if fits is None or key in fits or (fallback and (key in (job.get("fallback") or {}) or job.get("guessed_chat"))):
             return name
@@ -494,6 +590,7 @@ def runnable_on_ollama(job, loaded, policy, fallback=False):
 
 
 CHAIN_TASKS = ("default",) + tuple(mr.TASKS)
+LOCAL_TASKS = ("default",) + tuple(t for t in mr.TASKS if t != "review")    # reviews never run locally
 
 
 def known_cloud_models(policy, qs=None):
@@ -620,7 +717,8 @@ def waiting_for(job, policy, qs=None):
     elif fits is None:
         what = "any loaded model"
     elif not fits:
-        what = "nothing local fits"
+        what = ("every local model that fits is switched off on the Settings page" if job.get("local_all_off")
+                else "nothing local fits")
     else:
         # Lemonade only runs when Strata has no model (one model on the machine at a time), so say so
         srv = lambda k: policy["models"].get(k, {}).get("server") or ("lemonade" if k.startswith("lemonade-") else "strata")
@@ -809,7 +907,8 @@ def dispatch():
         finish_dead_turn()
         policy = _policy()
         qs = queue_settings()
-        jobs = all_jobs()
+        lcache = {}
+        jobs = [local_view(j, policy, qs, _cache=lcache) for j in all_jobs()]   # Settings: local models on/off, order
         waiting = sorted((j for j in jobs if j.get("status") == "waiting"), key=order_of)
         if local is not None and local.poll() is not None:
             local = None
@@ -881,7 +980,7 @@ def dispatch():
                 continue
             if job.get("cloud_ok") and not job.get("images") and not job.get("tools") and cloud_busy < qs["cloud_parallel"] \
                     and job.get("cloud_not_before", 0) <= now and (
-                    job.get("fits") == {} or now - job.get("created", now) >= CLOUD_AFTER_S) \
+                    job.get("fits") == {} or job.get("local_all_off") or now - job.get("created", now) >= CLOUD_AFTER_S) \
                     and cloud_models(job.get("task"), policy, qs, job):
                 cloud.append(_spawn(job["id"], "nvidia"))
                 cloud_busy += 1
@@ -2111,8 +2210,9 @@ def lemonade_turn(key):
                     tried = set()
                     while time.time() < stop_at:
                         now = time.time()
-                        nxt = [j for j in sorted(all_jobs(), key=order_of) if j.get("status") == "waiting"
-                               and key in (j.get("fits") or {}) and j["id"] not in tried
+                        qs = queue_settings()
+                        nxt = [j for j in sorted((local_view(x, policy, qs) for x in all_jobs()), key=order_of)
+                               if j.get("status") == "waiting" and key in (j.get("fits") or {}) and j["id"] not in tried
                                and j.get("not_before", 0) <= now and not parent_hold(j)]
                         if not nxt:
                             break

@@ -254,6 +254,13 @@ The GIF and both screenshots use demo data.
   when the lab has measured it, answers here and their typical time, timeouts, and sign-in or limit stops.
   **Recommend an order** suggests one from that record (lab scores first, then fewest timeouts per answer, then
   fastest); a model that never answered but stopped 3+ times is suggested off. "Use this order" saves it.
+- **Local models (Settings page):** for each job type (not Review: reviews never run locally), the local models
+  AI Model Lab passes for it, on Strata, Lemonade and the Ollama box, with their score. Switch a model off to keep
+  those jobs away from it; drag (or use the arrows) to set the preference. The order is a preference, not a fallback:
+  a job still runs on whichever allowed model is loaded (the queue never swaps a model except its own Lemonade
+  turn), and the order picks which Lemonade model a turn loads. The page can only narrow the lab's picks, never add
+  a model. If every model that fits a job is off, a job that allows the cloud goes there at once; otherwise it waits
+  and says why. Tools jobs (Strata only) are not affected.
 - **This PC:** at the top of the side column, memory in use, swap (when used), CPU busy and load, and CPU and memory
   pressure (the share of the last 10 seconds in which programs waited; Linux only).
 - **Backup cloud models:** on the Settings page, **Codex** and **OpenCode** can be turned on (off by default; shown
