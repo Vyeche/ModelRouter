@@ -1167,7 +1167,7 @@ def backend_ready(k):
     if k == "codex":
         return _have(codex_cmd()) and _have("bwrap")
     if k == "opencode":
-        return _have(opencode_cmd())
+        return _have(opencode_cmd()) and _have("bwrap")
     return False
 
 
@@ -1175,24 +1175,51 @@ def codex_home():
     return os.environ.get("CODEX_HOME") or os.path.join(os.path.expanduser("~"), ".codex")
 
 
-def codex_box():
-    """bubblewrap arguments for Codex. Codex is an agent with a shell and no way to turn it off, so it runs in a box
-    that holds only the system's programs, an empty home with Codex's own folder (its sign-in), and an empty work
-    folder: whatever it tries to read, no file from this PC is there to send."""
-    home, ch = os.path.expanduser("~"), codex_home()
+def _box(binds=(), env=()):
+    """bubblewrap arguments for a cloud CLI that has tools: a box with only the system's programs, an empty home
+    (plus the folders in binds, read-write), and an empty work folder. Whatever its tools try to read, no file from
+    this PC is there to send. env: extra (name, value) pairs."""
+    home = os.path.expanduser("~")
     a = ["bwrap", "--die-with-parent", "--unshare-all", "--share-net", "--new-session", "--clearenv",
-         "--setenv", "HOME", home, "--setenv", "CODEX_HOME", ch, "--setenv", "PATH", "/usr/bin:/bin",
-         "--setenv", "LANG", "C.UTF-8", "--ro-bind", "/usr", "/usr"]
+         "--setenv", "HOME", home, "--setenv", "PATH", "/usr/bin:/bin", "--setenv", "LANG", "C.UTF-8"]
+    for k, v in env:
+        a += ["--setenv", k, v]
+    a += ["--ro-bind", "/usr", "/usr"]
     for d in ("bin", "lib", "lib64", "sbin"):
         a += ["--symlink", "usr/" + d, "/" + d]
     for f in ("/etc/resolv.conf", "/etc/hosts", "/etc/nsswitch.conf", "/etc/ssl", "/etc/ca-certificates"):
         if os.path.exists(f):
             a += ["--ro-bind", f, f]
-    a += ["--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--tmpfs", home, "--bind", ch, ch]
-    real = os.path.realpath(shutil.which(codex_cmd()) or codex_cmd())
-    if not (real.startswith("/usr/") or real.startswith(ch + os.sep)):
-        a += ["--ro-bind", real, real]
+    a += ["--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--tmpfs", home]
+    for b in binds:
+        a += ["--bind", b, b]
+    return a
+
+
+def _ro_program(a, cmd, inside=()):
+    """Bind the program (read-only) unless it's already in the box; returns its real path."""
+    real = os.path.realpath(shutil.which(cmd) or cmd)
+    if not (real.startswith("/usr/") or any(real.startswith(d + os.sep) for d in inside)):
+        a += ["--ro-bind", os.path.dirname(real), os.path.dirname(real)]
+    return real
+
+
+def codex_box():
+    """Codex is an agent with a shell and no way to turn it off, so it runs in the box with only its own folder
+    (its sign-in) bound in."""
+    ch = codex_home()
+    a = _box([ch], [("CODEX_HOME", ch)])
+    real = _ro_program(a, codex_cmd(), [ch])
     return a + ["--dir", "/tmp/work", "--chdir", "/tmp/work"], real
+
+
+def opencode_box(workdir):
+    """OpenCode's free models answer only with some tools on, so it runs in the box with no sign-in and none of your
+    OpenCode history (both live in its database, which stays outside), a private server (--standalone), and only
+    the work folder holding its opencode.json. Its own rules also refuse anything outside that folder."""
+    a = _box()
+    real = _ro_program(a, opencode_cmd())
+    return a + ["--bind", workdir, "/tmp/work", "--chdir", "/tmp/work"], real
 
 
 def cloud_call(model, job, text, workdir):
@@ -1205,19 +1232,23 @@ def cloud_call(model, job, text, workdir):
                        "--sandbox", "read-only"] + ([] if m == "default" else ["-m", m]) + ["-"],
                 CLOUD_SYSTEM + "\n\n" + text)
     if k == "opencode":
-        # An agent with every tool off and every permission denied, in an empty folder (checked 2026-12-09).
+        # Read-only tools only (OpenCode's free models refuse an agent with every tool off), nothing outside the
+        # work folder, and the whole thing in the box (checked 2026-12-09).
         with open(os.path.join(workdir, "opencode.json"), "w") as f:
             json.dump({"$schema": "https://opencode.ai/config.json", "agent": {OPENCODE_AGENT: {
-                "description": "Answers one task in text, with no tools", "mode": "primary", "prompt": CLOUD_SYSTEM,
-                "tools": {"*": False}, "permission": {"*": "deny"}}}}, f)
-        return ([opencode_cmd(), "run", "--agent", OPENCODE_AGENT, "--archived", "--title", "model-router job",
-                 "--format", "json", "-m", model.split("/", 1)[1]], text)
+                "description": "Answers one task in text; can only look in its own empty folder", "mode": "primary",
+                "prompt": CLOUD_SYSTEM, "tools": {t: False for t in OPENCODE_TOOLS_OFF},
+                "permission": {"edit": "deny", "bash": "deny", "webfetch": "deny", "external_directory": "deny"}}}}, f)
+        box, real = opencode_box(workdir)
+        return (box + [real, "run", "--standalone", "--agent", OPENCODE_AGENT, "--format", "json",
+                       "-m", model.split("/", 1)[1]], text)
     return ([omp_cmd(), "-p", "--mode", "json", "--model", model, "--no-tools", "--no-session",
              "--no-extensions", "--no-skills", "--no-rules", "--no-context-files", "--offline", "--no-title",
              "--no-lsp", "--system-prompt", CLOUD_SYSTEM, "--thinking", "medium" if job["think"] else "off"], text)
 
 
 OPENCODE_AGENT = "model-router-answer"
+OPENCODE_TOOLS_OFF = ("bash", "edit", "write", "patch", "webfetch", "websearch", "task", "todowrite")
 
 
 def _events(out):

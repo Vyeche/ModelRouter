@@ -1092,11 +1092,17 @@ class Dashboard(unittest.TestCase):
         self.assertEqual(cmd[cmd.index("--sandbox") + 1], "read-only")
         self.assertNotIn("-m", cmd)
         self.assertTrue(stdin.startswith(bq.CLOUD_SYSTEM) and stdin.endswith("the task"))
-        # OpenCode: an agent with every tool off and every permission denied, written in the empty work folder.
+        # OpenCode: read-only tools, refused outside the work folder, in the box.
         cmd, stdin = bq.cloud_call("opencode/opencode/free-1", {"think": False}, "the task", self.tmp)
         self.assertEqual(cmd[cmd.index("-m") + 1], "opencode/free-1")
         agent = json.load(open(os.path.join(self.tmp, "opencode.json")))["agent"][cmd[cmd.index("--agent") + 1]]
-        self.assertEqual((agent["tools"], agent["permission"]), ({"*": False}, {"*": "deny"}))
+        for t in ("bash", "edit", "write", "webfetch"):                        # read-only tools only
+            self.assertIs(agent["tools"][t], False)
+        self.assertEqual(agent["permission"]["external_directory"], "deny")    # nothing outside its folder
+        self.assertEqual(cmd[0], "bwrap")                                      # and it runs in the box,
+        self.assertIn("--standalone", cmd)                                     # on its own private server,
+        self.assertEqual(cmd[cmd.index(self.tmp) + 1], "/tmp/work")            # seeing only the work folder
+        self.assertNotIn(os.path.expanduser("~/.local/share/opencode"), cmd)  # never your history or sign-in
         # Answers and limits from each CLI's events.
         codex_out = "\n".join(json.dumps(e) for e in [
             {"type": "item.completed", "item": {"type": "agent_message", "text": "Let me look."}},
