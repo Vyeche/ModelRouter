@@ -350,6 +350,9 @@ The GIF and both screenshots use demo data.
     answer: the next model is tried. A model whose context turned out too small is skipped for jobs that long.
     Each cloud card on the Settings page has a "Context" size (8K to 1M, or unknown) to set it up front; a size
     set there comes first, and a size learned from errors shows on the card with a "Forget" button.
+  - When an added server says a job is too big for the model it has loaded (LM Studio loads models with a small
+    context window unless you raise it), the job goes back to your other local models, or to the cloud when that's
+    allowed, and a notice says so. It is never retried on that server.
   - When a local model gives an empty answer (its thinking used the whole budget) and the cloud is allowed, the job
     goes to the cloud instead of failing.
   - An answer cut off because the model ran out of room (max_tokens) is marked "cut off" in the job and in

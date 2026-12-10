@@ -100,6 +100,10 @@ class Retry(Exception):
     """Not now (server down, switching, busy, wrong model loaded): back to waiting."""
 
 
+class HandBack(RuntimeError):
+    """An added server turned this job down itself (too big for its model): another model may still take it."""
+
+
 class CloudBusy(Exception):
     """Every cloud model failed or is skipped for now: back to waiting, cloud paused for a while."""
 
@@ -1784,6 +1788,8 @@ def run_provider(job, pid, model):
                         on_progress=seen)
     except prov.NotNow as e:
         raise Retry(f"{p['name']} (an added server): {e}") from None
+    except prov.Refused as e:
+        raise HandBack(f"{p['name']} (an added server): {e}") from None
     except (RuntimeError, ValueError) as e:
         raise RuntimeError(f"{p['name']} (an added server): {e}") from None
     choice = (out.get("choices") or [{}])[0] or {}
@@ -2546,21 +2552,26 @@ def _run(job_id, where, model_id, think, inside_turn=None):
                **({"provider_not_before": pause} if where == "provider" else {"not_before": pause}))
     except Exception as e:
         err = f"{type(e).__name__}: {e}"[:500]
-        if str(e) == EMPTY and where == "provider" and (asked.get("override") or {}).get("where") != "provider" \
+        back = isinstance(e, HandBack)      # an added server turned the job down itself (too big for its model)
+        if (str(e) == EMPTY or back) and where == "provider" and (asked.get("override") or {}).get("where") != "provider" \
                 and asked.get("fits"):
             # An added server's model thought until the budget ran out (LM Studio's Ornith does with a small
             # max_tokens): give the job back to this PC and the Ollama box (when a model there fits it) rather than
             # failing it; with none, the cloud rule below or a plain failure says so at once. provider_skipped
             # keeps it off added servers from now on; the cloud rules stay as they were.
             update(job_id, status="waiting", pid=None, ran_on=None, provider_skipped=True,
-                   last_retry=f"{model_id} (an added server) gave an empty answer (its thinking may have used the "
-                              "whole budget); handed back to the other local models")
+                   last_retry=(f"{e}; handed back to the other local models" if back else
+                               f"{model_id} (an added server) gave an empty answer (its thinking may have used the "
+                               "whole budget); handed back to the other local models"))
+            if back:
+                notify("failed", f"provider/{model_id}", f"job {job_id}: {str(e)[:200]}; it went back to the other local models")
             return 0
-        if str(e) == EMPTY and where != "nvidia" and asked.get("cloud_ok") and not asked.get("tools") \
+        if (str(e) == EMPTY or back) and where != "nvidia" and asked.get("cloud_ok") and not asked.get("tools") \
                 and not asked.get("images") and asked.get("task") != "review" and not queue_settings().get("local_only"):
             # The local model ran out of room (thinking took the budget): the cloud may take it, so hand it over.
             update(job_id, status="waiting", pid=None, ran_on=None, fits={}, not_before=0, cloud_not_before=0,
-                   provider_skipped=True, **_unpin(asked), last_retry=f"{where}/{model_id} gave an empty answer; handed to the cloud")
+                   provider_skipped=True, **_unpin(asked),
+                   last_retry=f"{e}; handed to the cloud" if back else f"{where}/{model_id} gave an empty answer; handed to the cloud")
             return 0
         update(job_id, status="failed", finished=time.time(), error=err)
         notify("failed", f"{where}/{model_id}" if model_id else where, f"job {job_id}: {err[:240]}")

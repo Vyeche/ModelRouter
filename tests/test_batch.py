@@ -705,6 +705,13 @@ class BatchUnits(unittest.TestCase):
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 seen.append((self.path, self.headers.get("Authorization"), body))
                 text = body["messages"][0]["content"]
+                if reply.get("too_big"):                # as llama.cpp and LM Studio say it
+                    data = b'{"error": {"message": "request (17960 tokens) exceeds the available context size (8192 tokens)"}}'
+                    self.send_response(400)
+                    self.send_header("Content-Length", str(len(data)))
+                    self.end_headers()
+                    self.wfile.write(data)
+                    return
                 said = "<think>x</think>" if reply.get("empty") else f"<think>x</think>lm:{body['model']}:{text[:12]}"
                 data = json.dumps({"choices": [{"message": {"content": said},
                                                 "finish_reason": reply["finish_reason"]}]}).encode()
@@ -775,6 +782,22 @@ class BatchUnits(unittest.TestCase):
         bq._run("a" * 12, "provider", f"{pid}/qwen-7b", False)
         reply["empty"] = False
         self.assertEqual(bq.load("a" * 12)["status"], "failed")                       # says so, never waits forever
+        # The job is bigger than its model's context window: it says no. Never retried there (it would say no
+        # every time): back to the other local models, with a notice; with none that fit, it fails and says why.
+        reply["too_big"] = True
+        self.job(prompt="A long job", task="code", fits={"iq3s": True})
+        bq._run("a" * 12, "provider", f"{pid}/qwen-7b", False)
+        j = bq.load("a" * 12)
+        self.assertEqual((j["status"], j["provider_skipped"], j.get("retries")), ("waiting", True, None))
+        self.assertIn("too big for the model it has loaded", j["last_retry"])
+        self.assertNotIn("17960", j["last_retry"])                                    # its own words are never quoted
+        self.assertTrue(any("too big" in (n.get("detail") or "") for n in bq.notices()))
+        self.job(prompt="A long job", task="code", fits={})
+        bq._run("a" * 12, "provider", f"{pid}/qwen-7b", False)
+        reply["too_big"] = False
+        j = bq.load("a" * 12)
+        self.assertEqual(j["status"], "failed")
+        self.assertIn("too big for the model it has loaded", j["error"])
         del seen[1:]                                             # the checks below count sends from here
         # Spare servers switched off after the job was handed over: never sent, back to waiting.
         bq.set_queue_settings(spare=False)

@@ -291,6 +291,21 @@ class NotNow(Exception):
 CHAT_MAX_BYTES = 4 << 20
 
 
+class Refused(RuntimeError):
+    """The provider said no to this request itself (too big for the model it has loaded, or an error of its own):
+    asking again won't help, but another model might take the job."""
+
+
+TOO_BIG = "the job is too big for the model it has loaded (its context window is smaller than the prompt)"
+_TOO_BIG_WORDS = ("context", "n_ctx", "too many tokens", "maximum length", "too long")
+
+
+def _refusal(text):
+    """Refused for a provider's own error text, which is never quoted (it could echo the prompt or the key)."""
+    low = str(text).lower()
+    return Refused(TOO_BIG if any(w in low for w in _TOO_BIG_WORDS) else "it reported an error of its own")
+
+
 def _read_stream(r, on_progress):
     """Read a streamed (server-sent events) chat reply into the same shape as a plain one, calling
     on_progress(phase, tokens) as it comes: phase "thinking" or "writing", tokens so far (one per piece until the
@@ -320,6 +335,8 @@ def _read_stream(r, on_progress):
             raise RuntimeError("its answer wasn't JSON") from None
         if not isinstance(ev, dict):
             continue
+        if ev.get("error"):                       # LM Studio sends its refusal as an event, then just stops
+            raise _refusal(json.dumps(ev["error"]))
         if isinstance(ev.get("usage"), dict):
             usage = ev["usage"]
         for ch in ev.get("choices") or []:
@@ -353,7 +370,8 @@ def chat(p, model, messages, max_tokens, timeout=900, think=None, on_progress=No
     read, and errors never quote the reply (it could echo the key or the prompt).
     on_progress(phase, tokens): ask for a streamed reply and report it as it comes (a server that answers in one
     piece anyway works as before).
-    NotNow when it can't answer now (refused, timed out, HTTP 5xx); RuntimeError for anything else."""
+    NotNow when it can't answer now (refused, timed out, HTTP 5xx); Refused when it turned this request down itself
+    (too big for its model); RuntimeError for anything else."""
     kind = kind_of(p["base_url"])          # ValueError for an address that can't be used
     body = {"model": model, "messages": messages, "temperature": 0.2, "max_tokens": int(max_tokens),
             "stream": bool(on_progress)}
@@ -375,6 +393,12 @@ def chat(p, model, messages, max_tokens, timeout=900, think=None, on_progress=No
             raise NotNow(f"it answered HTTP {e.code}") from None
         if 300 <= e.code < 400:
             raise RuntimeError(f"it answered with a redirect (HTTP {e.code}), which isn't followed") from None
+        if e.code in (400, 413):
+            why = ""
+            with contextlib.suppress(Exception):
+                why = e.read(4096).decode("utf-8", "replace").lower()
+            if any(w in why for w in _TOO_BIG_WORDS):
+                raise Refused(TOO_BIG) from None
         raise RuntimeError(f"it answered HTTP {e.code}") from None
     except urllib.error.URLError as e:
         r = getattr(e, "reason", None)

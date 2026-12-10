@@ -75,6 +75,15 @@ class Fake(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(b)
             return None
+        if self.path == "/toobig/chat/completions":      # LM Studio: the refusal comes as an event, then it stops
+            b = (b'event: error\ndata: {"error": {"message": "request (17960 tokens) exceeds the available context '
+                 b'size (8192 tokens)"}}\n\n')
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Content-Length", str(len(b)))
+            self.end_headers()
+            self.wfile.write(b)
+            return None
         if self.path == "/sse/chat/completions":         # streamed: thinking, then the answer, then usage
             events = [{"choices": [{"delta": {"reasoning_content": "hmm"}}]}, {"choices": [{"delta": {"reasoning_content": " ok"}}]},
                       {"choices": [{"delta": {"content": "Hel"}}]}, {"choices": [{"delta": {"content": "lo"}, "finish_reason": "stop"}]},
@@ -319,6 +328,10 @@ class Providers(unittest.TestCase):
         with self.assertRaises(prov.NotNow):                                   # half an answer is no answer
             prov.chat({"base_url": f"http://127.0.0.1:{self.srv.server_port}/cut"}, "m",
                       [{"role": "user", "content": "x"}], 50, timeout=10, on_progress=lambda *a: None)
+        with self.assertRaises(prov.Refused) as e:                             # too big for its model: not "try again"
+            prov.chat({"base_url": f"http://127.0.0.1:{self.srv.server_port}/toobig"}, "m",
+                      [{"role": "user", "content": "x"}], 50, timeout=10, on_progress=lambda *a: None)
+        self.assertEqual(str(e.exception), prov.TOO_BIG)                       # never its own words
         # A server that answers in one piece anyway: read as before.
         p = {"base_url": f"http://127.0.0.1:{self.srv.server_port}/v1"}
         out = prov.chat(p, "m", [{"role": "user", "content": "hi"}], 50, timeout=10, on_progress=lambda *a: seen.append(a))
