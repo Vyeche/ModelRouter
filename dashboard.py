@@ -1618,7 +1618,7 @@ function renderLocalOnly() {
 }
 $("local-only").addEventListener("click", () => {
   const on = !(data.settings && data.settings.local_only);
-  data.settings.local_only = on; renderLocalOnly();             // show it at once; the save confirms it
+  data.settings.local_only = on; renderServers();                // show it at once; the save confirms it
   saveSettings({local_only: on}, on ? "Local only on: nothing goes to the cloud" : "Local only off: the cloud is allowed again");
 });
 const spareServers = () => (data.providers || []).filter(p => p.on && p.kind === "local" && (p.models || []).length);
@@ -1872,7 +1872,7 @@ function modelChoice(j) {
           delete modelPick[j.id];
           if (d.id !== j.id) { delete modelPick[d.id]; openIds.add(d.id); flashId = d.id; }
         } catch (err) { actionError("Couldn't change the model: " + err.message); }
-        refresh();
+        await refresh(); flashId = null;          // the new job flashes once, not on every redraw
       }});
   return el("div", {class: "override", onclick: (e) => e.stopPropagation()},
     el("h3", {text: open ? "Model for the next try" : "Run again on a model you choose"}),
@@ -2085,7 +2085,7 @@ function jobRow(j) {
     el("div", {},
       el("button", {type: "button", class: "prompt title" + (j.described_by === "prompt" ? " from-prompt" : ""), text: j.description || "Untitled job",
         "aria-expanded": String(isOpen), "aria-controls": "detail-" + j.id, "data-k": "row:" + j.id, onclick: (e) => { e.stopPropagation(); toggle(); },
-        title: j.described_by === "prompt" ? j.description + " (start of the prompt)" : j.description + " · from " + j.who}),
+        title: (j.description || "Untitled job") + (j.described_by === "prompt" ? " (start of the prompt)" : " · from " + j.who)}),
       el("div", {class: "meta"},
         el("span", {class: "clip", title: j.who}, el("span", {class: "k"}, "by "), j.who),
         j.task ? el("span", {class: "clip", title: j.task}, el("span", {class: "k"}, "task "), j.task) : el("span", {class: "k", text: "any model"}),
@@ -2136,7 +2136,7 @@ function lastFinished() {
 }
 function selectingIn(box) {
   const sel = getSelection();
-  return sel && !sel.isCollapsed && sel.anchorNode && box.contains(sel.anchorNode);
+  return sel && !sel.isCollapsed && [sel.anchorNode, sel.focusNode].some(n => n && box.contains(n));   // either end inside
 }
 function renderJobs(force) {
   const box = $("jobs");
@@ -2147,8 +2147,8 @@ function renderJobs(force) {
   const focusKey = box.contains(document.activeElement) && document.activeElement.dataset ? document.activeElement.dataset.k : null;
   if (!force && document.activeElement && document.activeElement.tagName === "SELECT" && box.contains(document.activeElement)) return;  // a list is open
   fillJobs(box);
-  for (const [k, top] of Object.entries(scrolls)) { const n = box.querySelector('[data-k="' + k + '"]'); if (n) n.scrollTop = top; }
-  if (focusKey) { const n = box.querySelector('[data-k="' + focusKey + '"]'); if (n) n.focus({preventScroll: true}); }
+  for (const [k, top] of Object.entries(scrolls)) { const n = box.querySelector('[data-k="' + CSS.escape(k) + '"]'); if (n) n.scrollTop = top; }
+  if (focusKey) { const n = box.querySelector('[data-k="' + CSS.escape(focusKey) + '"]'); if (n) n.focus({preventScroll: true}); }
 }
 function fillJobs(box) {
   box.replaceChildren();
@@ -2454,6 +2454,7 @@ async function unskip(model) {
   try {
     const r = await fetch("/api/settings", {method: "POST", headers: {"Content-Type": "application/json", "X-Batch-Dashboard": "1"},
       body: JSON.stringify({action: "unskip", model})});
+    if (r.status === 401 || r.status === 403) { location.href = "/login"; return; }
     if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.status);
     await refresh();
   } catch (e) { actionError("Couldn't put " + model.split("/").pop() + " back: " + e.message); }
@@ -2540,6 +2541,7 @@ async function forgetCtx(model) {
   try {
     const r = await fetch("/api/settings", {method: "POST", headers: {"Content-Type": "application/json", "X-Batch-Dashboard": "1"},
       body: JSON.stringify({action: "forget_ctx", model})});
+    if (r.status === 401 || r.status === 403) { location.href = "/login"; return; }
     if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.status);
     await refresh();
   } catch (e) { actionError("Couldn't forget " + model.split("/").pop() + "'s size: " + e.message); }
@@ -2576,10 +2578,11 @@ function renderProviders() {
     el("span", {class: "mono paddr", text: b.address}),
     b.edit ? el("button", {class: "btn", type: "button", "data-k": "pedit:" + b.id, text: "Change address", "aria-label": "Change " + b.name + "'s address", onclick: () => openProv(null, b)}) : el("span")));
   for (const p of data.providers || []) {
+    const models = p.models || [];
     const badge = p.status === true ? ["ok", "Working"] : p.status === false ? ["bad", "Check failed"] : ["", "Not checked"];
     ul.append(el("li", {class: "prow" + (p.on ? "" : " off")},
       el("div", {class: "pmain"}, el("b", {text: p.name}), el("span", {class: "tag", text: p.kind === "cloud" ? "cloud" : "local"}),
-        el("span", {class: "side", text: (p.models.length ? p.models.length + " model" + (p.models.length > 1 ? "s" : "") + ": " + p.models.slice(0, 3).join(", ") + (p.models.length > 3 ? " · +" + (p.models.length - 3) + " more" : "") : "no models chosen") +
+        el("span", {class: "side", text: (models.length ? models.length + " model" + (models.length > 1 ? "s" : "") + ": " + models.slice(0, 3).join(", ") + (models.length > 3 ? " · +" + (models.length - 3) + " more" : "") : "no models chosen") +
           (p.on ? "" : " · switched off") + (p.kind === "local" && p.on && data.settings && data.settings.spare ? " · takes idle queue jobs" : "") + (p.status === false && p.why ? " · " + p.why : "")})),
       el("span", {class: "mono paddr", text: (() => { try { return new URL(p.base_url).host; } catch (e) { return p.base_url || ""; } })()}),
       el("span", {class: "pright"}, el("span", {class: "pbadge " + badge[0], text: badge[1]}),
@@ -2764,6 +2767,7 @@ async function undoChange(e) {
   try {
     const r = await fetch("/api/settings", {method: "POST", headers: {"Content-Type": "application/json", "X-Batch-Dashboard": "1"},
       body: JSON.stringify({action: "undo", id: e.id})});
+    if (r.status === 401 || r.status === 403) { location.href = "/login"; return; }
     if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.status);
     chainDraft = null;
     await refresh();
@@ -2895,7 +2899,7 @@ async function postNotices(body) {
     const r = await fetch("/api/notices", {method: "POST", headers: {"Content-Type": "application/json", "X-Batch-Dashboard": "1"}, body: JSON.stringify(body)});
     if (r.status === 401 || r.status === 403) { location.href = "/login"; return; }
     if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.status);
-  } catch (e) { actionError("Couldn't update the notices: " + e.message); return; }
+  } catch (e) { noticesMarked = ""; actionError("Couldn't update the notices: " + e.message); return; }   // try again next time
   refresh();
 }
 const openNotices = () => (data.notices || []).filter(n => !n.dismissed);
