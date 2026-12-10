@@ -2137,6 +2137,25 @@ class StatsLedger(unittest.TestCase):
         # A mark outlives the job file: cleanup keeps it in the ledger.
         self.assertEqual(bq.stats_line(bq.load(b))["rating"], 6)
 
+    def test_a_mark_takes_up_to_three_fixed_reasons_and_the_export_has_readable_dates(self):
+        import batch_queue as bq
+        self.assertEqual(bq.rating_reasons("cut_off, partly,cut_off"), ["cut_off", "partly"])
+        self.assertEqual(bq.rating_reasons(["not_verified"]), ["not_verified"])
+        self.assertEqual(bq.rating_reasons(None), [])
+        for bad in ("nice work", "correct,my own words", "correct,partly,wrong,empty"):
+            with self.assertRaises(ValueError):
+                bq.rating_reasons(bad)
+        recs = [{"server": "ollama", "model": "m", "task": "chat", "status": "done", "finished": 86400.0, "started": 86390.0,
+                 "rating": 6, "rating_reason": "cut_off,partly"},
+                {"server": "ollama", "model": "m", "task": "chat", "status": "done", "finished": 86400.0, "started": 86390.0,
+                 "rating": 7, "rating_reason": "partly,free text"}]
+        out = bq.field_stats(recs, policy={"models": {}})
+        row = out["rows"][0]
+        self.assertEqual(row["reasons"], {"cut_off": 1, "partly": 2})
+        self.assertEqual(row["last_iso"], "1970-01-02T00:00:00Z")
+        self.assertRegex(out["generated_iso"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
+        self.assertIsNone(bq._iso(None))
+
     def test_poor_marks_hold_a_helper_model_back_only_when_the_job_has_another_way(self):
         import batch_queue as bq
         now = time.time()

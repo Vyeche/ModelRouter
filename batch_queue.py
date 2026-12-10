@@ -210,17 +210,30 @@ def stats_line(job):
 
 
 RATING_REASONS = ("correct", "partly", "wrong", "made_things_up", "missed_the_point", "false_finding", "empty",
-                  "cut_off", "too_slow")
+                  "cut_off", "too_slow", "not_verified")
+# not_verified: the answer looked right but couldn't be confirmed (a bug hunt that found nothing, say)
+RATING_REASONS_MAX = 3
+
+
+def rating_reasons(reason):
+    """A mark's reasons as a list: up to RATING_REASONS_MAX words from RATING_REASONS, given as one word, a list
+    or words joined with commas. Raises ValueError for any other word."""
+    if reason is None or reason == "" or reason == []:
+        return []
+    words = reason if isinstance(reason, (list, tuple)) else str(reason).split(",")
+    words = list(dict.fromkeys(str(w).strip() for w in words if str(w).strip()))
+    if any(w not in RATING_REASONS for w in words) or len(words) > RATING_REASONS_MAX:
+        raise ValueError(f"reason: up to {RATING_REASONS_MAX} of: " + ", ".join(RATING_REASONS))
+    return words
 
 
 def rate(job_id, rating, who, reason=None):
     """A sender's mark for a finished job's answer: 1 (useless) to 10 (used as it was), with an optional reason
-    from RATING_REASONS (fixed words, never free text: marks leave this PC's queue in field_stats). The latest
+    or a few from RATING_REASONS (fixed words, never free text: marks leave this PC's queue in field_stats). The latest
     mark replaces an earlier one. Only a job a model answered or failed can be marked."""
     if isinstance(rating, bool) or not isinstance(rating, int) or not 1 <= rating <= 10:
         raise ValueError("rating must be a whole number from 1 (useless) to 10 (used as it was)")
-    if reason is not None and reason not in RATING_REASONS:
-        raise ValueError("reason must be one of: " + ", ".join(RATING_REASONS))
+    reason = ",".join(rating_reasons(reason)) or None       # kept as one string: "cut_off,partly"
     job = load(job_id)
     if job.get("status") in OPEN:
         raise ValueError("that job hasn't finished yet")
@@ -297,6 +310,14 @@ FIELD_STATS_S = 300              # how often the dispatcher rewrites the file wh
 _field_written = [0.0]
 
 
+def _iso(t):
+    """A time as ISO 8601 in UTC ("2026-01-31T12:00:00Z"), next to the plain number; None when there is none."""
+    try:
+        return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t)) if t else None
+    except (TypeError, ValueError, OverflowError, OSError):
+        return None
+
+
 def _median(xs):
     xs = sorted(xs)
     return None if not xs else xs[len(xs) // 2] if len(xs) % 2 else (xs[len(xs) // 2 - 1] + xs[len(xs) // 2]) / 2
@@ -320,8 +341,9 @@ def field_stats(records=None, policy=None):
         marks = [r["rating"] for r in rs if isinstance(r.get("rating"), int)]
         reasons = {}
         for r in rs:
-            if r.get("rating_reason") in RATING_REASONS:
-                reasons[r["rating_reason"]] = reasons.get(r["rating_reason"], 0) + 1
+            for w in (r["rating_reason"].split(",") if isinstance(r.get("rating_reason"), str) else ()):
+                if w in RATING_REASONS:
+                    reasons[w] = reasons.get(w, 0) + 1
         num = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool)     # a hand-edited or old line
         secs = [r["finished"] - r["started"] for r in done if num(r.get("started")) and num(r.get("finished"))
                 and r["finished"] >= r["started"] > 0]
@@ -344,7 +366,9 @@ def field_stats(records=None, policy=None):
     for row in rows:      # what the marks changed here: this helper model no longer gets this kind of job by default
         raw = "nvidia" if row["server"] == "cloud" else row["server"]
         row["held_back"] = raw in ("ollama", "provider") and (raw, row["model"], row["task"]) in weak
-    return {"schema": FIELD_STATS_SCHEMA, "source": "model-router", "generated": time.time(),
+        row["last_iso"] = _iso(row["last"])
+    now = time.time()
+    return {"schema": FIELD_STATS_SCHEMA, "source": "model-router", "generated": now, "generated_iso": _iso(now),
             "rating_scale": "1 (useless) to 10 (used as it was), given by the chat that sent the job",
             "rows": rows}
 
@@ -3593,7 +3617,7 @@ def main(argv=None):
     rt = sub.add_parser("rate", help="mark a finished job's answer from 1 (useless) to 10 (used as it was)")
     rt.add_argument("id")
     rt.add_argument("rating", type=int)
-    rt.add_argument("--reason", choices=RATING_REASONS)
+    rt.add_argument("--reason", help="one or more, joined with commas: " + ", ".join(RATING_REASONS))
     sub.add_parser("field-stats", help="how each model did on real jobs, as JSON (what AI Model Lab reads)")
     mv = sub.add_parser("move", help="reorder a waiting job")
     mv.add_argument("id")
