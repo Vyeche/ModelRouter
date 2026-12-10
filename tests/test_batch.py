@@ -2219,6 +2219,7 @@ class StatsLedger(unittest.TestCase):
         self.assertEqual((check["combine"], draft["combine"], draft["combine_check"]), ("check", "draft", check["id"]))
         self.assertEqual((check["continue_from"], check["prompt"], check["cloud_ok"]), (draft["id"], bq.COMBINE_ASK, True))
         self.assertTrue(draft["description"].startswith("First draft: "))
+        self.assertEqual((check["difficulty"], check["difficulty_by"]), (draft["difficulty"], "guess"))   # not "its sender"
         self.assertEqual(check["description"], "Explain rotation")
         self.assertIn("this is the first draft", bq.describe(draft))
         self.assertIn(f"job {draft['id']} wrote a first draft", bq.describe(check))
