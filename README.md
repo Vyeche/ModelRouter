@@ -243,8 +243,14 @@ The GIF and both screenshots use demo data.
   `config.example.json`): `models` per task, run through omp with your own API keys, and `backups` for Codex and
   OpenCode (Codex signed in with `codex login`; OpenCode's free models need no sign-in). ModelRouter never sees a key
   or a sign-in. With no cloud models set up, jobs that allow the cloud simply wait for a local model.
-- **Backup cloud models:** under Limits, **Codex** and **OpenCode** can be turned on (off by default; shown only
-  when installed). They are tried after the NVIDIA list, for jobs that allow the cloud, text only:
+- **Settings page:** switch the backups on or off, and arrange the **cloud chain** for each job type (Default, Code,
+  Review, …): drag the model cards (or use their arrows) to set the order, switch each model on or off, and give
+  each one its own wait. If a model fails or runs out of time, the next one takes over; after the last, the job goes
+  back to waiting. A job type without its own chain uses Default's. Saved in the queue's `settings.json` on this
+  machine; "Use config.json's order" goes back to the order in `config.json`. Only models `config.json` names can be
+  in a chain.
+- **Backup cloud models:** on the Settings page, **Codex** and **OpenCode** can be turned on (off by default; shown
+  only when installed). They are tried after the NVIDIA list, for jobs that allow the cloud, text only:
   - Codex uses your own `codex` sign-in and runs inside a bubblewrap box (`bwrap` is required) that holds only the
     system's programs, an empty home with Codex's own folder, and an empty work folder. Codex always has a shell, so
     the box is what keeps your files from being sent.
@@ -252,7 +258,8 @@ The GIF and both screenshots use demo data.
     and none of your OpenCode history. Its free models refuse an agent with every tool off, so it keeps only its
     read-only tools (read, list, search), and its own rules refuse anything outside the box's empty work folder.
     Use free models whose provider doesn't keep or train on prompts.
-  - **Wait per cloud model** (2, 3, 5 or 10 minutes) is how long each cloud model gets before the next is tried.
+  - **Wait per cloud model** under Limits (2, 3, 5 or 10 minutes) is how long each cloud model gets before the next
+    is tried, unless its card on the Settings page sets its own.
 - **Notices:** a history of problems, with what to do: cloud models that need signing in, hit a usage or rate
   limit, or time out, and jobs that failed. A sign-in or limit problem also pops up an alert on the page. The queue skips that model meanwhile
   (30 minutes after a sign-in error; until a limit's retry time) and tries the next one. Kept in
