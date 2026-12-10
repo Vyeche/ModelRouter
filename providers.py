@@ -21,6 +21,7 @@ library only.
 
 import contextlib
 import fcntl
+import http.client
 import ipaddress
 import json
 import os
@@ -293,9 +294,16 @@ CHAT_MAX_BYTES = 4 << 20
 def _read_stream(r, on_progress):
     """Read a streamed (server-sent events) chat reply into the same shape as a plain one, calling
     on_progress(phase, tokens) as it comes: phase "thinking" or "writing", tokens so far (one per piece until the
-    server reports its own count). At most CHAT_MAX_BYTES read."""
-    content, total, pieces, finish, usage, in_think, phase = [], 0, 0, None, None, False, "starting"
-    for line in r:
+    server reports its own count). At most CHAT_MAX_BYTES read, however long a line is. A stream that stops
+    without saying it finished (no [DONE], no finish_reason) is NotNow: a part of an answer is never an answer."""
+    content, total, pieces, finish, usage, in_think, phase, ended = [], 0, 0, None, None, False, "starting", False
+    while True:
+        try:
+            line = r.readline(CHAT_MAX_BYTES - total + 1)
+        except http.client.HTTPException:
+            raise NotNow("its answer stopped part-way") from None
+        if not line:
+            break
         total += len(line)
         if total > CHAT_MAX_BYTES:
             raise RuntimeError("its answer was over 4 MB")
@@ -304,6 +312,7 @@ def _read_stream(r, on_progress):
             continue
         data = line[5:].strip()
         if data == b"[DONE]":
+            ended = True
             break
         try:
             ev = json.loads(data)
@@ -331,7 +340,10 @@ def _read_stream(r, on_progress):
             if ch.get("finish_reason"):
                 finish = ch["finish_reason"]
         done = (usage or {}).get("completion_tokens")
-        on_progress(phase, done if isinstance(done, int) and done else pieces)
+        with contextlib.suppress(Exception):          # progress is for show: it never fails the call
+            on_progress(phase, done if isinstance(done, int) and done else pieces)
+    if not ended and not finish:
+        raise NotNow("its answer stopped part-way")
     return {"choices": [{"message": {"content": "".join(content)}, "finish_reason": finish}], "usage": usage}
 
 

@@ -67,6 +67,14 @@ class Fake(BaseHTTPRequestHandler):
             return self._send(400, {"error": "bad request, your key was fake-echo-key and you said: private words"})
         if self.path == "/busy/chat/completions":
             return self._send(503, {"error": "loading"})
+        if self.path == "/cut/chat/completions":         # a stream that stops part-way: no finish, no [DONE]
+            b = b'data: {"choices": [{"delta": {"content": "Half an ans"}}]}\n\n'
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Content-Length", str(len(b)))
+            self.end_headers()
+            self.wfile.write(b)
+            return None
         if self.path == "/sse/chat/completions":         # streamed: thinking, then the answer, then usage
             events = [{"choices": [{"delta": {"reasoning_content": "hmm"}}]}, {"choices": [{"delta": {"reasoning_content": " ok"}}]},
                       {"choices": [{"delta": {"content": "Hel"}}]}, {"choices": [{"delta": {"content": "lo"}, "finish_reason": "stop"}]},
@@ -303,6 +311,14 @@ class Providers(unittest.TestCase):
         self.assertEqual((out["choices"][0]["message"]["content"], out["choices"][0]["finish_reason"]), ("Hello", "stop"))
         self.assertEqual(seen, [("thinking", 1), ("thinking", 2), ("writing", 3), ("writing", 4), ("writing", 7)])
         self.assertIs(POSTS[-1][2]["stream"], True)
+        def boom(*a):
+            raise ValueError("progress broke")
+        p = {"base_url": f"http://127.0.0.1:{self.srv.server_port}/sse"}
+        out = prov.chat(p, "m", [{"role": "user", "content": "x"}], 50, timeout=10, on_progress=boom)
+        self.assertEqual(out["choices"][0]["message"]["content"], "Hello")       # progress never fails the call
+        with self.assertRaises(prov.NotNow):                                   # half an answer is no answer
+            prov.chat({"base_url": f"http://127.0.0.1:{self.srv.server_port}/cut"}, "m",
+                      [{"role": "user", "content": "x"}], 50, timeout=10, on_progress=lambda *a: None)
         # A server that answers in one piece anyway: read as before.
         p = {"base_url": f"http://127.0.0.1:{self.srv.server_port}/v1"}
         out = prov.chat(p, "m", [{"role": "user", "content": "hi"}], 50, timeout=10, on_progress=lambda *a: seen.append(a))
