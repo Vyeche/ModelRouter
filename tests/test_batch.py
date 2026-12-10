@@ -1220,6 +1220,43 @@ class Dashboard(unittest.TestCase):
             self.assertTrue(timed_out)
             self.assertLess(time.time() - t0, 4.5)
         finally:
+    def test_per_job_model_override(self):
+        import batch_queue as bq
+        old_dir, old_lm, old_kc = os.environ.get("MODEL_ROUTER_BATCH_DIR"), bq.local_models, bq.known_cloud_models
+        os.environ["MODEL_ROUTER_BATCH_DIR"] = tempfile.mkdtemp()
+        bq.local_models = lambda policy, lab=None: {"iq3s": "strata", "lemonade-x": "lemonade"}
+        bq.known_cloud_models = lambda policy, qs=None: ["nvidia/vendor/big", "openrouter/vendor/free"]
+        try:
+            now = time.time()
+            bq.save({"id": "aaaaaaaaaaaa", "status": "waiting", "created": now, "who": "t", "prompt": "p", "task": "code",
+                     "fits": {"iq3s": True, "lemonade-x": False}, "cloud_ok": False, "not_before": now + 999})
+            j = bq.set_model("aaaaaaaaaaaa", "lemonade-x")
+            self.assertEqual(j["fits"], {"lemonade-x": False})
+            self.assertEqual(j["override"], {"model": "lemonade-x", "where": "lemonade"})
+            self.assertEqual(j["not_before"], 0)                         # tries again now
+            with self.assertRaises(ValueError):
+                bq.set_model("aaaaaaaaaaaa", "nvidia/vendor/big")     # the sender didn't allow the cloud
+            j = bq.set_model("aaaaaaaaaaaa", "nvidia/vendor/big", allow_cloud=True)
+            self.assertTrue(j["cloud_ok"])
+            self.assertEqual(j["cloud_ok_by"], "the dashboard")
+            self.assertEqual((j["fits"], j["cloud_first"]), ({}, "nvidia/vendor/big"))
+            j = bq.set_model("aaaaaaaaaaaa", "")                          # back to automatic: the lab's picks
+            self.assertEqual(j["fits"], {"iq3s": True, "lemonade-x": False})
+            self.assertIsNone(j["override"])
+            with self.assertRaises(ValueError):
+                bq.set_model("aaaaaaaaaaaa", "someone/else")
+            bq.save({"id": "bbbbbbbbbbbb", "status": "waiting", "created": now, "who": "t", "prompt": "p",
+                     "task": "review", "fits": {}, "cloud_ok": True})
+            with self.assertRaises(ValueError):
+                bq.set_model("bbbbbbbbbbbb", "iq3s")                       # reviews never run locally
+            bq.save({"id": "cccccccccccc", "status": "waiting", "created": now, "who": "t", "prompt": "p",
+                     "tools": "web", "fits": None, "cloud_ok": True})
+            for m in ("lemonade-x", "nvidia/vendor/big"):
+                with self.assertRaises(ValueError):
+                    bq.set_model("cccccccccccc", m)                        # tools jobs: Strata only, never cloud
+            self.assertEqual(bq.set_model("cccccccccccc", "iq3s")["override"]["where"], "strata")
+        finally:
+            bq.local_models, bq.known_cloud_models = old_lm, old_kc
             if old_dir is None:
                 os.environ.pop("MODEL_ROUTER_BATCH_DIR", None)
             else:

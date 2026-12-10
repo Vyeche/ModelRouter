@@ -303,6 +303,12 @@ The GIF and both screenshots use demo data.
     answer: the next model is tried. A model whose context turned out too small is skipped for jobs that long.
   - When a local model gives an empty answer (its thinking used the whole budget) and the cloud is allowed, the job
     goes to the cloud instead of failing.
+  - **Wait per cloud model** under Limits (2, 3, 5 or 10 minutes) is how long each cloud model gets before the next
+    is tried, unless its card on the Settings page sets its own.
+- **Model for one job:** open a job to choose the model its next try uses, local or cloud, or "Automatic". A local
+  model still runs only once it is loaded (never a swap). A cloud model goes first, then the rest of the chain. If
+  the sender didn't allow the cloud, you have to tick "Allow the cloud" first. A finished job runs again with the
+  model you pick. Reviews never run locally; tools jobs stay on Strata; jobs with images never go to the cloud.
 - **Notices:** a history of problems, with what to do: cloud models that need signing in, hit a usage or rate
   limit, or time out, and jobs that failed. A sign-in or limit problem also pops up an alert on the page. The queue skips that model meanwhile
   (30 minutes after a sign-in error; until a limit's retry time) and tries the next one. Kept in

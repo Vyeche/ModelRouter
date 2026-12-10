@@ -432,6 +432,7 @@ def state():
             "created": j.get("created"), "started": j.get("started"), "finished": j.get("finished"),
             "prompt": (j.get("prompt") or "")[:PROMPT_MAX], "answer": (j.get("answer") or "")[:ANSWER_MAX],
             "error": j.get("error"), "last_retry": j.get("last_retry"), "cloud_ok": bool(j.get("cloud_ok")),
+            "override": j.get("override"), "tools_job": bool(j.get("tools")), "has_images": bool(j.get("images")),
             "files": [os.path.basename(p) for p in j.get("files") or []],
             "images": [os.path.basename(p) for p in j.get("images") or []],
             "think": bool(j.get("think")), "yesno": bool(j.get("yesno")),
@@ -598,6 +599,8 @@ class Handler(BaseHTTPRequestHandler):
                 job = bq.move(job_id, action)
             elif action == "retry":
                 job = bq.retry(job_id)
+            elif action == "model":
+                job = bq.set_model(job_id, str(body.get("model") or ""), allow_cloud=body.get("allow_cloud") is True)
             else:
                 raise ValueError("unknown action")
             return self._send(200, json.dumps({"id": job["id"], "status": job["status"]}))
@@ -1036,6 +1039,12 @@ pre .nh.first { margin-top: 0; }
 .dlg-foot .grow { flex: 1; }
 .btn.danger { background: rgba(230,80,80,.85); border-color: transparent; color: #fff; }
 @media (max-width: 640px) { .prow { grid-template-columns: 1fr; } }
+.override { border-top: 1px solid var(--line); padding-top: 10px; display: grid; gap: 8px; }
+.ov-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.ov-row select { flex: 1 1 280px; min-width: 0; font: inherit; font-size: .84rem; color: var(--text); background: var(--panel-2);
+  border: 1px solid var(--line-2); border-radius: 8px; padding: 6px 8px; }
+.ov-cloud { display: flex; gap: 8px; align-items: flex-start; font-size: .84rem; color: var(--muted); }
+.ov-cloud input { margin-top: 3px; accent-color: var(--accent); }
 .step-label { font-size: .82rem; color: var(--text); overflow-wrap: anywhere; }
 .lflow .step { width: 210px; }
 .spread { display: flex; gap: 10px; align-items: flex-start; margin: 12px 0 2px; font-size: .86rem; cursor: pointer; }
@@ -1587,6 +1596,47 @@ function button(label, id, action, opts) {
   if (opts.icon) b.innerHTML = SVG[opts.icon]; else b.textContent = label;
   return b;
 }
+// ---------------------------------------------------------------- per-job model override
+const modelPick = {};      // job id -> {model, cloud}: what's chosen in an open job, kept across the 4 s refresh
+function modelChoice(j) {
+  const open = OPEN.has(j.status), cur = (j.override || {}).model || "";
+  const p = modelPick[j.id] || (modelPick[j.id] = {model: cur, cloud: false});
+  const locals = ((data.local_chains || {}).default || []).filter(e => !(j.task === "review") && (!j.tools_job || e.server === "strata"));
+  const clouds = (j.tools_job || j.has_images) ? [] : (data.cloud_known || []);
+  const isCloud = (m) => clouds.includes(m);
+  const sel = el("select", {"data-k": "model:" + j.id, "aria-label": "Model for this job's next try",
+      onchange: (ev) => { p.model = ev.target.value; render(true); }},
+    el("option", {value: "", text: "Automatic (lab picks and the chains)", selected: !p.model ? "" : null}),
+    locals.length ? el("optgroup", {label: "Local (runs when it's loaded)"},
+      ...locals.map(e => el("option", {value: e.model, text: e.model + " · " + (SERVER_NAME[e.server] || e.server), selected: p.model === e.model ? "" : null}))) : null,
+    clouds.length ? el("optgroup", {label: "Cloud (that model first, then the chain)"},
+      ...clouds.map(m => el("option", {value: m, text: m.split("/").pop() + " · " + (PROVIDER[m.split("/")[0]] || m.split("/")[0]), selected: p.model === m ? "" : null}))) : null);
+  const needCloud = isCloud(p.model) && !j.cloud_ok;
+  const go = el("button", {class: "btn primary", type: "button", "data-k": "model-go:" + j.id,
+      disabled: (p.model === cur && open) || (needCloud && !p.cloud) ? "" : null,
+      text: open ? (j.status === "running" ? "Use for the next try" : "Use this model") : "Run again with it",
+      onclick: async (e) => {
+        e.stopPropagation(); e.currentTarget.disabled = true;
+        try {
+          const r = await fetch("/api/job", {method: "POST", headers: {"Content-Type": "application/json", "X-Batch-Dashboard": "1"},
+            body: JSON.stringify({id: j.id, action: "model", model: p.model, allow_cloud: needCloud && p.cloud})});
+          if (r.status === 401 || r.status === 403) { location.href = "/login"; return; }
+          const d = await r.json();
+          if (!r.ok) throw new Error(d.error || r.status);
+          delete modelPick[j.id];
+          if (d.id !== j.id) { openIds.add(d.id); flashId = d.id; }
+        } catch (err) { actionError("Couldn't change the model: " + err.message); }
+        refresh();
+      }});
+  return el("div", {class: "override", onclick: (e) => e.stopPropagation()},
+    el("h3", {text: open ? "Model for the next try" : "Run again on a model you choose"}),
+    el("div", {class: "ov-row"}, sel, go),
+    needCloud ? el("label", {class: "ov-cloud"}, el("input", {type: "checkbox", "data-k": "allow-cloud:" + j.id, checked: p.cloud ? "" : null,
+        onchange: (ev) => { p.cloud = ev.target.checked; render(true); }}),
+      el("span", {}, el("b", {text: "Allow the cloud for this job. "}), "Its sender didn't; this sends the prompt and files off this PC.")) : null,
+    el("p", {class: "note", text: cur ? "Now set to " + cur + (j.status === "running" ? "; this try carries on, the next one uses it." : ".")
+      : j.task === "review" ? "Reviews run only in the cloud." : j.tools_job ? "Tools jobs run on Strata only." : "Automatic: the lab's picks and the chains on the Settings page."}));
+}
 function cloudProgress(j) {
   // What the cloud call is doing: which model (and which try), thinking or writing, and time left before it gives up.
   const c = j.cloud_live;
@@ -1818,6 +1868,7 @@ function jobRow(j) {
         el("code", {text: "continue_from " + j.id}), ".")));
     else if (j.handoff_pending) parts.push(el("p", {class: "note", text: "The handoff note is being written."}));
     if (j.error) parts.push(el("p", {class: "note err", text: j.error}));
+    if (j.status !== "refused" && !j.external) parts.push(modelChoice(j));
     if (j.status === "waiting" && j.last_retry) parts.push(el("p", {class: "note", text: "Last try: " + j.last_retry}));
     if (j.ran_on && j.ran_on.notes && j.ran_on.notes.length) parts.push(el("p", {class: "note", text: j.ran_on.notes.join("; ")}));
     box.append(el("div", {class: "detail", id: "detail-" + j.id}, parts));
@@ -1840,6 +1891,7 @@ function renderJobs(force) {
   const scrolls = {};
   for (const n of box.querySelectorAll("pre[data-k], .md[data-k]")) if (n.scrollTop) scrolls[n.dataset.k] = n.scrollTop;
   const focusKey = box.contains(document.activeElement) && document.activeElement.dataset ? document.activeElement.dataset.k : null;
+  if (!force && document.activeElement && document.activeElement.tagName === "SELECT" && box.contains(document.activeElement)) return;  // a list is open
   fillJobs(box);
   for (const [k, top] of Object.entries(scrolls)) { const n = box.querySelector('[data-k="' + k + '"]'); if (n) n.scrollTop = top; }
   if (focusKey) { const n = box.querySelector('[data-k="' + focusKey + '"]'); if (n) n.focus({preventScroll: true}); }
