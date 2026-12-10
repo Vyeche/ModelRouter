@@ -2137,6 +2137,24 @@ class StatsLedger(unittest.TestCase):
         # A mark outlives the job file: cleanup keeps it in the ledger.
         self.assertEqual(bq.stats_line(bq.load(b))["rating"], 6)
 
+    def test_the_stats_page_counts_marks_for_its_range(self):
+        import dashboard
+        now = 1_000_000.0
+        rec = lambda mark, why=None, age=60, server="ollama", task="chat": {
+            "status": "done", "created": now - age - 5, "started": now - age - 4, "finished": now - age, "who": "a",
+            "server": server, "model": "m", "task": task, "rating": mark, "rating_reason": why}
+        recs = [rec(9, "correct"), rec(6, "partly,cut_off"), rec(2, "wrong,free text"), rec(8, server="nvidia", task="review"),
+                rec(3, age=3 * 86400), rec(None), rec(True), rec(11), {"status": "done", "rating": 5, "model": 7}]
+        out = dashboard.stats_for(recs, now)
+        day, al = out["day"]["marks"], out["all"]["marks"]
+        self.assertEqual((day["rated"], day["avg"]), (4, 6.2))               # 9, 6, 2, 8; not None, True or 11
+        self.assertEqual(day["bands"], [["Good (8 to 10)", 2], ["Mixed (5 to 7)", 1], ["Poor (1 to 4)", 1]])
+        self.assertEqual(dict(day["reasons"]), {"correct": 1, "partly": 1, "cut_off": 1, "wrong": 1})   # never free text
+        self.assertEqual([(m["server"], m["task"], m["rated"], m["avg"]) for m in day["models"]],
+                         [("ollama", "chat", 3, 5.7), ("cloud", "review", 1, 8.0)])
+        self.assertEqual(al["rated"], 6)                    # "all" adds the older mark and the line with no times
+        self.assertEqual(dashboard.stats_for([], now)["all"]["marks"]["avg"], None)
+
     def test_a_connector_older_than_the_code_on_disk_says_so(self):
         import mcp_server as ms
         self.assertEqual(ms.stale_note("submit"), "")                       # nothing changed since it loaded

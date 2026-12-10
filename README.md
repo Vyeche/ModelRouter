@@ -210,7 +210,8 @@ Lab scores say how a model did on tests. The queue also keeps how it did on your
   a model fit a job, never touch Strata, Lemonade, the cloud order or a model named for the job, and never
   override Local only or `cloud_ok`. "Learn from marks" under Limits turns it off.
 - **On the page.** The Queue view's side column has a Marks card: each model's average mark by kind of job, and
-  which ones are held back.
+  which ones are held back. The Stats page has a Marks section for the chosen range: how many answers were marked,
+  how they split into good, mixed and poor, the reasons given, and each model by kind of job.
 - **Without AI Model Lab.** A fresh install has no test scores, so these marks are its own evidence of which
   added model does what well.
 
@@ -265,6 +266,7 @@ The GIF and both screenshots use demo data.
   which jobs continue it). The side column starts with waiting jobs per model, with the loaded model marked, to
   judge a switch (shown only when jobs wait for another model), then Strata activity, then Limits with the cloud
   order folded under it. Refreshes every 4 s while the tab is visible.
+- **Queue tab count:** the Queue tab at the top shows how many jobs are waiting or running, on every view.
 - **Strata activity:** the last hour as a bar chart; folded under it, who is waiting (any strata-gate turn: batch
   jobs, AI Git Bot and other strata-relay callers, model switches) and the last 15 turns that ended (how long each took, or
   why it gave up) (details: wiki [Strata Gate and Activity](../../wiki/Strata-Gate-and-Activity)).
