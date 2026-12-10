@@ -1099,15 +1099,19 @@ def note_prompt(job, answer):
             + f"\n\n## Your answer\n{_trim(answer, 6000)}")
 
 
-def plain_note(job, answer, ran_on=None, why=None):
-    """A note made from the job itself, when the model couldn't write one (why says what went wrong)."""
+CLOUD_NOTE_BY = "plain (cloud jobs don't spend a second cloud call on the note)"
+
+
+def plain_note(job, answer, ran_on=None, why=None, by=None):
+    """A note made from the job itself, when the model couldn't write one (why says what went wrong), or for a cloud
+    job (by says so), which doesn't spend a second cloud call on it."""
     ro = ran_on or job.get("ran_on") or {}
     lines = [f"Task: {job.get('description') or _trim(job.get('prompt'), 200)}",
              f"Done by: {ro.get('model') or '?'} on {ro.get('server') or '?'}"]
     if job.get("files"):
         lines.append("Files: " + ", ".join(job["files"]))
     lines.append("Answer starts: " + _trim(" ".join((answer or "").split()), 600))
-    return {"note": "\n".join(lines), "by": "plain (the model couldn't write one" + (f": {why}" if why else "") + ")",
+    return {"note": "\n".join(lines), "by": by or "plain (the model couldn't write one" + (f": {why}" if why else "") + ")",
             "auto": True, "why": why, "written": time.time()}
 
 
@@ -1985,6 +1989,12 @@ def _run(job_id, where, model_id, think, inside_turn=None):
             notes.append(CUT_NOTE)
         ran_on = {"server": where, "model": used, "notes": notes, "truncated": isinstance(answer, Cut) or None}
         want_note = not asked.get("yesno")
+        if want_note and where == "nvidia":
+            # A cloud job's note is made from the job itself: a second cloud call costs quota, and a follow-up job
+            # gets the answer anyway (chain_prompt).
+            update(job_id, status="done", answer=answer, finished=time.time(), ran_on=ran_on, handoff_pending=False,
+                   handoff=plain_note(asked, answer, ran_on, by=CLOUD_NOTE_BY))
+            return 0
         update(job_id, status="done", answer=answer, finished=time.time(), ran_on=ran_on, handoff_pending=want_note)
         if want_note:
             # From the prompt as run (with the earlier note), so the note carries the whole chain forward.
