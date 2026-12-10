@@ -2259,7 +2259,8 @@ def tokens_about(text):
 
 
 # How fast a cloud CLI that shows nothing until it's done is assumed to write, at the slowest. OpenCode's free models
-# took 246 to 772 s for answers of up to 8,000 tokens (2026-12-10), so 30 a second stopped most of them early.
+# write about 20 tokens a second (measured 2026-12-10: 1,300 tokens in 65 s; real answers took 246 and 452 s), so
+# 30 a second stopped long answers early.
 QUIET_TOKENS_PER_S = 10
 
 
