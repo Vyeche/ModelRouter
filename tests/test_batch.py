@@ -1204,6 +1204,7 @@ class Dashboard(unittest.TestCase):
         self.assertFalse(bq.spill_ready(line[4], line, qs))            # its sender didn't allow the cloud
         self.assertFalse(bq.spill_ready(line[3], line, {"cloud_spill": 0}))        # turned off
         self.assertFalse(bq.spill_ready(line[3], line, {"cloud_spill": 5}))
+        self.assertFalse(bq.spill_ready({"id": "z", "cloud_ok": True}, line, qs))   # not in the line (e.g. just taken)
         with self.assertRaises(ValueError):
             bq._change_settings({"cloud_spill": 4})
 
