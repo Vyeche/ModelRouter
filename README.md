@@ -204,6 +204,11 @@ Lab scores say how a model did on tests. The queue also keeps how it did on your
 - **The optional connection to AI Model Lab.** Set `field_stats_path` in `config.json` and the queue writes those
   rows to that file every five minutes and after each mark, for the Lab (or your own scoring) to read. Off by
   default; nothing is sent anywhere. Rows for Strata and Lemonade models carry the Lab's model key (`lab_key`).
+- **How hard a job looks.** Each job gets a level: easy, normal or hard. It is a guess from plain rules (input
+  size, the kind of job, wording such as "audit" or "reword", several parts, thinking or a long answer asked for);
+  no model is called. The sender can name it instead (`difficulty` in `submit`, `--difficulty` in the terminal).
+  The reply and `result` show the level and why. For now it is only recorded: the Stats page and `field-stats`
+  (`by_difficulty`) show the marks per level, so you can see how well it tracks real results.
 - **Marks steer the helper lanes.** A helper model (the Ollama box, a spare server) whose marks for one kind of
   job average under 4 of 10, over at least 5 jobs in the last 30 days, stops getting that kind of job while another
   model can take it. A job that has waited 15 minutes may go to it anyway. A notice says when that starts, and `field-stats` shows it as `held_back`. Marks never make

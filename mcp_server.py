@@ -63,10 +63,14 @@ def tool_submit(args):
                     images=[str(p) for p in (args.get("image_paths") or [])], max_tokens=args.get("max_tokens"),
                     cloud_ok=bool(args.get("cloud_ok")), description=args.get("description"),
                     continue_from=args.get("continue_from") or None, task=args.get("task") or None,
-                    tools=args.get("tools") or None, model=args.get("model") or None)
+                    tools=args.get("tools") or None, model=args.get("model") or None,
+                    difficulty=args.get("difficulty") or None)
     if job["status"] not in bq.OPEN:
         return bq.describe(job)
     task = f" Guessed task: {job['task']} ({job.get('why')})." if job.get("task") else ""
+    if job.get("difficulty"):
+        task += (f" Difficulty: {job['difficulty']}" + (" (as you said)." if job.get("difficulty_by") == "its sender"
+                 else f" (a guess: {job.get('difficulty_why') or 'nothing stood out'}; pass difficulty to correct it)."))
     chain = (f" It continues job {job['continue_from']} (step {job.get('step')}): that job's handoff note and answer "
              f"go before your prompt." + (" It named no files, so it gets that job's files again." if job.get("files_inherited") else "")
              if job.get("continue_from") else "")
@@ -130,6 +134,11 @@ TOOLS = [
                                          "batch dashboard so you can see what each job does.")},
          "yesno": {"type": "boolean", "description": "Answer yes/no plus one short line."},
          "think": {"type": "boolean", "description": "Turn thinking on (slower; for harder jobs)."},
+         "difficulty": {"type": "string", "enum": list(mr.DIFFICULTIES),
+                        "description": "How hard the job is, when you know better than the queue's guess: easy = "
+                                       "rewording, a short list, a quick fact; hard = an audit, a root-cause hunt, "
+                                       "a design, many files. Recorded with the result so the router learns which "
+                                       "model handles which level."},
          "image_paths": {"type": "array", "items": {"type": "string"}, "description": "Local image files (never sent to the cloud)."},
          "file_paths": {"type": "array", "items": {"type": "string"}, "description": "Local text files to include. They are read when the job runs, not when you submit it: a file you change while it waits is read as changed. A follow-up (continue_from) that names no files gets the earlier job's files again."},
          "max_tokens": {"type": "integer", "minimum": 1, "maximum": 32000, "description": "Answer length cap."},
