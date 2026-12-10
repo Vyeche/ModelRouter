@@ -188,7 +188,8 @@ def _settle(job):
         job = update(job["id"], handoff=plain_note(job, job.get("answer") or "", why="the worker stopped"),
                      handoff_pending=False)
     d = job.get("draft")
-    if job.get("status") == "waiting" and isinstance(d, dict) and now - (d.get("at") or now) > REDO_WAIT_S:
+    if job.get("status") == "waiting" and isinstance(d, dict) and now - (d.get("at") or now) > REDO_WAIT_S \
+            and (load(job["id"]) or {}).get("status") == "waiting":       # read again: the dispatcher may just have started it
         # No stronger model took the redo in time: the helper's draft is the answer, and says so.
         ro = dict(d.get("ran_on") or {})
         ro["notes"] = list(ro.get("notes") or []) + [DRAFT_KEPT_NOTE]
@@ -2017,7 +2018,8 @@ def look_over(job_id, asked, job, answer, ran_on):
     bad = (look["verdict"] == "fail" or any(w in found for w in ("refused", "loop", "not_yes_no"))
            or ("missing_input" in found and bool(asked.get("files"))))
     look["failed"] = bad
-    if bad and qs.get("redo") and not (asked.get("override") or {}).get("where"):
+    named = asked.get("override") or {}                # the sender or the dashboard named a model: its answer stands
+    if bad and qs.get("redo") and not named.get("where") and not named.get("model"):
         route = redo_route(asked, qs, _policy())
         if route:
             update(job_id, status="waiting", pid=None, ran_on=None, not_before=0, helpers_off=True, provider_skipped=True,
