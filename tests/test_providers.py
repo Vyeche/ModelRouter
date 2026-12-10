@@ -22,10 +22,12 @@ os.environ["MODEL_ROUTER_OLLAMA"] = "off"
 os.environ["MODEL_ROUTER_TOOLS"] = "off"
 sys.path.insert(0, ROOT)
 
+import batch_queue as bq  # noqa: E402
 import model_router as mr  # noqa: E402
 import providers as prov  # noqa: E402
 
 SEEN = []
+POSTS = []       # (path, Authorization, body) of every POST
 
 
 class Fake(BaseHTTPRequestHandler):
@@ -43,6 +45,27 @@ class Fake(BaseHTTPRequestHandler):
             self.send_header("Location", "http://192.168.1.51/steal")
             self.end_headers()
             return None
+        return self._send(404, {})
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+        POSTS.append((self.path, self.headers.get("Authorization"), body))
+        if self.path == "/v1/chat/completions":
+            text = body["messages"][0]["content"]
+            return self._send(200, {"choices": [{"message": {"content": f"lm:{body['model']}:{text[:20]}"},
+                                                 "finish_reason": "stop"}]})
+        if self.path == "/moved/chat/completions":
+            self.send_response(302)                    # a followed one would GET /v1/stolen
+            self.send_header("Location", f"http://127.0.0.1:{self.server.server_port}/v1/stolen")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return None
+        if self.path == "/bad/chat/completions":
+            return self._send(400, {"error": "bad request, your key was fake-echo-key and you said: private words"})
+        if self.path == "/busy/chat/completions":
+            return self._send(503, {"error": "loading"})
+        if self.path == "/big/chat/completions":
+            return self._send(200, {"pad": "x" * (prov.CHAT_MAX_BYTES + 10)})
         return self._send(404, {})
 
     def _send(self, code, body):
@@ -223,6 +246,146 @@ class Providers(unittest.TestCase):
                     f.write(str(v))
         self.assertEqual(dashboard.gpu_stats(root), [{"used": 14 << 30, "total": 16 << 30, "busy": 40}])
         self.assertEqual(dashboard.gpu_stats(os.path.join(root, "none")), [])
+
+    def test_queue_jobs_are_off_by_default_and_local_only(self):
+        p, _ = prov.save({"name": "LM Studio", "base_url": "http://192.168.1.50:1234/v1", "models": ["m1"]})
+        try:
+            self.assertFalse(p["jobs"])                                        # off unless ticked
+            p, _ = prov.save({"id": p["id"], "name": "LM Studio", "base_url": "http://192.168.1.50:1234/v1",
+                              "models": ["m1"], "jobs": True})
+            self.assertTrue(p["jobs"])
+            self.assertTrue(prov.providers()[0]["jobs"])
+            with self.assertRaises(ValueError):
+                prov.save({"id": p["id"], "name": "LM Studio", "base_url": "http://192.168.1.50:1234/v1",
+                           "models": ["m1"], "jobs": "yes"})
+            with self.assertRaises(ValueError) as e:
+                prov.save({"name": "Cloud API", "base_url": "https://api.example.com/v1", "models": ["m"], "jobs": True})
+            self.assertEqual(str(e.exception), "only a server on this PC or the home network can take queue jobs")
+            c, _ = prov.save({"name": "Cloud API", "base_url": "https://api.example.com/v1", "models": ["m"]})
+            self.assertFalse(c["jobs"])
+            # config.json is edited by hand too: a cloud provider marked for jobs still never gets them
+            prov._write_config(lambda cfg: next(x for x in cfg["providers"] if x["id"] == c["id"]).update(jobs=True))
+            self.assertFalse(next(x for x in prov.providers() if x["id"] == c["id"])["jobs"])
+            # moving it to a cloud address with jobs on is refused too
+            with self.assertRaises(ValueError):
+                prov.save({"id": p["id"], "name": "LM Studio", "base_url": "https://lm.example.com/v1",
+                           "models": ["m1"], "jobs": True})
+        finally:
+            for x in prov.providers():
+                prov.remove(x["id"])
+
+    def test_chat_sends_the_key_follows_no_redirect_and_never_quotes_a_reply(self):
+        if self.no_loopback:
+            self.skipTest(self.no_loopback)
+        port = self.srv.server_port
+        p = {"id": "lm", "base_url": self.base, "api_key": "fake-key-123"}
+        out = prov.chat(p, "qwen2.5-7b-instruct", [{"role": "user", "content": "hello there"}], 100, timeout=10)
+        self.assertEqual(out["choices"][0]["message"]["content"], "lm:qwen2.5-7b-instruct:hello there")
+        path, auth, body = POSTS[-1]
+        self.assertEqual((path, auth), ("/v1/chat/completions", "Bearer fake-key-123"))
+        self.assertEqual((body["temperature"], body["max_tokens"], body["model"]), (0.2, 100, "qwen2.5-7b-instruct"))
+        prov.chat(dict(p, api_key=None), "m", [{"role": "user", "content": "x"}], 5)
+        self.assertIsNone(POSTS[-1][1])                                    # no key saved: no header
+        with self.assertRaises(RuntimeError) as e:                         # a redirect is never followed
+            prov.chat(dict(p, base_url=f"http://127.0.0.1:{port}/moved"), "m", [{"role": "user", "content": "x"}], 5)
+        self.assertIn("302", str(e.exception))
+        self.assertNotIn("/v1/stolen", [x[0] for x in POSTS] + [x[0] for x in SEEN])
+        with self.assertRaises(RuntimeError) as e:                         # 4xx: the code only, never the reply
+            prov.chat(dict(p, base_url=f"http://127.0.0.1:{port}/bad"), "m", [{"role": "user", "content": "x"}], 5)
+        self.assertIn("400", str(e.exception))
+        self.assertNotIn("fake-echo-key", str(e.exception))
+        self.assertNotIn("private words", str(e.exception))
+        with self.assertRaises(prov.NotNow):                               # 5xx: try again later
+            prov.chat(dict(p, base_url=f"http://127.0.0.1:{port}/busy"), "m", [{"role": "user", "content": "x"}], 5)
+        with self.assertRaises(prov.NotNow):                               # nothing listening: try again later
+            prov.chat(dict(p, base_url="http://127.0.0.1:9/v1"), "m", [{"role": "user", "content": "x"}], 5)
+        with self.assertRaises(RuntimeError) as e:                         # at most 4 MB read
+            prov.chat(dict(p, base_url=f"http://127.0.0.1:{port}/big"), "m", [{"role": "user", "content": "x"}], 5)
+        self.assertIn("4 MB", str(e.exception))
+        with self.assertRaises(ValueError):                                # a cloud address over http: never sent
+            prov.chat(dict(p, base_url="http://api.example.com/v1"), "m", [{"role": "user", "content": "x"}], 5)
+
+
+class ProviderLane(unittest.TestCase):
+    """Which added server takes a waiting job (batch_queue.provider_for): a pure function, no servers."""
+
+    LM = {"id": "lm", "name": "LM Studio", "base_url": "http://192.168.1.50:1234/v1", "models": ["qwen-7b", "llama-3b"],
+          "on": True, "kind": "local", "jobs": True}
+    HERE = {"id": "here", "name": "On this PC", "base_url": "http://127.0.0.1:1234/v1", "models": ["phi-4"],
+            "on": True, "kind": "local", "jobs": True}
+
+    def job(self, **kw):
+        j = {"id": "a" * 12, "status": "waiting", "task": "code", "fits": {"iq3s": True}, "images": [], "tools": None,
+             "created": 1000.0, "yesno": False}
+        j.update(kw)
+        return j
+
+    def test_off_by_default_and_only_after_a_wait(self):
+        pf, now = bq.provider_for, 1000.0 + bq.PROVIDER_AFTER_S
+        off = dict(self.LM, jobs=False)
+        self.assertIsNone(pf(self.job(), [off], set(), now, False))             # not ticked: never
+        self.assertIsNone(pf(self.job(), [dict(self.LM, on=False)], set(), now, False))
+        self.assertIsNone(pf(self.job(), [dict(self.LM, models=[])], set(), now, False))
+        self.assertIsNone(pf(self.job(), [dict(self.LM, kind="cloud")], set(), now, False))
+        self.assertIsNone(pf(self.job(), [self.LM], set(), now - 1, False))   # a local model fits: wait 60 s first
+        self.assertEqual(pf(self.job(), [self.LM], set(), now, False), ("lm", "qwen-7b"))   # the first model listed
+        self.assertEqual(pf(self.job(fits={}), [self.LM], set(), 1000.0, False), ("lm", "qwen-7b"))   # nothing local fits
+        self.assertEqual(pf(self.job(fits={"x": 1}, local_all_off=True), [self.LM], set(), 1000.0, False), ("lm", "qwen-7b"))
+        self.assertEqual(pf(self.job(task=None, fits=None), [self.LM], set(), now, False), ("lm", "qwen-7b"))
+        self.assertIsNone(pf(self.job(not_before=now + 5), [self.LM], set(), now, False))
+        self.assertIsNone(pf(self.job(provider_not_before=now + 5), [self.LM], set(), now, False))
+        self.assertIsNone(pf(self.job(status="running"), [self.LM], set(), now, False))
+
+    def test_never_reviews_tools_images_or_other_tasks(self):
+        pf, now = bq.provider_for, 1000.0 + bq.PROVIDER_AFTER_S
+        for kw in ({"task": "review", "fits": {}}, {"tools": "web", "fits": None}, {"tool_groups": ["gitea"]},
+                   {"images": ["/x.png"]}, {"task": "vision"}, {"task": "reasoning"}, {"task": "long"},
+                   {"provider_skipped": True, "fits": {}}):
+            self.assertIsNone(pf(self.job(**kw), [self.LM], set(), now, False), kw)
+            self.assertFalse(bq.provider_could_take(self.job(**kw), [self.LM]), kw)
+        self.assertEqual(pf(self.job(task="chat", yesno=True), [self.LM], set(), now, False), ("lm", "qwen-7b"))
+
+    def test_one_job_at_a_time_and_this_pc_shares_its_lane(self):
+        pf, now = bq.provider_for, 1000.0 + bq.PROVIDER_AFTER_S
+        self.assertIsNone(pf(self.job(), [self.LM], {"lm"}, now, False))      # already has one running
+        self.assertEqual(pf(self.job(), [self.LM, self.HERE], {"lm"}, now, False), ("here", "phi-4"))
+        self.assertIsNone(pf(self.job(), [self.LM, self.HERE], {"lm"}, now, True))   # this PC's lane is busy
+        self.assertEqual(pf(self.job(), [self.HERE, self.LM], set(), now, True), ("lm", "qwen-7b"))
+        self.assertTrue(prov.on_this_pc("http://localhost:1234/v1"))
+        self.assertTrue(prov.on_this_pc("http://[::1]:1234/v1"))
+        self.assertFalse(prov.on_this_pc("http://192.168.1.50:1234/v1"))
+
+    def test_a_named_model_uses_that_server_at_once(self):
+        pf = bq.provider_for
+        ov = {"model": "prov-lm/llama-3b", "where": "provider", "provider": "lm", "by": "its sender"}
+        j = self.job(fits={}, override=ov)
+        self.assertEqual(pf(j, [self.HERE, self.LM], set(), 1000.0, False), ("lm", "llama-3b"))   # no 60 s wait
+        self.assertIsNone(pf(j, [self.HERE, self.LM], {"lm"}, 1000.0, False))      # busy: it waits for that one only
+        self.assertIsNone(pf(j, [dict(self.LM, models=["qwen-7b"])], set(), 1000.0, False))   # no longer listed
+        self.assertIsNone(pf(j, [self.HERE], set(), 1000.0, False))                # removed
+        self.assertIn("LM Studio (an added server) to be free", bq.waiting_for(j, {"models": {}}, dict(bq.SETTINGS_DEFAULTS), provs=[self.LM]))
+
+    def test_waiting_for_says_when_an_added_server_may_take_it(self):
+        qs = dict(bq.SETTINGS_DEFAULTS)
+        self.assertIn("; or LM Studio (an added server) after 1 min",
+                      bq.waiting_for(self.job(fits=None), {"models": {}}, qs, provs=[self.LM]))
+        self.assertIn("; or LM Studio (an added server) when it's free",
+                      bq.waiting_for(self.job(fits={}), {"models": {}}, qs, provs=[self.LM]))
+        self.assertNotIn("added server", bq.waiting_for(self.job(fits=None), {"models": {}}, qs,
+                                                        provs=[dict(self.LM, jobs=False)]))
+        self.assertNotIn("added server", bq.waiting_for(self.job(fits={}, task="review", cloud_ok=False), {"models": {}},
+                                                        qs, provs=[self.LM]))
+
+    def test_local_only_does_not_block_added_servers(self):
+        # Local only (the top bar's privacy switch) keeps jobs off the cloud; an added server is on this PC or the
+        # home network, so it may still take them. provider_for takes no queue settings at all, and waiting_for
+        # still offers it while Local only is on.
+        qs = dict(bq.SETTINGS_DEFAULTS, local_only=True)
+        self.assertEqual(bq.cloud_cap(qs), 0)
+        self.assertEqual(bq.provider_for(self.job(fits={}, cloud_ok=True), [self.LM], set(), 1000.0, False),
+                         ("lm", "qwen-7b"))
+        self.assertIn("LM Studio (an added server)", bq.waiting_for(self.job(fits=None), {"models": {}}, qs, provs=[self.LM]))
+        self.assertIsNone(bq.provider_for(self.job(fits={}, task="review", cloud_ok=True), [self.LM], set(), 1000.0, False))
 
 
 if __name__ == "__main__":

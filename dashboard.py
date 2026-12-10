@@ -140,7 +140,7 @@ def builtin_servers():
 
 def _prov_summary(p):
     """A provider as the Settings history keeps it: never the key, only whether one is saved."""
-    return {k: p.get(k) for k in ("name", "base_url", "models", "on", "key_set")} if p else None
+    return {k: p.get(k) for k in ("name", "base_url", "models", "on", "jobs", "key_set")} if p else None
 
 
 def _builtin_url(which):
@@ -254,8 +254,11 @@ def stats(now=None):
 
 
 def _where_ran(r):
-    """Where a done job ran, for the Stats mix: cloud runs (one lane, "nvidia" inside) by the provider that answered."""
+    """Where a done job ran, for the Stats mix: cloud runs (one lane, "nvidia" inside) by the provider that answered,
+    and jobs on an added server by its name."""
     srv, model = r.get("server") or "?", str(r.get("model") or "")
+    if srv == "provider":
+        return (r.get("provider") if isinstance(r.get("provider"), str) and r.get("provider") else "an added server")
     if srv == "nvidia" and "/" in model and model.split("/")[0] in bq.CLOUD_PROVIDERS:
         return model.split("/")[0]
     return srv
@@ -271,7 +274,7 @@ def stats_for(recs, now):
         done = [r for r in rs if r.get("status") == "done"]
         bad = [r for r in rs if r.get("status") in ("failed", "expired")]
         ran = [r for r in rs if r.get("started")]
-        local = [r for r in done if r.get("server") in ("strata", "lemonade", "ollama")]
+        local = [r for r in done if r.get("server") in ("strata", "lemonade", "ollama", "provider")]
         runs = [_took(r) for r in done if _took(r) is not None]
         out[name] = {
             "done": len(done), "failed": len(bad), "refused": sum(r.get("status") == "refused" for r in rs),
@@ -1100,6 +1103,7 @@ pre .nh.first { margin-top: 0; }
 .mlist { list-style: none; margin: 0; padding: 4px; border: 1px solid var(--line); border-radius: 8px; max-height: 190px; overflow: auto; }
 .mlist li { padding: 4px 6px; } .mlist label { display: flex; gap: 8px; align-items: center; font-size: .82rem; cursor: pointer; }
 .mlist .mempty { padding: 14px; text-align: center; }
+.pd-jobs { display: flex; gap: 8px; align-items: center; cursor: pointer; } .pd-jobs input { accent-color: var(--accent); }
 .pd-msg { margin: 0; min-height: 1.2em; font-size: .82rem; }
 .bad-t { color: #f19a9a; } .ok-t { color: #8fd6a4; }
 .dlg-foot { display: flex; gap: 8px; align-items: center; padding: 12px 20px 18px; border-top: 1px solid var(--line); }
@@ -1434,6 +1438,10 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
             <button class="btn" type="button" id="pd-madd">Add</button></div>
           <input id="pd-search" type="search" autocomplete="off" placeholder="Search available models…" aria-label="Search available models">
           <ul class="mlist" id="pd-mlist"></ul></div>
+        <div class="fld" id="pd-jobs-f"><label class="pd-jobs"><input id="pd-jobs" type="checkbox"> <b>Give it queue jobs</b></label>
+          <span class="side" id="pd-jobs-hint">It takes chat and code jobs only when this PC is busy or no local model fits them,
+            one at a time, with the first model you chose. Never code reviews, tools jobs or images, and the queue never
+            loads or switches a model on it.</span></div>
         <p class="pd-msg" id="pd-msg" role="status"></p>
       </div>
       <div class="dlg-foot"><button class="btn danger" type="button" id="pd-rm" hidden>Remove provider</button>
@@ -1641,6 +1649,7 @@ function renderServers() {
         nas.off ? el("span", {class: "c", text: "off"}) :
         name ? el("b", {text: shortModel(name), title: name}) : el("span", {class: "c", text: "no model"})));
   }
+  for (const p of (data.providers || []).filter(p => p.jobs && p.on)) box.append(providerChip(p));
   box.append(cloudChip());
   if (data.model_id && !data.loaded_key)
     box.append(el("div", {class: "srv", title: "The loaded model is not in the lab data: only jobs with an unclear task run"},
@@ -1648,6 +1657,16 @@ function renderServers() {
 }
 
 const PROVIDER = {nvidia: "NVIDIA", openrouter: "OpenRouter", codex: "Codex", opencode: "OpenCode"};
+function providerChip(p) {
+  // An added server that takes queue jobs (Settings page): working on one, idle, or not answering its checks.
+  const job = data.jobs.find(j => j.status === "running" && j.ran_on && j.ran_on.server === "provider" && j.ran_on.provider === p.id);
+  const state = job ? "working" : p.status === false ? "not answering" : "idle";
+  return el("div", {class: "srv " + (job ? "busy" : p.status === false ? "down" : "free"), "data-k": "prov-chip:" + p.id,
+      title: "Now: " + state + ". " + p.name + ": an added server (Settings page). It takes chat and code jobs when this PC is busy " +
+        "or no local model fits, one at a time, with " + (p.models[0] || "its first model") + ". It never gets code reviews, tools jobs or images." +
+        (job ? " Running now: " + job.description + "." : "") + (p.status === false && p.why ? " Last check: " + p.why + "." : "")},
+    el("span", {class: "dot"}), p.name, el("span", {class: "sep"}), el("span", {class: "state", text: state}));
+}
 function cloudChip() {
   // The cloud lane: which model is tried first (skipping any sitting out), how many cloud jobs run now, and the limit.
   const skips = data.cloud_skips || {}, order = data.cloud_order || [];
@@ -1748,6 +1767,9 @@ function modelChoice(j) {
     .map((e, i) => ({e, i, s: localStatus(e)})).sort((a, b) => a.s[0] - b.s[0] || a.i - b.i).map(x => Object.assign({}, x.e, {tag: x.s[1]}));
   const clouds = (j.tools_job || j.has_images) ? [] : (data.cloud_known || []);
   const isCloud = (m) => clouds.includes(m);
+  // Added servers that take queue jobs: chat and code jobs only (and jobs of no clear task), text only.
+  const provs = (j.tools_job || j.has_images || !["chat", "code", null, undefined].includes(j.task)) ? [] :
+    (data.providers || []).filter(p => p.jobs && p.on && p.kind === "local").flatMap(p => p.models.map(m => ({value: "prov-" + p.id + "/" + m, m, name: p.name})));
   const sel = el("select", {"data-k": "model:" + j.id, "aria-label": "Model for this job's next try",
       onchange: (ev) => { p.model = ev.target.value; render(true); }},
     el("option", {value: "", text: "Automatic (lab picks and the chains)", selected: !p.model ? "" : null}),
@@ -1755,7 +1777,9 @@ function modelChoice(j) {
       ...locals.map(e => el("option", {value: e.model, text: e.model + " · " + (SERVER_NAME[e.server] || e.server) + " · " + e.tag,
         selected: p.model === e.model ? "" : null}))) : null,
     clouds.length ? el("optgroup", {label: "Cloud (that model first, then the chain)"},
-      ...clouds.map(m => el("option", {value: m, text: m.split("/").pop() + " · " + (PROVIDER[m.split("/")[0]] || m.split("/")[0]), selected: p.model === m ? "" : null}))) : null);
+      ...clouds.map(m => el("option", {value: m, text: m.split("/").pop() + " · " + (PROVIDER[m.split("/")[0]] || m.split("/")[0]), selected: p.model === m ? "" : null}))) : null,
+    provs.length ? el("optgroup", {label: "Added servers (that server only, as soon as it's free)"},
+      ...provs.map(o => el("option", {value: o.value, text: o.m + " · " + o.name, selected: p.model === o.value ? "" : null}))) : null);
   const needCloud = isCloud(p.model) && !j.cloud_ok, picked = locals.find(e => e.model === p.model);
   const waitNote = picked && picked.tag !== "loaded now" && p.model !== cur ? el("p", {class: "note",
     text: picked.server === "lemonade" ? "Not loaded now: the job waits for a Lemonade turn to load it."
@@ -1850,6 +1874,7 @@ function where(j) {
     const m = j.ran_on.model || "", cloud = j.ran_on.server === "nvidia", pre = m.split("/")[0];
     // Cloud runs share one lane (named "nvidia" inside); show the provider that answered.
     const label = cloud ? (m.includes("/") ? m.slice(pre.length + 1) : m) + " (" + (PROVIDER[pre] || "cloud") + ")"
+      : j.ran_on.server === "provider" ? m + " (" + (j.ran_on.name || j.ran_on.provider) + ", an added server)"
       : m + " (" + j.ran_on.server + ")";
     return [j.status === "running" ? "Running on" : "Ran on", label + (j.ran_on.truncated ? " · cut off" : "")];
   }
@@ -2456,7 +2481,7 @@ function renderProviders() {
     ul.append(el("li", {class: "prow" + (p.on ? "" : " off")},
       el("div", {class: "pmain"}, el("b", {text: p.name}), el("span", {class: "tag", text: p.kind === "cloud" ? "cloud" : "local"}),
         el("span", {class: "side", text: (p.models.length ? p.models.length + " model" + (p.models.length > 1 ? "s" : "") + ": " + p.models.slice(0, 3).join(", ") + (p.models.length > 3 ? " …" : "") : "no models chosen") +
-          (p.on ? "" : " · switched off") + (p.status === false && p.why ? " · " + p.why : "")})),
+          (p.on ? "" : " · switched off") + (p.jobs ? " · takes queue jobs" : "") + (p.status === false && p.why ? " · " + p.why : "")})),
       el("span", {class: "mono paddr", text: new URL(p.base_url).host}),
       el("span", {class: "pright"}, el("span", {class: "pbadge " + badge[0], text: badge[1]}),
         el("button", {class: "btn", type: "button", "data-k": "pedit:" + p.id, text: "Configure", onclick: () => openProv(p)}))));
@@ -2477,9 +2502,14 @@ function pdKind() {
   const k = urlKind($("pd-url").value.trim());
   $("pd-kind").textContent = !$("pd-url").value.trim() ? "" : k === "needs-https" ? "A cloud address needs https://" : k ? KIND_TEXT[k] : "Not a valid address yet";
   $("pd-kind").className = "side" + (k === "needs-https" || k === null ? " bad-t" : "");
+  // Queue jobs: only a server on this PC, the home network or Tailscale (the saver refuses it for a cloud one too).
+  const jobsOk = k === "local";
+  $("pd-jobs-f").hidden = !!(pd && pd.builtin) || !jobsOk;
+  $("pd-jobs").disabled = !jobsOk;
 }
 function openProv(p, builtin) {
   pd = {id: p ? p.id : null, builtin: builtin || null, models: new Set(p ? p.models : []), found: p ? (p.found || []) : [], keySet: p ? p.key_set : false, clear: false, armed: false};
+  $("pd-jobs").checked = !!(p && p.jobs);
   const b = !!builtin;
   $("pd-title").textContent = b ? "Change " + (builtin.id === "ollama" ? "the Ollama box" : builtin.name) + "'s address" : p ? "Configure " + p.name : "Add a provider";
   $("pd-sub").textContent = !b ? "Enter its address and choose which models to use." :
@@ -2531,7 +2561,8 @@ $("pd-form").addEventListener("submit", async (ev) => {
   try {
     if (pd.builtin) await postProv({action: pd.builtin.id, url: $("pd-url").value.trim()});
     else await postProv({action: "save", provider: {id: pd.id || undefined, name: $("pd-name").value.trim(), base_url: $("pd-url").value.trim(),
-      api_key: $("pd-key").value.trim() || undefined, clear_key: pd.clear || undefined, models: [...pd.models], on: true}});
+      api_key: $("pd-key").value.trim() || undefined, clear_key: pd.clear || undefined, models: [...pd.models], on: true,
+      jobs: urlKind($("pd-url").value.trim()) === "local" && $("pd-jobs").checked}});
     $("prov-dlg").close(); refresh();
   } catch (e) { pdMsg(e.message, true); }
 });

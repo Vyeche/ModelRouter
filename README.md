@@ -294,8 +294,17 @@ The GIF and both screenshots use demo data.
   only ever gets jobs whose sender allowed the cloud. A provider at Strata's, Lemonade's or the Ollama box's address
   is refused. Saved in `config.json` (`"providers"`, owner-only, other keys kept); the key is never shown again or
   sent to the page, and moving a provider to a new address drops its key. Each one is checked every minute
-  (Working / Check failed). Every change also goes to Notices. Sending jobs to added providers comes next; for now
-  they are set up and checked.
+  (Working / Check failed). Every change also goes to Notices.
+- **Queue jobs on an added server (off by default):** tick **Give it queue jobs** on a local provider (this PC, the
+  home network or Tailscale; a cloud one can't have it) and it helps the queue: it takes chat and code jobs when
+  nothing local fits them, or when they have waited 1 minute without a start here. One job at a time per server,
+  always with the first model in its list: the queue never asks it to load or switch a model. It never gets code
+  reviews, tools jobs (or a job in a chain that used tools) or images. A server on this PC itself (127.0.0.1 or
+  localhost) shares this PC's lane, so it runs only while that lane is free. Local only doesn't block it: it is on
+  your own network. If it doesn't answer, the job goes back to waiting and only that server's lane pauses. Its
+  handoff note is a plain one (no second call). A job can also be pointed at one of its models from the dashboard's
+  model picker, or by a sender with `model: "prov-<id>/<model>"`; then it waits for that server only. The top bar
+  shows a chip for each such server (idle, working, not answering), and Stats lists its jobs under its name.
 - **Local models (Settings page):** for each job type (not Review: reviews never run locally), the local models
   AI Model Lab passes for it, on Strata, Lemonade and the Ollama box, with their score. Switch a model off to keep
   those jobs away from it; drag (or use the arrows) to set the preference. The order is a preference, not a fallback:
