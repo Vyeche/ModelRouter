@@ -899,6 +899,10 @@ h2 { margin: 0 0 10px; font-size: .95rem; font-weight: 600; color: var(--text); 
 .filters { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; margin: -4px 0 12px; font-size: .82rem; }
 .filters:empty { display: none; }
 .filter { display: inline-flex; gap: 6px; align-items: center; }
+.filter input { font: inherit; color: var(--text); background: var(--panel-2); border: 1px solid var(--line-2);
+  border-radius: 8px; padding: 4px 8px; width: 220px; max-width: 100%; }
+.filter.search { flex: 1 1 260px; max-width: 340px; } .filter.search input { flex: 1; min-width: 0; }
+.match-n { margin: 0 0 10px; }
 .filter select { font: inherit; color: var(--text); background: var(--panel-2); border: 1px solid var(--line-2);
   border-radius: 8px; padding: 4px 8px; max-width: 220px; }
 .tab[aria-selected="true"] { color: var(--text); border-bottom-color: var(--accent); }
@@ -1397,7 +1401,7 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
 #tip.show { opacity: 1; transform: none; }
 @media (max-width: 640px) { .views a { padding: 4px 9px; min-height: 44px; display: inline-flex; align-items: center; }
   .lonly { min-height: 44px; }
-  .tab, .range button, .filter select, .linkish, .filters .link, .empty .link { min-height: 44px; }
+  .tab, .range button, .filter select, .filter input, .linkish, .filters .link, .empty .link { min-height: 44px; }
   .linkish, .filters .link, .empty .link { display: inline-flex; align-items: center; }
   .kpi .val { font-size: 1.3rem; }
   .minis { grid-template-columns: repeat(2, minmax(0, 1fr)); } .mini:nth-child(4) { border-left: 1px solid var(--line); }
@@ -1645,7 +1649,14 @@ model-router batch result &lt;job id&gt;</pre>
 "use strict";
 const $ = (id) => document.getElementById(id);
 const OPEN = new Set(["waiting", "running"]);
-let filt = {who: "", status: ""};          // the queue list's filter, kept in the hash: #all&who=X&status=failed
+const noFilt = () => ({who: "", status: "", type: "", model: "", task: "", q: ""});
+let filt = noFilt();                       // the queue list's filter, kept in the hash: #all&who=X&status=failed&type=cloud&q=words
+const filtOn = () => Object.values(filt).some(Boolean);
+// What kind of model answered (or is answering) a job.
+const MODEL_TYPE = {pc: "This PC", ollama: "Ollama box", spare: "Added server", cloud: "Cloud"};
+const typeOf = (j) => { const s = j.ran_on && j.ran_on.server;
+  return s === "nvidia" ? "cloud" : s === "provider" ? "spare" : s === "ollama" ? "ollama" : s ? "pc" : ""; };
+const modelOf = (j) => (j.ran_on && j.ran_on.model) || "";
 let tipFor = null, view = "queue", data = null, tab = "active", openIds = new Set(), lastOk = 0, timer = null;
 
 function el(tag, attrs, ...kids) {
@@ -1870,10 +1881,16 @@ function renderTabs() {
 }
 let lastFilt = null;
 function renderFilters() {
-  const box = $("filters"), fk = filt.who + "|" + filt.status;
+  const box = $("filters"), fk = JSON.stringify(filt);
   if (fk !== lastFilt) {       // say it when the filter changes, not on every redraw
-    if (lastFilt !== null) $("sr").textContent = filt.who || filt.status ? "Showing filtered jobs." : "Showing all jobs.";
+    if (lastFilt !== null) $("sr").textContent = filtOn() ? "Showing " + data.jobs.filter(inTab).length + " matching jobs." : "Showing all jobs.";
     lastFilt = fk;
+  }
+  const search = box.querySelector("input");
+  if (search && search === document.activeElement) {       // someone is typing: keep the box, only show or hide Clear
+    const clear = box.querySelector('[data-k="filter:clear"]');
+    if (clear) clear.hidden = !filtOn();
+    return;
   }
   // A list is open: leave it alone, unless its choice just changed (then redraw once, so Clear filter shows).
   if (box.contains(document.activeElement) && document.activeElement.tagName === "SELECT" && !document.activeElement.dataset.changed) return;
@@ -1883,12 +1900,35 @@ function renderFilters() {
     el("select", {"data-k": "filter:" + k, "aria-label": "Show jobs " + name, onchange: (e) => { e.target.dataset.changed = "1"; setFilter(k, e.target.value); }},
       el("option", {value: "", text: all, selected: !filt[k] ? "" : null}),
       ...items.map(v => el("option", {value: v, text: v, selected: filt[k] === v ? "" : null}))));
-  box.replaceChildren(pick("who", "From", "every caller", whos, "from one caller"),
+  const types = Object.keys(MODEL_TYPE).filter(t => t === filt.type || data.jobs.some(j => typeOf(j) === t));
+  const models = [...new Set(data.jobs.filter(j => !filt.type || typeOf(j) === filt.type).map(modelOf).filter(Boolean)
+    .concat(filt.model ? [filt.model] : []))].sort();
+  const tasks = [...new Set(data.jobs.map(j => j.task).filter(Boolean).concat(filt.task ? [filt.task] : []))].sort();
+  const named = (k, label, all, items, name, text) => { const p = pick(k, label, all, items, name);
+    for (const o of p.querySelectorAll("option")) if (o.value) o.textContent = text(o.value);
+    return p; };
+  box.replaceChildren(
+    el("label", {class: "filter search"}, el("span", {class: "k", text: "Search"}),
+      el("input", {type: "search", "data-k": "filter:q", value: filt.q, maxlength: "80", placeholder: "model, task, caller, words…",
+        "aria-label": "Search jobs by model, task, caller, description or text", autocomplete: "off", spellcheck: "false",
+        oninput: (e) => { filt.q = e.target.value; render(true); }})),
+    named("type", "Model type", "any", types, "answered by one type of model", (v) => MODEL_TYPE[v]),
+    pick("model", "Model", "any", models, "answered by one model"),
+    named("task", "Kind", "any", tasks, "of one kind", (v) => TASK_NAME[v] || v),
+    pick("who", "From", "every caller", whos, "from one caller"),
     pick("status", "Status", "any", statuses, "with one status"),
-    ...(filt.who || filt.status ? [el("button", {class: "link", type: "button", "data-k": "filter:clear", text: "Clear filter",
-      onclick: () => { filt = {who: "", status: ""}; render(true); }})] : []));
+    el("button", {class: "link", type: "button", "data-k": "filter:clear", text: "Clear filter", hidden: filtOn() ? null : "",
+      onclick: () => { filt = noFilt(); render(true); }}));
 }
-const filtered = (j) => (!filt.who || shortWho(j.who) === filt.who) && (!filt.status || j.status === filt.status);
+// Every word typed must be somewhere in the job: its model, where it ran, its kind, caller, description, text or id.
+const hay = (j) => [j.id, j.who, j.status, j.task, j.description, modelOf(j), MODEL_TYPE[typeOf(j)], j.ran_on && j.ran_on.server,
+  j.ran_on && j.ran_on.name, j.waiting_for, j.difficulty, j.prompt, j.answer, j.error].filter(Boolean).join(" ").toLowerCase();
+const filtered = (j) => (!filt.who || shortWho(j.who) === filt.who) && (!filt.status || j.status === filt.status)
+  && (!filt.type || typeOf(j) === filt.type) && (!filt.model || modelOf(j) === filt.model) && (!filt.task || j.task === filt.task)
+  && (!filt.q.trim() || (h => filt.q.toLowerCase().split(/\s+/).filter(Boolean).every(w => h.includes(w)))(hay(j)));
+const inTab = (j) => (tab === "all" || (tab === "active") === OPEN.has(j.status)) && filtered(j);
+const filtText = () => [filt.q.trim() && '"' + filt.q.trim() + '"', filt.type && MODEL_TYPE[filt.type], filt.model, filt.task && (TASK_NAME[filt.task] || filt.task),
+  filt.who && "from " + filt.who, filt.status].filter(Boolean).join(", ");
 
 const VERB = {cancel: "cancel", top: "move", up: "move", down: "move", bottom: "move", retry: "run again"};
 async function act(id, action, btn) {
@@ -2255,14 +2295,16 @@ function renderJobs(force) {
 }
 function fillJobs(box) {
   box.replaceChildren();
-  const list = data.jobs.filter(j => (tab === "all" || (tab === "active") === OPEN.has(j.status)) && filtered(j));
-  if (!list.length && (filt.who || filt.status)) {
-    box.append(el("div", {class: "empty"}, "No jobs here match the filter (" +
-      [filt.who && "from " + filt.who, filt.status && filt.status].filter(Boolean).join(", ") + "). ",
+  const list = data.jobs.filter(inTab);
+  if (!list.length && filtOn()) {
+    const other = data.jobs.filter(filtered).length;      // matches in the other lists
+    box.append(el("div", {class: "empty"}, "No jobs here match the filter (" + filtText() + "). ",
+      other ? other + (other === 1 ? " job matches" : " jobs match") + " in All. " : "",
       el("button", {class: "link", type: "button", "data-k": "filter:clear-empty", text: "Clear filter",
-        onclick: () => { filt = {who: "", status: ""}; render(true); }})));
+        onclick: () => { filt = noFilt(); render(true); }})));
     return;
   }
+  if (filtOn()) box.append(el("p", {class: "side match-n", text: list.length + (list.length === 1 ? " job matches " : " jobs match ") + filtText() + "."}));
   if (!list.length) {
     box.append(tab === "active"
       ? el("div", {class: "empty"}, "Nothing waiting or running. Jobs arrive from chats (the model-router ",
@@ -2507,13 +2549,16 @@ function fromHash() {
   const [h, q] = location.hash.slice(1).split(/&(.*)/s), p = new URLSearchParams(q || "");
   if (h === "stats" || h === "help" || h === "notices" || h === "settings") view = h;
   else { view = "queue"; tab = (h === "finished" || h === "all") ? h : "active";
-    filt = {who: (p.get("who") || "").slice(0, 80), status: FILTER_STATUS.includes(p.get("status")) ? p.get("status") : ""}; }
+    filt = {who: (p.get("who") || "").slice(0, 80), status: FILTER_STATUS.includes(p.get("status")) ? p.get("status") : "",
+      type: p.get("type") in MODEL_TYPE ? p.get("type") : "", model: (p.get("model") || "").slice(0, 120),
+      task: (p.get("task") || "").slice(0, 20), q: (p.get("q") || "").slice(0, 80)}; }
 }
 const FILTER_STATUS = ["waiting", "running", "done", "failed", "cancelled", "expired", "refused"];
 function filterHash() {
   const p = new URLSearchParams();
   if (filt.who) p.set("who", filt.who);
   if (filt.status) p.set("status", filt.status);
+  for (const k of ["type", "model", "task", "q"]) if (filt[k]) p.set(k, filt[k]);
   return p.toString();
 }
 function setFilter(k, v) { filt[k] = v; render(true); }
