@@ -840,7 +840,7 @@ def waiting_for(job, policy, qs=None, short=False):
                        + (f", or sooner once {qs['cloud_spill']} jobs are ahead of it for this PC" if qs["cloud_spill"] else ""))
                  if qs["cloud_parallel"]
                  else "; the cloud is turned off in the queue's settings")
-    if cloud_first(job, short) and qs["cloud_parallel"]:
+    if cloud_first(job, short) and qs["cloud_parallel"] and job.get("cloud_not_before", 0) <= time.time():
         what += " (Strata's model is short of memory right now, so this job goes to the cloud first)"
     return what
 
@@ -1078,7 +1078,10 @@ def dispatch():
                 return True
             if gate_busy and to_nas():       # someone else has Strata: don't queue behind them if the Ollama box can do it
                 continue
-            skip_pc = cloud_first(job, short) and qs["cloud_parallel"] and cloud_models(job.get("task"), policy, qs, job)
+            # Only while the cloud can take it soon: not for a job told to wait before its next cloud try (it would sit
+            # for up to 6 hours). A full cloud lane is fine to wait for: its slots free up in minutes.
+            skip_pc = (cloud_first(job, short) and qs["cloud_parallel"] and job.get("cloud_not_before", 0) <= now
+                       and cloud_models(job.get("task"), policy, qs, job))
             if qs["pc"] and not busy_local and job.get("not_before", 0) <= now and not skip_pc:
                 # A job that prefers Lemonade runs on Strata unless a Lemonade turn is planned (lemonade_plan).
                 # Hold a Lemonade-preferring job up to collect_s for a batch to form, but only while a turn could

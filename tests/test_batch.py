@@ -1329,6 +1329,8 @@ class Dashboard(unittest.TestCase):
             self.assertIn("short of memory", bq.waiting_for(job, pol, qs, short=True))
             self.assertNotIn("short of memory", bq.waiting_for(job, pol, qs, short=False))
             self.assertNotIn("short of memory", bq.waiting_for({"fits": {"big": 80}}, pol, qs, short=True))
+            later = dict(job, cloud_not_before=time.time() + 3600)                # its cloud tries all failed
+            self.assertNotIn("short of memory", bq.waiting_for(later, pol, qs, short=True))
         finally:
             bq.cloud_models = old
         p = bq.mem_pressure()
