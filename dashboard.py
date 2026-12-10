@@ -582,7 +582,6 @@ h1 { margin: 0; font-size: 1.2rem; font-weight: 600; letter-spacing: -.01em; }
 .fresh { font-size: .82rem; color: var(--faint); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .fresh.stale { color: var(--bad); }
 body.stale main, body.stale .servers { opacity: .55; filter: saturate(.4); transition: opacity .3s, filter .3s; }
-body.stale main button { pointer-events: none; }
 
 main { max-width: 1240px; margin: 0 auto; padding: 24px 24px 64px; display: grid; gap: 28px;
   grid-template-columns: minmax(0, 1fr) 340px; align-items: start; }
@@ -1094,7 +1093,7 @@ function cloudChip() {
   const next = order.find(m => !(m in skips)) || null;
   const running = data.jobs.filter(j => j.status === "running" && j.ran_on && j.ran_on.server === "nvidia");
   const waiting = data.jobs.filter(j => j.status === "waiting" && j.cloud_ok).length;
-  const limit = data.settings ? data.settings.cloud_parallel : null;
+  const limit = data.settings && Number.isInteger(data.settings.cloud_parallel) ? data.settings.cloud_parallel : null;
   const prov = next ? (PROVIDER[next.split("/")[0]] || next.split("/")[0]) : "";
   const model = next ? next.split("/").pop() : "";
   let cls = "srv cloud", state;
@@ -1104,7 +1103,7 @@ function cloudChip() {
   else { cls += " free"; state = "idle"; }
   return el("div", {class: cls,
       title: "The cloud: jobs whose sender allowed it (cloud_ok) go here when no local model fits or they have waited 5 minutes. " +
-        (limit === 0 ? "Turned off under Limits. " : "Up to " + limit + " at once (Limits). ") +
+        (limit === 0 ? "Turned off under Limits. " : limit ? "Up to " + limit + " at once (Limits). " : "") +
         (next ? "Tried first: " + next + ". " : "") +
         (running.length ? "Running now: " + running.map(j => j.description).join("; ") + ". " : "") +
         (waiting ? waiting + " waiting job" + (waiting > 1 ? "s allow" : " allows") + " the cloud." : "")},
@@ -1806,6 +1805,7 @@ function tick() {
                          : "The page refreshes every 4 seconds while it is open.";
   f.classList.toggle("stale", s > 15);
   document.body.classList.toggle("stale", s > 15);
+  for (const m of document.querySelectorAll("main")) m.inert = s > 15;   // no clicks or keys on out-of-date controls
 }
 function schedule() { clearInterval(timer); timer = setInterval(() => { if (!document.hidden) refresh(); else tick(); }, 4000); }
 document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
