@@ -129,7 +129,11 @@ The agent asks you for the machine-specific values; they stay in your config fil
 - **Cloud, only with `cloud_ok`.** The prompt and its files leave this PC, so the caller has to allow it per
   job. Such a job goes to the cloud when no local model fits it or after waiting without a local turn (5 minutes; change it at the start of the cloud chain on the Settings page,
   from no wait to 15 minutes). It goes sooner, to a free cloud slot, when a long line is waiting for this PC:
-  by default once 3 jobs are ahead of it (2, 3, 5 or never, under the same setting). It runs
+  by default once 3 jobs are ahead of it (2, 3, 5 or never, under the same setting). It also goes first, without
+  waiting, while a big Strata model (one with `need_ram_gb`) is short of memory: something else, such as a virtual
+  machine, keeps programs waiting for memory 10% of the time or more. That lasts until the 1-minute figure is back
+  under 2%, it posts a notice, and the job's "waiting for" text says so. Jobs without `cloud_ok` keep waiting, and
+  the model is never stopped or switched. It runs
   through `omp -p` with no tools, no project files, no session and a temp folder; omp keeps the keys. It tries
   `policy.json` `cloud.default` in order:
   NVIDIA Nemotron 3 Ultra → NVIDIA Kimi K3.1 Pro → NVIDIA Nemotron 3 Nano Omni → OpenRouter Nemotron 3 Ultra
