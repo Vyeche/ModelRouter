@@ -1872,7 +1872,7 @@ function modelChoice(j) {
           delete modelPick[j.id];
           if (d.id !== j.id) { delete modelPick[d.id]; openIds.add(d.id); flashId = d.id; }
         } catch (err) { actionError("Couldn't change the model: " + err.message); }
-        await refresh(); flashId = null;          // the new job flashes once, not on every redraw
+        try { await refresh(); } finally { flashId = null; }   // the new job flashes once, not on every redraw
       }});
   return el("div", {class: "override", onclick: (e) => e.stopPropagation()},
     el("h3", {text: open ? "Model for the next try" : "Run again on a model you choose"}),
