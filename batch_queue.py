@@ -215,11 +215,20 @@ def stats_line(job):
             "handed_back": bool(job.get("provider_skipped")), "context": job.get("context"),
             "tok_s": (job.get("prov_live") or {}).get("tok_s") if ran.get("server") == "provider" else None,
             "rating": (job.get("rating") or {}).get("score"), "rating_reason": (job.get("rating") or {}).get("reason"),
-            "difficulty": job.get("difficulty"), "difficulty_by": job.get("difficulty_by"),
+            "difficulty": job.get("difficulty") or _level_now(job), "difficulty_by": job.get("difficulty_by") or "guess",
             # The second look at a helper's answer (fixed words only), so later marks can score the look itself.
             "look": _look_word(job), "checks": ",".join((job.get("second_look") or {}).get("checks") or []) or None,
             "draft_server": _draft(job).get("server"), "draft_model": _draft(job).get("model"),
             "draft_kept": bool((job.get("draft") or {}).get("kept"))}
+
+
+def _level_now(job):
+    """The level for a job from before levels existed, worked out from the job as it is kept (None once the
+    prompt is gone)."""
+    if not isinstance(job.get("prompt"), str) or not job["prompt"]:
+        return None
+    return mr.difficulty(job["prompt"], job.get("context"), job.get("task"), job.get("think"), job.get("yesno"),
+                         job.get("max_tokens"), len(job.get("images") or []))[0]
 
 
 def _look_word(job):
@@ -281,7 +290,8 @@ HELD_BACK_S = 900        # a job is kept from a poorly marked helper this long; 
 
 
 def weak_models(records=None, now=None):
-    """{(server, model, task): (average, marks)} for models whose own marks on one kind of job are poor: at least
+    """{(server, model, task): (average, marks)} for models whose own marks on one kind of job are poor, and
+    {(server, model, task, level): ...} for one kind of job at one difficulty level: at least
     MARKS_MIN marks in the last MARKS_DAYS days averaging under MARKS_BELOW. The queue's own senders gave them
     (rate). They only ever hold a helper lane back (held_back); they never make a model fit a job."""
     now = now or time.time()
@@ -294,6 +304,8 @@ def weak_models(records=None, now=None):
         if isinstance(t, (int, float)) and now - t > MARKS_DAYS * 86400:
             continue
         marks.setdefault((r.get("server"), r["model"], r.get("task")), []).append(r["rating"])
+        if r.get("difficulty") in mr.DIFFICULTIES:       # the same, for jobs of one level: (server, model, task, level)
+            marks.setdefault((r.get("server"), r["model"], r.get("task"), r["difficulty"]), []).append(r["rating"])
     return {k: (round(sum(v) / len(v), 1), len(v)) for k, v in marks.items()
             if len(v) >= MARKS_MIN and sum(v) / len(v) < MARKS_BELOW}
 
@@ -316,7 +328,8 @@ def held_back(weak, server, model, job, qs, policy):
     model the sender or the dashboard named for the job."""
     if not weak or not qs.get("learn") or (job.get("override") or {}).get("where"):
         return False
-    hit = weak.get((server, model, job.get("task")))
+    # poor at this kind of job, or at this kind of job at this level (hard code jobs, say)
+    hit = weak.get((server, model, job.get("task"))) or weak.get((server, model, job.get("task"), job.get("difficulty")))
     if not hit or not other_route(job, qs, policy):
         return False
     if time.time() - (job.get("created") or 0) > HELD_BACK_S:
@@ -328,6 +341,29 @@ def held_back(weak, server, model, job, qs, policy):
         # once per model, dismissed or not: dismissing it must not bring it straight back
         notify("marks", f"{server}/{model}", f"average mark {hit[0]} of 10 from {hit[1]} {job.get('task') or 'general'} "
                "jobs: those jobs now go to another model when one can take them (Limits: Learn from marks)")
+    return True
+
+
+def past_pc(weak, state, job, qs, policy):
+    """True when marks say the model loaded on this PC does this kind of job at this difficulty level badly, and
+    the job's sender already allowed the cloud: the job then goes to the cloud at once instead of to this PC.
+    Only with "Learn from marks" and "Past this PC on poor marks" both on; never for a job with a named model,
+    images or tools, never with Local only on, and only while the cloud can really take it now."""
+    if not weak or not qs.get("learn") or not qs.get("learn_pc") or job.get("override"):
+        return False
+    if not job.get("cloud_ok") or job.get("images") or job.get("tools") or job.get("tool_groups") or qs.get("local_only") \
+            or job.get("cloud_given_up") or job.get("cloud_not_before", 0) > time.time():
+        return False
+    server, model = state.get("server"), state.get("model_id")
+    hit = weak.get((server, model, job.get("task"), job.get("difficulty")))
+    if not hit or not cloud_cap(qs) or not cloud_models(job.get("task"), policy, qs, job):
+        return False
+    if f"{server}/{model}/{job.get('difficulty')}" not in _marks_said:
+        _marks_said.add(f"{server}/{model}/{job.get('difficulty')}")
+        if not any(n.get("kind") == "marks" and n.get("model") == f"{server}/{model}" for n in notices()):
+            notify("marks", f"{server}/{model}", f"average mark {hit[0]} of 10 from {hit[1]} {job.get('difficulty')} "
+                   f"{job.get('task') or 'general'} jobs: such jobs that allow the cloud now go there first "
+                   "(Limits: Past this PC on poor marks)")
     return True
 
 
@@ -686,7 +722,7 @@ SETTINGS_DEFAULTS = {"cloud_parallel": CLOUD_PARALLEL, "pc": True, "ollama": Tru
                      "cloud_wait": CLOUD_TIMEOUT, "chains": {}, "models": [], "local": {}, "cloud_after": CLOUD_AFTER_S,
                      "cloud_spread": True, "cloud_rounds": 3, "cloud_spill": 3, "cloud_ctx": {},
                      "local_only": False, "spare": False, "learn": True,
-                     "second_look": True, "redo": False}
+                     "second_look": True, "redo": False, "learn_pc": False}
 CLOUD_ROUNDS = (0, 1, 2, 3, 5, 10)    # times the whole cloud chain is tried for one job; 0 = no limit
 CLOUD_AFTERS = (0, 60, 120, 300, 600, 900)     # how long a job that allows the cloud waits for a local model first
 CLOUD_CTXS = (8192, 16384, 32768, 65536, 131072, 262144, 1048576)   # the Settings page's context sizes to pick from
@@ -799,7 +835,7 @@ def queue_settings():
     c = saved.get("cloud_parallel")
     if isinstance(c, int) and not isinstance(c, bool) and 0 <= c <= CLOUD_MAX:
         s["cloud_parallel"] = c
-    for k in ("pc", "ollama", "codex", "opencode", "cloud_spread", "local_only", "spare", "learn", "second_look", "redo"):
+    for k in ("pc", "ollama", "codex", "opencode", "cloud_spread", "local_only", "spare", "learn", "second_look", "redo", "learn_pc"):
         if isinstance(saved.get(k), bool):
             s[k] = saved[k]
     r = saved.get("cloud_rounds")
@@ -840,7 +876,8 @@ SETTING_NAMES = {"cloud_parallel": "Cloud jobs at once", "pc": "This PC's lane",
                  "cloud_spread": "Spreading cloud jobs", "cloud_rounds": "Cloud retries", "models": "Added cloud models",
                  "chains": "Cloud chains", "local": "Local model order", "cloud_ctx": "Cloud context sizes",
                  "local_only": "Local only (privacy)", "spare": "Spare servers", "learn": "Learning from marks",
-                 "second_look": "Second look at helper answers", "redo": "Redo answers that fail the second look"}
+                 "second_look": "Second look at helper answers", "redo": "Redo answers that fail the second look",
+                 "learn_pc": "Sending jobs past this PC on poor marks"}
 
 
 def _history_path():
@@ -932,7 +969,7 @@ def _change_settings(changes):
         if k == "cloud_parallel":
             if isinstance(v, bool) or not isinstance(v, int) or not 0 <= v <= CLOUD_MAX:
                 raise ValueError(f"cloud jobs at once must be a whole number from 0 to {CLOUD_MAX}")
-        elif k in ("pc", "ollama", "codex", "opencode", "cloud_spread", "local_only", "spare", "learn", "second_look", "redo"):
+        elif k in ("pc", "ollama", "codex", "opencode", "cloud_spread", "local_only", "spare", "learn", "second_look", "redo", "learn_pc"):
             if not isinstance(v, bool):
                 raise ValueError(f"{k} must be on or off")
         elif k == "chains":
@@ -1767,6 +1804,8 @@ def dispatch():
             # for up to 6 hours). A full cloud lane is fine to wait for: its slots free up in minutes.
             skip_pc = (cloud_first(job, short) and cloud_cap(qs) and job.get("cloud_not_before", 0) <= now
                        and cloud_models(job.get("task"), policy, qs, job))
+            past = not skip_pc and past_pc(weak, state, job, qs, policy)     # marks: this PC is poor at such jobs
+            skip_pc = skip_pc or past
             if qs["pc"] and not busy_local and job.get("not_before", 0) <= now and not skip_pc:
                 # A job that prefers Lemonade runs on Strata unless a Lemonade turn is planned (lemonade_plan).
                 # Hold a Lemonade-preferring job up to collect_s for a batch to form, but only while a turn could
@@ -1780,9 +1819,9 @@ def dispatch():
                     local = _spawn(job["id"], here[0], here[1], here[2])
                     busy_local = True
                     continue
-            if to_nas():
+            if not past and to_nas():        # past: marks send it to the cloud, not to a smaller helper
                 continue
-            if to_provider():
+            if not past and to_provider():
                 continue
             if job.get("cloud_ok") and not job.get("images") and not job.get("tools") and not job.get("cloud_given_up") \
                     and cloud_busy < cloud_cap(qs) \

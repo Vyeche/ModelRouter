@@ -1460,6 +1460,8 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
         <select id="lim-spare" data-k="spare" hidden><option value="1">1 each</option><option value="0">Off</option></select>
         <label for="lim-learn">Learn from marks <button class="info" type="button" data-tip="Chats mark answers from 1 to 10. While this is on, a helper model (the Ollama box or a spare server) whose marks for one kind of job average under 4 of 10, over at least 5 jobs, stops getting that kind of job when another model can take it. A notice says when that happens." aria-label="About Learn from marks: Chats mark answers from 1 to 10. While this is on, a helper model (the Ollama box or a spare server) whose marks for one kind of job average under 4 of 10, over at least 5 jobs, stops getting that kind of job when another model can take it. A notice says when that happens."><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M8 7.2v4M8 4.9v.1"/></svg></button></label>
         <select id="lim-learn" data-k="learn"><option value="1">On</option><option value="0">Off</option></select>
+        <label for="lim-lpc">Past this PC on poor marks <button class="info" type="button" data-tip="While this is on, a job that already allows the cloud skips this PC and goes to the cloud at once, when marks say the model loaded here does that kind of job at that difficulty badly (5 or more marks in 30 days, average under 4). It uses more of the cloud allowance. Jobs that don't allow the cloud are never moved." aria-label="About sending jobs past this PC">i</button></label>
+        <select id="lim-lpc" data-k="learn_pc"><option value="0">Off</option><option value="1">On</option></select>
         <label for="lim-look">Second look <button class="info" type="button" data-tip="When a helper model (the Ollama box or a spare server) answers, the model on this PC is asked one short question: does this answer do the job and is it complete? It does not check facts. A fail is shown with the answer. Both texts stay on this PC." aria-label="About the second look">i</button></label>
         <select id="lim-look" data-k="second_look"><option value="1">On</option><option value="0">Off</option></select>
         <label for="lim-redo">Redo failed answers <button class="info" type="button" data-tip="While this is on, a helper's answer that fails the second look is done again by a stronger model: this PC first, the cloud only if the job allows it. If none takes it within 10 minutes, the first draft is kept and says so." aria-label="About redoing failed answers">i</button></label>
@@ -2382,7 +2384,7 @@ function renderLimits() {
   }
   const want = {cloud_parallel: String(s.cloud_parallel), pc: s.pc ? "1" : "0", ollama: s.ollama ? "1" : "0", spare: s.spare ? "1" : "0",
     cloud_wait: String(s.cloud_wait), codex: s.codex ? "1" : "0", opencode: s.opencode ? "1" : "0", learn: s.learn === false ? "0" : "1",
-    second_look: s.second_look === false ? "0" : "1", redo: s.redo ? "1" : "0"};
+    second_look: s.second_look === false ? "0" : "1", redo: s.redo ? "1" : "0", learn_pc: s.learn_pc ? "1" : "0"};
   for (const sel of document.querySelectorAll(".limits select")) {
     if (sel === document.activeElement || sel.disabled) continue;    // don't move a control someone is using
     sel.value = want[sel.dataset.k];
