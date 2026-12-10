@@ -1309,7 +1309,7 @@ def run_ollama(job, model_id):
         raise Retry(f"the Ollama box answered HTTP {e.code}") from None
     except (urllib.error.URLError, TimeoutError) as e:
         raise Retry(f"the Ollama box is not answering ({getattr(e, 'reason', e)})") from None
-    return clean((out.get("choices") or [{}])[0].get("message", {}).get("content")), model_id
+    return _cut(out, clean((out.get("choices") or [{}])[0].get("message", {}).get("content"))), model_id
 
 
 def run_lemonade(job, model_id, think, inside_turn=None):
@@ -1365,7 +1365,21 @@ def _ask_lemonade(job, model_id, think, text, content, timeout):
         raise RuntimeError(f"Lemonade answered HTTP {e.code}") from None
     except (urllib.error.URLError, TimeoutError) as e:
         raise Retry(f"Lemonade is not answering ({getattr(e, 'reason', e)})") from None
-    return clean((out.get("choices") or [{}])[0].get("message", {}).get("content"))
+    return _cut(out, clean((out.get("choices") or [{}])[0].get("message", {}).get("content")))
+
+
+class Cut(str):
+    """An answer the model stopped because it ran out of room (max_tokens): kept, but marked incomplete."""
+
+
+def _cut(out, text):
+    """text as a Cut when an OpenAI-style reply says it stopped for length."""
+    reason = ((out.get("choices") or [{}])[0] or {}).get("finish_reason") if isinstance(out, dict) else None
+    return Cut(text or "") if reason == "length" and text else text
+
+
+CUT_NOTE = ("cut off: the model ran out of room (max_tokens), so the answer is incomplete; "
+            "resubmit with a larger max_tokens")
 
 
 def _skips_path():
@@ -1651,6 +1665,8 @@ def cloud_answer(model, out):
                 used = (m.get("provider", "nvidia") + "/" + m["model"]) if m.get("model") else model
                 why = m.get("errorMessage") or ("" if m.get("stopReason") in ("stop", "length", None)
                                                 else f"stopped: {m.get('stopReason')}")
+                if m.get("stopReason") == "length" and answer:
+                    answer = Cut(answer)
     if not why and ERROR_REPLY.match(answer or ""):      # some providers send their error as the reply's text
         why, answer = _limit_why(answer.strip()[:300]), ""
     return answer, used, why
@@ -1843,7 +1859,7 @@ def run_cloud(job):
                 _notice_for(model, f"nothing came back for {wait // 60} min", timed_out=True)
                 continue
             answer, used, why = cloud_answer(model, out)
-            answer = clean(answer)
+            answer = Cut(clean(answer)) if isinstance(answer, Cut) else clean(answer)
             if answer and not why:
                 if used != model:
                     notes.append(f"asked {model}, {used} answered")
@@ -1910,7 +1926,17 @@ def _run(job_id, where, model_id, think, inside_turn=None):
             answer, used, notes = run_cloud(job)
         if not answer:
             raise RuntimeError(EMPTY)
-        ran_on = {"server": where, "model": used, "notes": notes}
+        if isinstance(answer, Cut) and where != "nvidia" and asked.get("cloud_ok") and not asked.get("tools") \
+                and not asked.get("images") and asked.get("task") != "review":
+            # Cut off locally and the cloud is allowed: let the cloud do it whole; keep this part meanwhile.
+            update(job_id, status="waiting", pid=None, ran_on=None, fits={}, not_before=0, cloud_not_before=0,
+                   partial_answer=str(answer)[:20000],
+                   last_retry=f"{where}/{model_id} ran out of room (cut off); handed to the cloud")
+            return 0
+        notes = list(notes)
+        if isinstance(answer, Cut):
+            notes.append(CUT_NOTE)
+        ran_on = {"server": where, "model": used, "notes": notes, "truncated": isinstance(answer, Cut) or None}
         want_note = not asked.get("yesno")
         update(job_id, status="done", answer=answer, finished=time.time(), ran_on=ran_on, handoff_pending=want_note)
         if want_note:
@@ -2066,6 +2092,8 @@ def describe(job):
     ro = job.get("ran_on") or {}
     if job.get("status") == "done" and ro:
         head += f", answered by {ro.get('model')} on {ro.get('server')}"
+        if ro.get("truncated"):
+            head += "\n[CUT OFF: the model ran out of room, so this answer is incomplete. Resubmit with a larger max_tokens.]"
     lines = [head]
     if job.get("continue_from"):
         lines.append(f"[step {job.get('step', 2)} of chain {job.get('chain')}: continues job {job['continue_from']}]")

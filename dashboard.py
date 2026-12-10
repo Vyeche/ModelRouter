@@ -216,6 +216,14 @@ def stats(now=None):
     return value
 
 
+def _where_ran(r):
+    """Where a done job ran, for the Stats mix: cloud runs (one lane, "nvidia" inside) by the provider that answered."""
+    srv, model = r.get("server") or "?", str(r.get("model") or "")
+    if srv == "nvidia" and "/" in model and model.split("/")[0] in bq.CLOUD_PROVIDERS:
+        return model.split("/")[0]
+    return srv
+
+
 def stats_for(recs, now):
     """'How it's working': counts and medians over finished jobs, for the last 24 h, 7 days and all time.
     Refused jobs (code reviews and the like) are the policy working, so they aren't counted as failures."""
@@ -242,7 +250,7 @@ def stats_for(recs, now):
             "chains": sum((r.get("step") or 0) >= 2 for r in rs),
             "callers": len({r.get("who") for r in rs if r.get("who")}),
             "by_who": _mix(rs, lambda r: (r.get("who") or "?").replace(" (batch)", "")),
-            "by_server": _mix(done, lambda r: r.get("server") or "?"),
+            "by_server": _mix(done, _where_ran),
             "buckets": _buckets(rs, now, span, out["since"]),
         }
     return out
@@ -969,6 +977,7 @@ pre .nh.first { margin-top: 0; }
 .empty .last .link { color: var(--muted); text-decoration-color: var(--line-2); }
 .nbadge { display: inline-block; min-width: 18px; margin-left: 6px; padding: 0 5px; border-radius: 9px; background: var(--accent);
   color: #1a1a1a; font-size: .72rem; font-weight: 700; line-height: 18px; text-align: center; font-variant-numeric: tabular-nums; }
+[hidden] { display: none !important; }   /* hidden always wins over a display rule (grid, flex) */
 .nbadge[hidden] { display: none; }
 .set-sec { margin-top: 16px; }
 .set-sec .box-head { flex-wrap: wrap; gap: 10px; }
@@ -1697,8 +1706,13 @@ function actions(j) {
 
 function where(j) {
   if (j.status === "waiting") return j.waiting_for ? ["Waiting for", j.waiting_for, true] : ["Waiting for", "a model that fits", true];
-  if (j.ran_on && j.ran_on.server) return [j.status === "running" ? "Running on" : "Ran on",
-    (j.ran_on.model || "") + " (" + j.ran_on.server + ")"];
+  if (j.ran_on && j.ran_on.server) {
+    const m = j.ran_on.model || "", cloud = j.ran_on.server === "nvidia", pre = m.split("/")[0];
+    // Cloud runs share one lane (named "nvidia" inside); show the provider that answered.
+    const label = cloud ? (m.includes("/") ? m.slice(pre.length + 1) : m) + " (" + (PROVIDER[pre] || "cloud") + ")"
+      : m + " (" + j.ran_on.server + ")";
+    return [j.status === "running" ? "Running on" : "Ran on", label + (j.ran_on.truncated ? " · cut off" : "")];
+  }
   return null;
 }
 let flashId = null;
@@ -2637,7 +2651,8 @@ function renderStats() {
       el("ul", {class: "mixlist"}, ...items.map(([k, n], i) => el("li", {}, el("span", {class: "kd c" + (i % 6)}), el("span", {class: "nm", text: k, title: k}),
         el("span", {class: "n", text: String(n)}), el("span", {class: "pc", text: Math.round(100 * n / sum) + "%"})))));
   };
-  const SERVER = {strata: "Strata", lemonade: "Lemonade", ollama: "Ollama box", nvidia: "NVIDIA", openrouter: "OpenRouter"};
+  const SERVER = {strata: "Strata", lemonade: "Lemonade", ollama: "Ollama box", nvidia: "NVIDIA", openrouter: "OpenRouter",
+    codex: "Codex", opencode: "OpenCode", cloud: "Cloud"};
   mix(w.by_who || [], $("mix-who")); mix((w.by_server || []).map(([k, n]) => [SERVER[k] || k, n]), $("mix-srv"));
   $("st-foot").textContent = "Counts come from a ledger that keeps only numbers (never prompts or answers), plus the jobs still on this page. " +
     "Token counts are estimates (answer characters ÷ 4). Work handed off is real model time, not a measured saving against another way of working.";

@@ -303,6 +303,10 @@ The GIF and both screenshots use demo data.
     answer: the next model is tried. A model whose context turned out too small is skipped for jobs that long.
   - When a local model gives an empty answer (its thinking used the whole budget) and the cloud is allowed, the job
     goes to the cloud instead of failing.
+  - An answer cut off because the model ran out of room (max_tokens) is marked "cut off" in the job and in
+    `result`. A local one goes to the cloud when that's allowed (the part is kept meanwhile). Strata's replies come
+    through strata-gate, which doesn't say yet whether they were cut off.
+  - Cloud jobs show the provider that answered (NVIDIA, OpenRouter, Codex, OpenCode), and so does the Stats page.
 - **Model for one job:** open a job to choose the model its next try uses, local or cloud, or "Automatic". A local
   model still runs only once it is loaded (never a swap). A cloud model goes first, then the rest of the chain. If
   the sender didn't allow the cloud, you have to tick "Allow the cloud" first. A finished job runs again with the
