@@ -239,6 +239,22 @@ The GIF and both screenshots use demo data.
   jobs already running finish. With this PC off, jobs go to the Ollama box or the cloud (only jobs that allow it),
   or wait until it's back on. Saved in `~/.local/state/model-router/batch/settings.json`. Under it, the cloud
   models in the order they are tried (full names), and a line for any model sitting out after a failure.
+- **Cloud models are yours to set up:** none are in the repo. List them in `config.json`'s `"cloud"` (see
+  `config.example.json`): `models` per task, run through omp with your own API keys, and `backups` for Codex and
+  OpenCode, each signed in with its own CLI (`codex login`, `opencode auth login`). ModelRouter never sees a key or a
+  sign-in. With no cloud models set up, jobs that allow the cloud simply wait for a local model.
+- **Backup cloud models:** under Limits, **Codex** and **OpenCode** can be turned on (off by default; shown only
+  when installed). They are tried after the NVIDIA list, for jobs that allow the cloud, text only:
+  - Codex uses your own `codex` sign-in and runs inside a bubblewrap box (`bwrap` is required) that holds only the
+    system's programs, an empty home with Codex's own folder, and an empty work folder. Codex always has a shell, so
+    the box is what keeps your files from being sent.
+  - OpenCode runs through `opencode run` (its background service) as an agent with every tool off, using only free
+    models you list (pick ones whose provider doesn't keep or train on prompts).
+  - **Wait per cloud model** (2, 3, 5 or 10 minutes) is how long each cloud model gets before the next is tried.
+- **Notices:** a history of problems, with what to do: cloud models that need signing in, hit a usage or rate
+  limit, or time out, and jobs that failed. A sign-in or limit problem also pops up an alert on the page. The queue skips that model meanwhile
+  (30 minutes after a sign-in error; until a limit's retry time) and tries the next one. Kept in
+  `~/.local/state/model-router/batch/notices.json`, with the model and error only, never a job's text.
 - **Buttons per job:** waiting jobs have **Run next**, **Up**, **Down** and **Cancel** (the dispatcher takes waiting
   jobs in this order, among those the loaded model can run); running jobs have **Cancel**; finished jobs have
   **Run again** (submits a copy). It never switches models.

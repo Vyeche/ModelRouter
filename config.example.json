@@ -17,5 +17,16 @@
   "_docs_url": "The dashboard footer links here. Leave it out to hide the footer.",
   "evalkit_path": "~/Strata/tests/evalkit",
   "strata_terminal_path": "~/Strata/terminal",
-  "_strata_paths": "Strata's eval kit and terminal checkouts, for guided runs (guided_run.py)."
+  "_strata_paths": "Strata's eval kit and terminal checkouts, for guided runs (guided_run.py).",
+  "cloud": {
+    "models": {
+      "default": ["nvidia/nvidia/nemotron-3-ultra-550b-a55b", "nvidia/moonshotai/kimi-k3.1-pro"],
+      "review": ["nvidia/nvidia/nemotron-3-ultra-550b-a55b"]
+    },
+    "backups": {
+      "codex": ["codex/default"],
+      "opencode": ["opencode/opencode/deepseek-v4.1-flash-free"]
+    }
+  },
+  "_cloud": "Cloud models for jobs sent with cloud_ok; none are set up unless you list them here. models: per task (or default), tried in order, run through omp, which keeps your API keys (set them up in omp first). backups: tried after those when turned on under Limits on the dashboard. codex/default uses your own signed-in Codex CLI (codex login), inside a bubblewrap box (bwrap must be installed); codex/<model> picks a model. opencode/<provider>/<model> runs through your OpenCode (opencode auth login; its background service) with every tool off. Each CLI keeps its own sign-in; ModelRouter never sees it."
 }

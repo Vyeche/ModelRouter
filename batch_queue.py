@@ -91,7 +91,7 @@ CLOUD_TIMEOUT = int(os.environ.get("MODEL_ROUTER_CLOUD_TIMEOUT") or 300)
 CLOUD_PARALLEL = 2
 ID = re.compile(r"^[0-9a-f]{12}$")
 OPEN = ("waiting", "running")
-DEFAULT_CLOUD = ["nvidia/nvidia/nemotron-3-ultra-550b-a55b"]
+DEFAULT_CLOUD = []                 # cloud models are set up per machine, in config.json's "cloud"
 
 
 class Retry(Exception):
@@ -254,7 +254,14 @@ def cleanup():
 # ---------------------------------------------------------------- matching ----
 
 def _policy():
-    return mr.load_json(mr.POLICY)
+    """policy.json, with the cloud models from config.json's "cloud" (they aren't in the repo)."""
+    p = mr.load_json(mr.POLICY)
+    c = mr.config_cloud()
+    if c["models"]:
+        p["cloud"] = c["models"]
+    if c["backups"]:
+        p["cloud_backups"] = c["backups"]
+    return p
 
 
 TASKS_YOU_CAN_NAME = tuple(mr.TASKS)      # "review" only runs with cloud_ok (match)
@@ -347,7 +354,9 @@ def runnable_here(job, state, policy, fallback=False):  # noqa: D401
 
 
 CLOUD_MAX = 5                 # the most cloud jobs at once the dashboard offers
-SETTINGS_DEFAULTS = {"cloud_parallel": CLOUD_PARALLEL, "pc": True, "ollama": True}
+CLOUD_WAITS = (120, 180, 300, 600)  # how long the dashboard lets one cloud model think before trying the next
+SETTINGS_DEFAULTS = {"cloud_parallel": CLOUD_PARALLEL, "pc": True, "ollama": True, "codex": False, "opencode": False,
+                     "cloud_wait": CLOUD_TIMEOUT}
 
 
 def _settings_path():
@@ -369,9 +378,12 @@ def queue_settings():
     c = saved.get("cloud_parallel")
     if isinstance(c, int) and not isinstance(c, bool) and 0 <= c <= CLOUD_MAX:
         s["cloud_parallel"] = c
-    for k in ("pc", "ollama"):
+    for k in ("pc", "ollama", "codex", "opencode"):
         if isinstance(saved.get(k), bool):
             s[k] = saved[k]
+    w = saved.get("cloud_wait")
+    if isinstance(w, int) and not isinstance(w, bool) and w in CLOUD_WAITS:
+        s["cloud_wait"] = w
     return s
 
 
@@ -389,9 +401,12 @@ def _change_settings(changes):
         if k == "cloud_parallel":
             if isinstance(v, bool) or not isinstance(v, int) or not 0 <= v <= CLOUD_MAX:
                 raise ValueError(f"cloud jobs at once must be a whole number from 0 to {CLOUD_MAX}")
-        elif k in ("pc", "ollama"):
+        elif k in ("pc", "ollama", "codex", "opencode"):
             if not isinstance(v, bool):
                 raise ValueError(f"{k} must be on or off")
+        elif k == "cloud_wait":
+            if isinstance(v, bool) or v not in CLOUD_WAITS:
+                raise ValueError("the wait per cloud model must be one of " + ", ".join(f"{w // 60} min" for w in CLOUD_WAITS))
         else:
             raise ValueError(f"unknown setting: {k}")
         s[k] = v
@@ -428,9 +443,18 @@ def runnable_on_ollama(job, loaded, policy, fallback=False):
     return None
 
 
-def cloud_models(task, policy):
+def cloud_models(task, policy, qs=None, job=None):
+    """Cloud models in the order they are tried: the task's list, then the backups turned on under Limits
+    (Codex, OpenCode) that are installed here. Backups take text only, so a job with images skips them."""
     c = policy.get("cloud") or {}
-    return list(c.get(task or "default") or c.get("default") or DEFAULT_CLOUD)
+    order = list(c.get(task or "default") or c.get("default") or DEFAULT_CLOUD)
+    if job is not None and job.get("images"):
+        return order
+    qs = qs or queue_settings()
+    for k, models in (policy.get("cloud_backups") or {}).items():
+        if k in BACKENDS and qs.get(k) and backend_ready(k):
+            order += [m for m in models if m not in order]
+    return order
 
 
 def waiting_for(job, policy, qs=None):
@@ -459,7 +483,8 @@ def waiting_for(job, policy, qs=None):
     if not qs["pc"]:
         what += " (this PC is turned off in the queue's settings)"
     if job.get("cloud_ok") and not job.get("images"):
-        what += (f"; NVIDIA after {CLOUD_AFTER_S // 60} min" if qs["cloud_parallel"]
+        what += ("; no cloud model is set up (config.json \"cloud\")" if not cloud_models(job.get("task"), policy, qs, job)
+                 else f"; the cloud after {CLOUD_AFTER_S // 60} min" if qs["cloud_parallel"]
                  else "; the cloud is turned off in the queue's settings")
     return what
 
@@ -701,7 +726,8 @@ def dispatch():
                 continue
             if job.get("cloud_ok") and not job.get("images") and not job.get("tools") and cloud_busy < qs["cloud_parallel"] \
                     and job.get("cloud_not_before", 0) <= now and (
-                    job.get("fits") == {} or now - job.get("created", now) >= CLOUD_AFTER_S):
+                    job.get("fits") == {} or now - job.get("created", now) >= CLOUD_AFTER_S) \
+                    and cloud_models(job.get("task"), policy, qs, job):
                 cloud.append(_spawn(job["id"], "nvidia"))
                 cloud_busy += 1
                 continue
@@ -1098,6 +1124,8 @@ def _skip_for(err):
     code = int(m.group(1)) if m else 0
     if code in (404, 410):
         return 24 * 3600
+    if code == 401:
+        return 1800                     # needs signing in again: look again in half an hour
     if code == 429:
         ra = re.search(r"retry-after-ms=(\d+)", err)
         return min(int(ra.group(1)) / 1000, 24 * 3600) if ra else 3600
@@ -1114,9 +1142,214 @@ CLOUD_SYSTEM = ("You are a careful assistant answering one self-contained task. 
                 "directly without preamble.")
 
 
-def _stream_omp(cmd, text, workdir, on_event):
-    """Run omp, feeding it the prompt and reading its JSON events as they come (for live progress).
-    Returns (stdout, stderr, timed_out); stops it after CLOUD_TIMEOUT."""
+BACKENDS = ("codex", "opencode")    # backup cloud CLIs; everything else goes through omp
+
+
+def backend_of(model):
+    k = model.split("/", 1)[0]
+    return k if k in BACKENDS else "omp"
+
+
+def codex_cmd():
+    return os.environ.get("MODEL_ROUTER_CODEX") or shutil.which("codex") or "codex"
+
+
+def opencode_cmd():
+    return os.environ.get("MODEL_ROUTER_OPENCODE") or shutil.which("opencode") or "opencode"
+
+
+def _have(cmd):
+    return bool(shutil.which(cmd)) or os.path.isfile(cmd)
+
+
+def backend_ready(k):
+    """Is this backup installed here? Codex also needs bubblewrap: it never runs outside its box."""
+    if k == "codex":
+        return _have(codex_cmd()) and _have("bwrap")
+    if k == "opencode":
+        return _have(opencode_cmd())
+    return False
+
+
+def codex_home():
+    return os.environ.get("CODEX_HOME") or os.path.join(os.path.expanduser("~"), ".codex")
+
+
+def codex_box():
+    """bubblewrap arguments for Codex. Codex is an agent with a shell and no way to turn it off, so it runs in a box
+    that holds only the system's programs, an empty home with Codex's own folder (its sign-in), and an empty work
+    folder: whatever it tries to read, no file from this PC is there to send."""
+    home, ch = os.path.expanduser("~"), codex_home()
+    a = ["bwrap", "--die-with-parent", "--unshare-all", "--share-net", "--new-session", "--clearenv",
+         "--setenv", "HOME", home, "--setenv", "CODEX_HOME", ch, "--setenv", "PATH", "/usr/bin:/bin",
+         "--setenv", "LANG", "C.UTF-8", "--ro-bind", "/usr", "/usr"]
+    for d in ("bin", "lib", "lib64", "sbin"):
+        a += ["--symlink", "usr/" + d, "/" + d]
+    for f in ("/etc/resolv.conf", "/etc/hosts", "/etc/nsswitch.conf", "/etc/ssl", "/etc/ca-certificates"):
+        if os.path.exists(f):
+            a += ["--ro-bind", f, f]
+    a += ["--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--tmpfs", home, "--bind", ch, ch]
+    real = os.path.realpath(shutil.which(codex_cmd()) or codex_cmd())
+    if not (real.startswith("/usr/") or real.startswith(ch + os.sep)):
+        a += ["--ro-bind", real, real]
+    return a + ["--dir", "/tmp/work", "--chdir", "/tmp/work"], real
+
+
+def cloud_call(model, job, text, workdir):
+    """(command, stdin text) for one cloud model."""
+    k = backend_of(model)
+    if k == "codex":
+        box, real = codex_box()
+        m = model.split("/", 1)[1]
+        return (box + [real, "exec", "--json", "--ephemeral", "--skip-git-repo-check", "--ignore-user-config",
+                       "--sandbox", "read-only"] + ([] if m == "default" else ["-m", m]) + ["-"],
+                CLOUD_SYSTEM + "\n\n" + text)
+    if k == "opencode":
+        # An agent with every tool off and every permission denied, in an empty folder (checked 2026-12-09).
+        with open(os.path.join(workdir, "opencode.json"), "w") as f:
+            json.dump({"$schema": "https://opencode.ai/config.json", "agent": {OPENCODE_AGENT: {
+                "description": "Answers one task in text, with no tools", "mode": "primary", "prompt": CLOUD_SYSTEM,
+                "tools": {"*": False}, "permission": {"*": "deny"}}}}, f)
+        return ([opencode_cmd(), "run", "--agent", OPENCODE_AGENT, "--archived", "--title", "model-router job",
+                 "--format", "json", "-m", model.split("/", 1)[1]], text)
+    return ([omp_cmd(), "-p", "--mode", "json", "--model", model, "--no-tools", "--no-session",
+             "--no-extensions", "--no-skills", "--no-rules", "--no-context-files", "--offline", "--no-title",
+             "--no-lsp", "--system-prompt", CLOUD_SYSTEM, "--thinking", "medium" if job["think"] else "off"], text)
+
+
+OPENCODE_AGENT = "model-router-answer"
+
+
+def _events(out):
+    for line in out.splitlines():
+        try:
+            ev = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(ev, dict):
+            yield ev
+
+
+_LOGIN = re.compile(r"\b401\b|unauthori[sz]ed|not logged in|not signed in|log ?in again|sign ?in again|"
+                    r"please (log|sign) ?in|login required|authenticat|expired token|token (has )?expired|no api key|"
+                    r"invalid api key|refresh token", re.I)
+
+
+def _limit_why(msg, retry_ms=None, limited=False):
+    """Say a usage or rate limit as '429 …' so _skip_for() skips the model until it's back."""
+    if limited or re.search(r"usage limit|rate limit|too many requests|\b429\b", msg or "", re.I):
+        return "429 " + msg + (f" retry-after-ms={int(retry_ms)}" if isinstance(retry_ms, (int, float)) else "")
+    if _LOGIN.search(msg or ""):
+        return "401 " + msg              # needs signing in
+    return msg
+
+
+# ---------------------------------------------------------------- notices
+# Problems the person should know about: a cloud CLI that needs signing in, a usage or rate limit, a cloud model
+# that keeps timing out. Kept in notices.json (newest first, at most NOTICES_MAX); one notice per open problem.
+# They carry the model and the CLI's error text, never a job's prompt or answer.
+NOTICES_MAX = 100
+NOTICE_KINDS = {"login": "needs signing in", "limit": "hit a usage or rate limit", "timeout": "timed out",
+                "failed": "a job failed"}
+
+
+def _notices_path():
+    return os.path.join(jobs_dir(), "notices.json")
+
+
+def notices():
+    try:
+        with open(_notices_path()) as f:
+            d = json.load(f)
+    except (OSError, ValueError):
+        return []
+    return [n for n in d if isinstance(n, dict)] if isinstance(d, list) else []
+
+
+def _save_notices(d):
+    fd, tmp = tempfile.mkstemp(dir=jobs_dir(), suffix=".tmp")
+    with os.fdopen(fd, "w") as f:
+        json.dump(d[:NOTICES_MAX], f)
+    os.replace(tmp, _notices_path())
+
+
+def notify(kind, model, detail="", until=None):
+    """Add a notice, or bump the open one for the same model and kind (count, time, detail). Never raises."""
+    with contextlib.suppress(Exception):
+        with open(os.path.join(jobs_dir(), "notices.lock"), "a") as lk:
+            fcntl.flock(lk, fcntl.LOCK_EX)
+            d, now = notices(), time.time()
+            for n in d:
+                if n.get("model") == model and n.get("kind") == kind and not n.get("dismissed"):
+                    n.update(last=now, count=n.get("count", 1) + 1, detail=str(detail)[:300], until=until, seen=False)
+                    d.remove(n)
+                    d.insert(0, n)
+                    return _save_notices(d)
+            d.insert(0, {"id": secrets.token_hex(5), "kind": kind, "model": model, "backend": backend_of(model),
+                         "detail": str(detail)[:300], "first": now, "last": now, "count": 1, "until": until,
+                         "seen": False, "dismissed": False})
+            _save_notices(d)
+
+
+def mark_notices(ids=None, dismiss=False):
+    """Mark notices seen (all, or the given ids); with dismiss, also close them (a new problem opens a new one)."""
+    with open(os.path.join(jobs_dir(), "notices.lock"), "a") as lk:
+        fcntl.flock(lk, fcntl.LOCK_EX)
+        d = notices()
+        for n in d:
+            if ids is None or n.get("id") in ids:
+                n["seen"] = True
+                if dismiss:
+                    n["dismissed"] = True
+        _save_notices(d)
+        return d
+
+
+def _notice_for(model, why, timed_out=False):
+    """Turn one failed cloud call into a notice, when it's something the person can act on or should know."""
+    if timed_out:
+        return notify("timeout", model, why)
+    code = (re.match(r"\s*(\d{3})\b", why or "") or [None, ""])[1]
+    if code == "401":
+        notify("login", model, why[4:])
+    elif code == "429":
+        notify("limit", model, re.sub(r"\s*retry-after-ms=\d+", "", why[4:]), time.time() + _skip_for(why))
+
+
+def cloud_answer(model, out):
+    """(answer, model that answered, why it failed) from one cloud CLI's JSON events."""
+    k, answer, used, why = backend_of(model), "", model, ""
+    for ev in _events(out):
+        t = ev.get("type")
+        if k == "codex":
+            it = ev.get("item") if isinstance(ev.get("item"), dict) else {}
+            if t == "item.completed" and it.get("type") == "agent_message":
+                answer = it.get("text") or ""                  # the last message is the answer
+            elif t == "error":
+                why = _limit_why(str(ev.get("message") or "error"))
+            elif t == "turn.failed":
+                why = _limit_why(str((ev.get("error") or {}).get("message") or "failed"))
+        elif k == "opencode":
+            part = ev.get("part") if isinstance(ev.get("part"), dict) else {}
+            if t == "text":
+                answer += part.get("text") or ""
+            elif t == "error":
+                e = ev.get("error") if isinstance(ev.get("error"), dict) else {}
+                why = _limit_why(str(e.get("message") or "error"), e.get("retryAfterMs"), e.get("status") == 429)
+        else:
+            m = ev.get("message") if isinstance(ev.get("message"), dict) else {}
+            if t == "message_end" and m.get("role") == "assistant":
+                answer = "".join(c.get("text", "") for c in m.get("content") or [] if c.get("type") == "text")
+                used = (m.get("provider", "nvidia") + "/" + m["model"]) if m.get("model") else model
+                why = m.get("errorMessage") or ("" if m.get("stopReason") in ("stop", "length", None)
+                                                else f"stopped: {m.get('stopReason')}")
+    return answer, used, why
+
+
+def _stream_omp(cmd, text, workdir, on_event, timeout=None):
+    """Run a cloud CLI, feeding it the prompt and reading its JSON events as they come (for live progress).
+    Returns (stdout, stderr, timed_out); stops it after timeout (default CLOUD_TIMEOUT) seconds."""
+    timeout = timeout or CLOUD_TIMEOUT
     with tempfile.TemporaryFile(mode="w+") as errf:
         p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errf, text=True, cwd=workdir)
 
@@ -1127,7 +1360,7 @@ def _stream_omp(cmd, text, workdir, on_event):
             except (BrokenPipeError, OSError):
                 pass
         threading.Thread(target=feed, daemon=True).start()
-        timer = threading.Timer(CLOUD_TIMEOUT, p.kill)
+        timer = threading.Timer(timeout, p.kill)
         timer.start()
         lines = []
         try:
@@ -1149,6 +1382,23 @@ def _stream_omp(cmd, text, workdir, on_event):
 
 def _cloud_seen(job, live, ev):
     """Update the live note from one omp event: thinking or writing, and how much so far."""
+    it = ev.get("item") if isinstance(ev.get("item"), dict) else None
+    part = ev.get("part") if isinstance(ev.get("part"), dict) else None
+    if it is not None:                                  # Codex
+        if it.get("type") == "reasoning":
+            live["phase"] = "thinking"
+        elif it.get("type") == "agent_message":
+            live["phase"], live["chars"] = "writing", len(it.get("text") or "")
+        u = ev.get("usage") if isinstance(ev.get("usage"), dict) else {}
+        if isinstance(u.get("output_tokens"), int) and u["output_tokens"]:
+            live["tokens"] = u["output_tokens"]
+        return _cloud_live(job, live)
+    if part is not None:                                # OpenCode
+        if part.get("type") == "reasoning":
+            live["phase"] = "thinking"
+        elif part.get("type") == "text":
+            live["phase"], live["chars"] = "writing", live.get("chars", 0) + len(part.get("text") or "")
+        return _cloud_live(job, live)
     m = ev.get("message") if isinstance(ev.get("message"), dict) else {}
     parts = [c for c in (m.get("content") or []) if isinstance(c, dict)] if m.get("role") == "assistant" else []
     if parts:
@@ -1171,53 +1421,50 @@ def _cloud_live(job, live, force=False):
 
 
 def run_cloud(job):
-    """NVIDIA through omp (it keeps the key), no tools, no project context. Tries each model in turn."""
+    """The cloud models in turn (NVIDIA through omp, which keeps the key; then any backups turned on: Codex in its
+    box, OpenCode with every tool off), no tools, no project context. Each gets the wait set under Limits."""
     g = gate()
     # omp turns "@/some/path" into a file attachment: a zero-width space after every @ keeps local files local.
     text = body_text(job, g).replace("@", "@\u200b")
     policy = _policy()
     notes = []
-    if not shutil.which(omp_cmd()) and not os.path.isfile(omp_cmd()):
+    qs = queue_settings()
+    wait = qs["cloud_wait"]
+    order = cloud_models(job.get("task"), policy, qs, job)
+    if not _have(omp_cmd()) and all(backend_of(m) == "omp" for m in order):
         raise RuntimeError("omp is not installed here, so cloud jobs can't run")
     workdir = tempfile.mkdtemp(prefix="mr-cloud-")
     try:
         skips = cloud_skips()
-        order = cloud_models(job.get("task"), policy)
         tries = [m for m in order if m not in skips]
         for model in order:
             if model in skips:
                 notes.append(f"{model}: skipped (gone or rate-limited earlier)")
                 continue
-            cmd = [omp_cmd(), "-p", "--mode", "json", "--model", model, "--no-tools", "--no-session",
-                   "--no-extensions", "--no-skills", "--no-rules", "--no-context-files", "--offline", "--no-title",
-                   "--no-lsp", "--system-prompt", CLOUD_SYSTEM,
-                   "--thinking", "medium" if job["think"] else "off"]
-            live = {"model": model, "try": tries.index(model) + 1, "of": len(tries), "started": time.time(),
-                    "timeout": CLOUD_TIMEOUT, "phase": "waiting", "chars": 0}
-            _cloud_live(job, live, force=True)
-            out, err, timed_out = _stream_omp(cmd, text, workdir, lambda ev: _cloud_seen(job, live, ev))
-            if timed_out:
-                notes.append(f"{model}: no answer in {CLOUD_TIMEOUT} s")
+            if backend_of(model) == "omp" and not _have(omp_cmd()):
+                notes.append(f"{model}: omp is not installed here")
                 continue
-            answer, used, why = "", model, ""
-            for line in out.splitlines():
-                try:
-                    ev = json.loads(line)
-                except ValueError:
-                    continue
-                m = ev.get("message") or {}
-                if ev.get("type") == "message_end" and m.get("role") == "assistant":
-                    answer = "".join(c.get("text", "") for c in m.get("content") or [] if c.get("type") == "text")
-                    used = (m.get("provider", "nvidia") + "/" + m["model"]) if m.get("model") else model
-                    why = m.get("errorMessage") or ("" if m.get("stopReason") in ("stop", "length", None)
-                                                    else f"stopped: {m.get('stopReason')}")
+            cmd, stdin_text = cloud_call(model, job, text, workdir)
+            live = {"model": model, "try": tries.index(model) + 1, "of": len(tries), "started": time.time(),
+                    "timeout": wait, "phase": "waiting", "chars": 0}
+            _cloud_live(job, live, force=True)
+            out, err, timed_out = _stream_omp(cmd, stdin_text, workdir, lambda ev: _cloud_seen(job, live, ev), wait)
+            if timed_out:
+                notes.append(f"{model}: no answer in {wait} s")
+                _notice_for(model, f"no answer in {wait // 60} min", timed_out=True)
+                continue
+            answer, used, why = cloud_answer(model, out)
             answer = clean(answer)
             if answer and not why:
                 if used != model:
                     notes.append(f"asked {model}, {used} answered")
                 return answer, used, notes
+            if not why and not answer and (err or "").strip():
+                why = _limit_why((err or "").strip().splitlines()[-1][:300])   # e.g. "not logged in" on stderr
+                why = why if why[:3] in ("401", "429") else ""
             if _skip_for(why):
                 skip_cloud(model, _skip_for(why))
+            _notice_for(model, why)
             notes.append(f"{model}: {(why or (err or '').strip()[-200:] or 'empty answer')[:160]}")
         raise CloudBusy("; ".join(notes))
     finally:
@@ -1268,7 +1515,9 @@ def _run(job_id, where, model_id, think, inside_turn=None):
         update(job_id, status="waiting", retries=n, pid=None, last_retry=str(e)[:300], ran_on=None,
                not_before=time.time() + min(RETRY_S * 2 ** (n - 1), 600))
     except Exception as e:
-        update(job_id, status="failed", finished=time.time(), error=f"{type(e).__name__}: {e}"[:500])
+        err = f"{type(e).__name__}: {e}"[:500]
+        update(job_id, status="failed", finished=time.time(), error=err)
+        notify("failed", f"{where}/{model_id}" if model_id else where, f"job {job_id}: {err[:240]}")
     return 0
 
 
