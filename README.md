@@ -225,6 +225,8 @@ So the next model can take the work on:
   died), a plain note is made from the job itself (description, model, files, start of the answer). Cloud jobs
   always get the plain note: a second cloud call would cost quota, and a follow-up job gets the answer anyway.
   Yes/no jobs get no note.
+- **One call for both.** A `result` that waits also holds on for the note (up to a minute after the answer, and at
+  most 20 seconds past the wait it was given), so the answer and its note arrive in one reply.
 - **Follow-up job.** `submit` with `continue_from` (CLI `--continue-from ID`) takes the work further. Any caller
   can do it, and it can run on any server. It can be submitted while the earlier job is still waiting. It waits
   until that job is done and its note is written, then runs with the note, the earlier task and the earlier

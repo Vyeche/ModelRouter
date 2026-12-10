@@ -353,6 +353,9 @@ def field_stats(records=None, policy=None):
         if server in ("strata", "lemonade"):
             with contextlib.suppress(Exception):
                 key = mr.loaded_key(model, policy)
+        elif server == "ollama":      # the policy lists the Ollama box's models by the name Ollama gives them
+            key = next((k for k, pm in sorted((policy.get("models") or {}).items()) if isinstance(pm, dict)
+                        and pm.get("server") == "ollama" and model in (pm.get("health_ids") or [])), None)
         rows.append({"server": server, "model": model, "lab_key": key, "task": task, "jobs": len(rs),
                      "done": len(done), "failed": sum(1 for r in rs if r.get("status") == "failed"),
                      "cut_off": sum(1 for r in done if r.get("cut_off")),
@@ -2980,12 +2983,24 @@ def _run(job_id, where, model_id, think, inside_turn=None):
 
 # ---------------------------------------------------------------- collect ----
 
+NOTE_GRACE_S = 60        # a waiting result holds on this long after the answer for the handoff note...
+NOTE_PAST_S = 20         # ...and at most this long past the wait it was given
+
+
 def result(job_id, wait=0):
-    deadline = time.time() + max(0, min(int(wait or 0), 600))
+    """The job as it is now, or once it finishes when wait is set. A caller that waits also gets the handoff note
+    in the same reply when it arrives soon after the answer, instead of having to ask a second time."""
+    waited = max(0, min(int(wait or 0), 600))
+    deadline = time.time() + waited
     ensure_dispatcher()
     while True:
         job = _settle(load(job_id))
-        if job.get("status") not in OPEN or time.time() >= deadline:
+        now = time.time()
+        if job.get("status") in OPEN:
+            if now >= deadline:
+                return job
+        elif not (waited and job.get("status") == "done" and job.get("handoff_pending")
+                  and now < min(deadline + NOTE_PAST_S, (job.get("finished") or now) + NOTE_GRACE_S)):
             return job
         time.sleep(1)
 
@@ -3163,7 +3178,8 @@ def describe(job):
             lines.append(f"\n--- Handoff note (by {h.get('by')}; follow up with continue_from={job['id']}) ---\n"
                          + h["note"])
         elif job.get("handoff_pending"):
-            lines.append("\n(The handoff note is being written.)")
+            lines.append("\n(The handoff note is still being written: ask for this result again in a moment "
+                         "if you need the note.)")
     elif job.get("status") == "cancelled":
         lines.append(f"Stopped: cancelled by {job.get('cancelled_by') or 'its sender'} before an answer came back. "
                      "Nothing ran to the end; do the work yourself, or submit it again if it's still needed.")

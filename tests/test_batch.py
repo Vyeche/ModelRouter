@@ -2075,6 +2075,38 @@ class StatsLedger(unittest.TestCase):
         self.assertEqual(w["handed_off"], 8)
         self.assertEqual(dashboard.stats()["day"]["total"], 0)   # three days old: not in the last 24 h
 
+    def test_ollama_rows_carry_the_labs_name_for_the_model(self):
+        import batch_queue as bq
+        pol = {"models": {"ollama-small-nothink": {"server": "ollama", "health_ids": ["small:4b"]}, "odd": "x",
+                          "strata-x": {"server": "strata", "health_ids": ["small:4b"]}}}
+        rec = lambda model: {"server": "ollama", "model": model, "task": "chat", "status": "done", "finished": 5.0}
+        rows = {r["model"]: r["lab_key"] for r in bq.field_stats([rec("small:4b"), rec("other:1b")], policy=pol)["rows"]}
+        self.assertEqual(rows, {"small:4b": "ollama-small-nothink", "other:1b": None})
+
+    def test_a_waiting_result_also_waits_a_moment_for_the_handoff_note(self):
+        from unittest import mock
+        import batch_queue as bq
+        j = bq.submit("Draft a note", who="t", description="d")
+        bq.update(j["id"], status="done", answer="A", finished=time.time(), ran_on={"server": "strata", "model": "m"},
+                  handoff_pending=True, pid=os.getpid())
+
+        def note_later():
+            time.sleep(1.5)
+            bq.update(j["id"], handoff={"note": "N", "by": "m"}, handoff_pending=False)
+        with mock.patch.object(bq, "ensure_dispatcher"):
+            t0 = time.time()
+            self.assertTrue(bq.result(j["id"]).get("handoff_pending"))            # no wait asked: answers at once
+            self.assertLess(time.time() - t0, 1)
+            th = threading.Thread(target=note_later); th.start()
+            got = bq.result(j["id"], wait=5)
+            th.join()
+            self.assertEqual((got.get("handoff") or {}).get("note"), "N")         # the note came in the same reply
+            bq.update(j["id"], handoff=None, handoff_pending=True, finished=time.time() - bq.NOTE_GRACE_S - 1)
+            t0 = time.time()
+            self.assertTrue(bq.result(j["id"], wait=5).get("handoff_pending"))    # a note that takes too long isn't waited for
+            self.assertLess(time.time() - t0, 2)
+        self.assertIn("still being written", bq.describe(bq.load(j["id"])))
+
     def test_marks_are_counted_per_model_and_task_and_never_carry_text(self):
         import batch_queue as bq
         now = time.time()
