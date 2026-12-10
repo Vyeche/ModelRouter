@@ -1037,6 +1037,14 @@ class Dashboard(unittest.TestCase):
         self.assertIn("waiting_count", state)
 
 
+    def test_a_cloud_slot_frees_when_the_answer_is_in(self):
+        import batch_queue as bq
+        jobs = [{"status": "running", "ran_on": {"server": "nvidia", "model": ""}},
+                {"status": "done", "ran_on": {"server": "nvidia", "model": "m"}, "handoff_pending": True},  # writing its note
+                {"status": "running", "ran_on": {"server": "strata", "model": "x"}},
+                {"status": "waiting", "cloud_ok": True}]
+        self.assertEqual(bq.cloud_slots_used(jobs), 1)
+
     def test_lane_limits_saved_checked_and_changed_from_the_page(self):
         import batch_queue as bq
         self.assertEqual(bq.queue_settings(), {"cloud_parallel": 2, "pc": True, "ollama": True})   # defaults
