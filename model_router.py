@@ -72,6 +72,25 @@ def config_str(key, default=None):
 
 
 CONFIG = _load_config()
+_CONFIG_SEEN = None
+
+
+def refresh_config():
+    """Re-read config.json when it changed since the last read (the dashboard's Settings page writes it), so a
+    long-running process (dashboard, dispatcher, MCP server) picks up new providers and the Ollama box's address."""
+    global CONFIG, OLLAMA, _CONFIG_SEEN
+    try:
+        st = os.stat(CONFIG_PATH)
+        seen = (st.st_mtime_ns, st.st_size)
+    except OSError:
+        seen = None
+    if seen == _CONFIG_SEEN:
+        return CONFIG
+    if _CONFIG_SEEN is not None or seen is not None:
+        CONFIG = _load_config()
+        OLLAMA = os.environ.get("OLLAMA_URL") or config_str("ollama_url") or "http://127.0.0.1:11434"
+    _CONFIG_SEEN = seen
+    return CONFIG
 LAB = os.path.expanduser(os.environ.get("MODEL_ROUTER_LAB") or config_str("lab_path")
                          or "~/.config/model-router/lab.json")
 POLICY = os.environ.get("MODEL_ROUTER_POLICY") or os.path.join(HERE, "policy.json")

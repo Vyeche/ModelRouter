@@ -255,6 +255,7 @@ def cleanup():
 
 def _policy():
     """policy.json, with the cloud models from config.json's "cloud" (they aren't in the repo)."""
+    mr.refresh_config()                    # the Settings page may have changed config.json
     p = mr.load_json(mr.POLICY)
     c = mr.config_cloud()
     if c["models"]:
@@ -1538,7 +1539,7 @@ def _limit_why(msg, retry_ms=None, limited=False):
 # They carry the model and the CLI's error text, never a job's prompt or answer.
 NOTICES_MAX = 100
 NOTICE_KINDS = {"login": "needs signing in", "limit": "hit a usage or rate limit", "timeout": "timed out",
-                "failed": "a job failed"}
+                "failed": "a job failed", "changed": "settings changed"}
 
 
 def _notices_path():
