@@ -2820,8 +2820,10 @@ function updateTitle() {
 function noteFinished(jobs) {
   const first = lastStatus === null, next = new Map();
   for (const j of jobs) {
-    const prev = first ? undefined : lastStatus.get(j.id);
-    if (prev !== undefined && !FINISHED.has(prev) && FINISHED.has(j.status)) {
+    // After the first load, a job counts when it finishes, or when it shows up already finished (it started and
+    // ended between two refreshes).
+    const prev = first ? undefined : lastStatus.get(j.id), seenNew = !first && !lastStatus.has(j.id);
+    if ((seenNew || (prev !== undefined && !FINISHED.has(prev))) && FINISHED.has(j.status)) {
       if (document.hidden) { hiddenDone++; if (j.status === "failed") hiddenFailed++; }
       if (j.status === "failed" && notifyFailed && Notification.permission === "granted")
         try { new Notification("Job failed", {body: String(j.description || "").slice(0, 160), tag: "job-" + j.id, silent: true}); } catch (e) {}
