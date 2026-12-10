@@ -30,8 +30,9 @@ the pieces do.
 - Work on a branch and open a PR; never push to `main`.
 - Run the tests and the odd-things check before every push:
   `python3 -W ignore -I -m unittest discover -s tests` and `python3 tools/checks/odd_things.py`.
-  The test files set `MODEL_ROUTER_CONFIG` to an empty file, `MODEL_ROUTER_OLLAMA=off` and `MODEL_ROUTER_TOOLS=off`,
-  so no test reaches a real server or reads the home folder. `tests/fake_mcp.py` stands in for MCP servers.
+  The test files set `MODEL_ROUTER_CONFIG` to an empty file, `MODEL_ROUTER_BATCH_DIR` to a throwaway folder,
+  `MODEL_ROUTER_OLLAMA=off` and `MODEL_ROUTER_TOOLS=off`, so no test reaches a real server, reads the home folder or
+  changes the real queue's jobs and settings. `tests/fake_mcp.py` stands in for MCP servers.
 - Keep tests independent of the machine: no real servers, no files from the home folder.
 - Write plain, short English in docs and UI text. Keep the README in step with any behaviour change.
 - Every issue and pull request body you write (with `gh`, the API, MCP tools or the web form) follows the

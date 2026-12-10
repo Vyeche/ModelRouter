@@ -71,6 +71,7 @@ import urllib.request
 HERE = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, HERE)
 import model_router as mr  # noqa: E402
+import providers as prov  # noqa: E402
 import tool_bridge as tb  # noqa: E402
 
 MAX_OPEN = 6
@@ -194,6 +195,7 @@ def stats_line(job):
     return {"id": job.get("id"), "who": job.get("who"), "task": job.get("task"), "status": job.get("status"),
             "created": job.get("created"), "started": job.get("started"), "finished": job.get("finished"),
             "server": ran.get("server"), "model": ran.get("model"), "tries": job.get("tries") or 0,
+            "provider": (ran.get("name") or ran.get("provider")) if ran.get("server") == "provider" else None,
             "cloud_ok": bool(job.get("cloud_ok")), "external": bool(job.get("external")), "step": job.get("step"), "note": bool(job.get("handoff")),
             "prompt_chars": len(job.get("prompt") or ""), "answer_chars": len(job.get("answer") or "")}
 
@@ -786,6 +788,111 @@ def runnable_on_ollama(job, loaded, policy, fallback=False):
     return None
 
 
+PROVIDER_AFTER_S = 60             # a job waits this long for a local start before an added server may take it
+PROVIDER_TASKS = (None, "chat", "code")   # what an added server takes: chat and code (and jobs of no clear task)
+PROVIDER_GONE_S = 600            # a job whose named added server is missing this long fails (not a config typo)
+PROVIDER_PREFIX = "prov-"         # a per-job model on an added server: prov-<provider id>/<model>
+
+
+def provider_job_ok(job):
+    """Whether an added server may ever take this job: chat or code, text only. Never a review, a tools job, a job in
+    a chain that used tools (what the tools read stays on this PC), images, or a job handed on to the cloud."""
+    return (job.get("task") in PROVIDER_TASKS and not job.get("tools") and not job.get("tool_groups")
+            and not job.get("images") and not job.get("provider_skipped"))
+
+
+def provider_ready(p, model=None):
+    """A saved provider that may take queue jobs now: on, ticked for jobs, local, with model (or any model) listed."""
+    return bool(p.get("on") and p.get("jobs") and p.get("kind") == "local" and p.get("models")
+                and (model is None or model in p["models"]))
+
+
+def provider_pick(job, provs):
+    """(provider, model) the job named at submit or on the dashboard (override "prov-<id>/<model>"), else None."""
+    ov = job.get("override") or {}
+    if ov.get("where") != "provider":
+        return None
+    p = next((x for x in provs if x.get("id") == ov.get("provider")), None)
+    return (p, str(ov.get("model") or "").split("/", 1)[-1]) if p else (None, None)
+
+
+def provider_for(job, provs, running, now, pc_busy):
+    """Which added server takes this waiting job now: (provider id, model) or None.
+    provs: prov.providers(); running: ids of providers with a job running (one at a time each); pc_busy: this PC's
+    lane is busy, off or held, so a provider on this PC itself waits too (it shares the PC's lane and GPU).
+    The job must suit an added server (provider_job_ok) and would otherwise wait: nothing local fits, or it has
+    waited PROVIDER_AFTER_S without a local start. A job that named a provider model uses that one, at once.
+    The model is the first in the provider's list (or the one named): never a load or a switch.
+    The caller checks parent_hold. Local only doesn't block it: these are on this PC or the home network."""
+    if job.get("status") != "waiting" or not provider_job_ok(job):
+        return None
+    if job.get("not_before", 0) > now or job.get("provider_not_before", 0) > now:
+        return None
+
+    def free(p):
+        return p["id"] not in running and not (pc_busy and prov.on_this_pc(p["base_url"]))
+    picked = provider_pick(job, provs)
+    if picked is not None:
+        p, model = picked
+        return (p["id"], model) if p and provider_ready(p, model) and free(p) else None
+    if not (job.get("fits") == {} or job.get("local_all_off") or now - job.get("created", now) >= PROVIDER_AFTER_S):
+        return None
+    for p in provs:
+        if provider_ready(p) and free(p):
+            return p["id"], p["models"][0]
+    return None
+
+
+GONE = ("it asked for a model on an added server that has since been removed: run it again with another model")
+
+
+def provider_gone(job, picked, now):
+    """For a job that named a model on an added server (picked from provider_pick): the job fields to change, or {}.
+    The server missing: noted, then the job fails once it has been missing PROVIDER_GONE_S (a config.json with a
+    typo reads as empty too, so not at once; but not after 12 hours either). The server back: the note goes."""
+    if picked is None:
+        return {}
+    since = job.get("provider_gone_since")
+    if picked[0] is not None:
+        return {"provider_gone_since": None} if since else {}
+    if not since:
+        return {"provider_gone_since": now}
+    if now - since >= PROVIDER_GONE_S:
+        return {"status": "failed", "finished": now, "error": GONE}
+    return {}
+
+
+def provider_could_take(job, provs):
+    """Whether some added server could take this job later (for submit and waiting_for)."""
+    if not provider_job_ok(job):
+        return False
+    picked = provider_pick(job, provs)
+    if picked is not None:
+        return bool(picked[0] and provider_ready(picked[0], picked[1]))
+    return any(provider_ready(p) for p in provs)
+
+
+def provider_wait_text(job, provs):
+    """What waiting_for adds for added servers, or ""."""
+    picked = provider_pick(job, provs)
+    if picked is not None:
+        return ""
+    names = [p["name"] for p in provs if provider_ready(p)] if provider_job_ok(job) else []
+    if not names:
+        return ""
+    who = ", ".join(names[:2]) + (" …" if len(names) > 2 else "")
+    soon = job.get("fits") == {} or job.get("local_all_off")
+    return f"; or {who} (an added server)" + (" when it's free" if soon else f" after {PROVIDER_AFTER_S // 60} min")
+
+
+def _providers():
+    """Saved providers, or none if config.json can't be read right now (never stops the queue)."""
+    try:
+        return prov.providers()
+    except Exception:
+        return []
+
+
 CHAIN_TASKS = ("default",) + tuple(mr.TASKS)
 LOCAL_TASKS = ("default",) + tuple(t for t in mr.TASKS if t != "review")    # reviews never run locally
 
@@ -906,8 +1013,17 @@ def cloud_wait_for(model, task, policy, qs):
     return qs["cloud_wait"]
 
 
-def waiting_for(job, policy, qs=None, short=False):
+def waiting_for(job, policy, qs=None, short=False, provs=None):
     qs = qs or queue_settings()
+    provs = _providers() if provs is None else provs
+    picked = provider_pick(job, provs)
+    if picked is not None:
+        p, model = picked
+        if not p:
+            return "an added server that has been removed: choose another model on the dashboard"
+        return (f"{p['name']} (an added server) to be free, for {model}" if provider_ready(p, model) else
+                f"{p['name']} (an added server), which is switched off, no longer takes queue jobs, or no longer "
+                f"lists {model}")
     fits = job.get("fits")
     if job.get("tools"):
         what = "Strata (any model: tools jobs run only there)"
@@ -932,6 +1048,7 @@ def waiting_for(job, policy, qs=None, short=False):
         what = " ".join(parts)
     if not qs["pc"]:
         what += " (this PC is turned off in the queue's settings)"
+    what += provider_wait_text(job, provs)
     if job.get("cloud_ok") and not job.get("images"):
         what += ("; no cloud model is set up (config.json \"cloud\")" if not cloud_models(job.get("task"), policy, qs, job)
                  else ("; the cloud next" if not qs["cloud_after"] else f"; the cloud after {qs['cloud_after'] // 60} min"
@@ -1042,13 +1159,14 @@ def submit(prompt, who, think=False, yesno=False, files=(), images=(), max_token
         # The sender asked for a model: the same rules as the dashboard's override, but a sender can't add cloud_ok.
         job.update(_model_change(job, str(model).strip(), False, policy, "its sender"))
         fits = job["fits"]
-    if fits == {} and not (cloud_ok and not images):
+    provs = _providers()
+    if fits == {} and not (cloud_ok and not images) and not provider_could_take(job, provs):
         job.update(status="failed", finished=time.time(),
                    error=f"no lab-tested local model fits this {task} job" + (f" ({ctx} tokens)" if ctx else "")
                    + ("" if cloud_ok else "; submit with cloud_ok to let NVIDIA take it"))
         save(job)
         return job
-    job["waiting_for"] = waiting_for(job, policy)
+    job["waiting_for"] = waiting_for(job, policy, provs=provs)
     save(job)
     ensure_dispatcher()
     return load(job["id"])
@@ -1079,9 +1197,9 @@ def ensure_dispatcher():
                      start_new_session=True, env=dict(os.environ))
 
 
-def _spawn(job_id, where, model_id="", think=False):
+def _spawn(job_id, where, model_id="", think=False, ran_on=None):
     # Mark it running first, so the worker never sees it still 'waiting'.
-    update(job_id, status="running", pid=None, started=time.time(), ran_on={"server": where, "model": model_id})
+    update(job_id, status="running", pid=None, started=time.time(), ran_on=ran_on or {"server": where, "model": model_id})
     p = subprocess.Popen([sys.executable, "-I", os.path.realpath(__file__), "_run", job_id, where, model_id,
                           "1" if think else "0"],
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
@@ -1101,13 +1219,15 @@ def dispatch():
     """One per machine. Three lanes, each FIFO among the jobs that fit it:
     - this PC (Strata or Lemonade): one job at a time, through strata-gate (the PC's GPU is shared with other callers);
     - the Ollama box: one job at a time, beside the PC lane (its own GPU, so no gate: strata-gate guards the PC only);
-    - the cloud (cloud_ok only): up to CLOUD_PARALLEL at once.
+    - the cloud (cloud_ok only): up to CLOUD_PARALLEL at once;
+    - added servers (Settings page, "Give it queue jobs"; local ones only): one job each, for chat and code jobs that
+      would otherwise wait (provider_for). One on this PC itself shares the PC lane.
     The dashboard's settings (queue_settings) can turn each lane off and set the cloud's number.
     Exits when nothing waits or runs."""
     lock = _lock("dispatcher.lock")
     if lock is None:
         return 0
-    local, cloud, nas = None, [], None
+    local, cloud, nas, provs_run = None, [], None, []
     idle_since = None
     short, short_key = False, None          # Strata's loaded model short of memory (kept between loops: hysteresis)
     while True:
@@ -1124,11 +1244,16 @@ def dispatch():
         cloud_busy = cloud_slots_used(jobs)
         if nas is not None and nas.poll() is not None:
             nas = None
-        if not waiting and local is None and not cloud and nas is None:
+        provs_run = [w for w in provs_run if w.poll() is None]
+        if not waiting and local is None and not cloud and nas is None and not provs_run:
             return 0
         busy_local = local is not None or any(
-            j.get("status") == "running" and (j.get("ran_on") or {}).get("server") in ("strata", "lemonade")
+            j.get("status") == "running" and ((j.get("ran_on") or {}).get("server") in ("strata", "lemonade")
+                                              or (j.get("ran_on") or {}).get("pc_lane"))
             for j in jobs)
+        provs = _providers()
+        prov_busy = {(j.get("ran_on") or {}).get("provider") for j in jobs
+                     if j.get("status") == "running" and (j.get("ran_on") or {}).get("server") == "provider"}
         state = mr.live_state(timeout=3) if waiting else {}
         if waiting:
             key = mr.loaded_key(state.get("model_id"), policy) if state.get("server") == "strata" else None
@@ -1163,6 +1288,35 @@ def dispatch():
                 if hold != "failed" and hold != job.get("waiting_for"):
                     update(job["id"], waiting_for=hold)
                 continue
+
+            def to_provider():
+                # An added server on the home network (or this PC): chat and code jobs that would otherwise wait.
+                nonlocal busy_local
+                pick = provider_for(job, provs, prov_busy, now, busy_local or gate_busy or not qs["pc"])
+                if not pick:
+                    return False
+                p = next(x for x in provs if x["id"] == pick[0])
+                pc = prov.on_this_pc(p["base_url"])
+                provs_run.append(_spawn(job["id"], "provider", f"{pick[0]}/{pick[1]}", False,
+                                        ran_on={"server": "provider", "provider": pick[0], "name": p["name"],
+                                                "model": pick[1], "pc_lane": pc or None}))
+                prov_busy.add(pick[0])
+                busy_local = busy_local or pc
+                return True
+            picked = provider_pick(job, provs)
+            gone = provider_gone(job, picked, now)
+            if gone:
+                update(job["id"], **gone)
+                if gone.get("status") == "failed":
+                    continue
+            if picked is not None:
+                # It named a model on an added server: that server only, never another lane.
+                if not to_provider():
+                    wf = waiting_for(job, policy, qs, short, provs)
+                    if wf != job.get("waiting_for"):
+                        update(job["id"], waiting_for=wf)
+                continue
+
             def to_nas():
                 # The Ollama box runs beside Strata: a job Strata can't take right now goes there if its loaded model fits.
                 nonlocal nas, busy_nas
@@ -1197,6 +1351,8 @@ def dispatch():
                     continue
             if to_nas():
                 continue
+            if to_provider():
+                continue
             if job.get("cloud_ok") and not job.get("images") and not job.get("tools") and not job.get("cloud_given_up") \
                     and cloud_busy < cloud_cap(qs) \
                     and job.get("cloud_not_before", 0) <= now and (
@@ -1206,7 +1362,7 @@ def dispatch():
                 cloud.append(_spawn(job["id"], "nvidia"))
                 cloud_busy += 1
                 continue
-            wf = waiting_for(job, policy, qs, short)
+            wf = waiting_for(job, policy, qs, short, provs)
             if wf != job.get("waiting_for"):
                 update(job["id"], waiting_for=wf)
         time.sleep(POLL_S)
@@ -1270,6 +1426,7 @@ def note_prompt(job, answer):
 
 
 CLOUD_NOTE_BY = "plain (cloud jobs don't spend a second cloud call on the note)"
+PROVIDER_NOTE_BY = "plain (jobs on an added server don't spend a second call on the note)"
 
 
 def plain_note(job, answer, ran_on=None, why=None, by=None):
@@ -1296,8 +1453,10 @@ def write_note(job, answer, where, model_id, ran_on=None, inside_turn=None):
             note, used = run_lemonade(ask, model_id, False, inside_turn)
         elif where == "ollama":
             note, used = run_ollama(ask, model_id)
-        else:
+        elif where == "nvidia":
             note, used, _ = run_cloud(ask)
+        else:
+            raise RuntimeError(f"no note from {where}")      # added servers get a plain note (_run)
         if note and note.strip():
             return {"note": note.strip()[:4000], "by": used, "auto": False, "written": time.time()}
         why = "empty answer"
@@ -1515,6 +1674,30 @@ def run_ollama(job, model_id):
     except (urllib.error.URLError, TimeoutError) as e:
         raise Retry(f"the Ollama box is not answering ({getattr(e, 'reason', e)})") from None
     return _cut(out, clean((out.get("choices") or [{}])[0].get("message", {}).get("content"))), model_id
+
+
+def run_provider(job, pid, model):
+    """One job on an added server (Settings page, "Give it queue jobs"): its saved address and key, the model
+    picked when it started, text only. Re-checks just before sending that the provider still takes jobs and lists
+    that model: never a load or a switch, never a review, tools or images."""
+    p = next((x for x in _providers() if x["id"] == pid), None)
+    if not p or not provider_ready(p, model):
+        raise Retry("that added server is gone, switched off, no longer takes queue jobs or no longer lists " + model)
+    if not provider_job_ok(job):
+        raise RuntimeError("this job can't go to an added server")      # never: provider_for prevents it
+    g = gate()
+    text = body_text(job, g)
+    think = bool(job.get("think"))
+    try:
+        out = prov.chat(p, model, [{"role": "user", "content": text}],
+                        job["max_tokens"] or (24000 if think else 600 if job["yesno"] else 4000), timeout=900)
+    except prov.NotNow as e:
+        raise Retry(f"{p['name']} (an added server): {e}") from None
+    except (RuntimeError, ValueError) as e:
+        raise RuntimeError(f"{p['name']} (an added server): {e}") from None
+    choice = (out.get("choices") or [{}])[0] or {}
+    content = (choice.get("message") or {}).get("content") if isinstance(choice, dict) else None
+    return _cut(out, clean(content if isinstance(content, str) else "")), model
 
 
 def run_lemonade(job, model_id, think, inside_turn=None):
@@ -2197,6 +2380,11 @@ def cloud_round_failed(job_id, job, e):
     return "local only"
 
 
+def _unpin(job):
+    """For a job handed on to the cloud: drop a model named on an added server, or it would wait for that server."""
+    return {"override": None} if (job.get("override") or {}).get("where") == "provider" else {}
+
+
 def _run(job_id, where, model_id, think, inside_turn=None):
     """One job in its own process (so cancel can stop just it), or inside a Lemonade turn's process."""
     job = load(job_id)
@@ -2217,27 +2405,35 @@ def _run(job_id, where, model_id, think, inside_turn=None):
             answer, used = run_lemonade(job, model_id, think, inside_turn)
         elif where == "ollama":
             answer, used = run_ollama(job, model_id)
-        else:
+        elif where == "provider":
+            answer, used = run_provider(job, *model_id.split("/", 1))
+        elif where == "nvidia":
             answer, used, notes = run_cloud(job)
+        else:
+            raise RuntimeError(f"unknown lane {where!r}")
         if not answer:
             raise RuntimeError(EMPTY)
         if isinstance(answer, Cut) and where != "nvidia" and asked.get("cloud_ok") and not asked.get("tools") \
                 and not asked.get("images") and asked.get("task") != "review" and not queue_settings().get("local_only"):
             # Cut off locally and the cloud is allowed: let the cloud do it whole; keep this part meanwhile.
+            # provider_skipped: fits {} would otherwise send it straight to an added server again.
             update(job_id, status="waiting", pid=None, ran_on=None, fits={}, not_before=0, cloud_not_before=0,
-                   partial_answer=str(answer)[:20000],
+                   provider_skipped=True, **_unpin(asked), partial_answer=str(answer)[:20000],
                    last_retry=f"{where}/{model_id} ran out of room (cut off); handed to the cloud")
             return 0
         notes = list(notes)
         if isinstance(answer, Cut):
             notes.append(CUT_NOTE)
         ran_on = {"server": where, "model": used, "notes": notes, "truncated": isinstance(answer, Cut) or None}
+        if where == "provider":
+            started_on = load(job_id).get("ran_on") or {}
+            ran_on.update({k: started_on.get(k) for k in ("provider", "name", "pc_lane")})
         want_note = not asked.get("yesno")
-        if want_note and where == "nvidia":
+        if want_note and where in ("nvidia", "provider"):
             # A cloud job's note is made from the job itself: a second cloud call costs quota, and a follow-up job
-            # gets the answer anyway (chain_prompt).
+            # gets the answer anyway (chain_prompt). An added server's job does the same: one call, one model.
             update(job_id, status="done", answer=answer, finished=time.time(), ran_on=ran_on, handoff_pending=False,
-                   handoff=plain_note(asked, answer, ran_on, by=CLOUD_NOTE_BY))
+                   handoff=plain_note(asked, answer, ran_on, by=CLOUD_NOTE_BY if where == "nvidia" else PROVIDER_NOTE_BY))
             return 0
         update(job_id, status="done", answer=answer, finished=time.time(), ran_on=ran_on, handoff_pending=want_note)
         if want_note:
@@ -2250,15 +2446,17 @@ def _run(job_id, where, model_id, think, inside_turn=None):
     except Retry as e:
         # Not now: back to waiting, with a growing pause. Only MAX_WAIT_S ends the wait.
         n = load(job_id).get("retries", 0) + 1
+        pause = time.time() + min(RETRY_S * 2 ** (n - 1), 600)
+        # An added server that isn't answering pauses only its own lane: this PC and the Ollama box may still take it.
         update(job_id, status="waiting", retries=n, pid=None, last_retry=str(e)[:300], ran_on=None,
-               not_before=time.time() + min(RETRY_S * 2 ** (n - 1), 600))
+               **({"provider_not_before": pause} if where == "provider" else {"not_before": pause}))
     except Exception as e:
         err = f"{type(e).__name__}: {e}"[:500]
         if str(e) == EMPTY and where != "nvidia" and asked.get("cloud_ok") and not asked.get("tools") \
                 and not asked.get("images") and asked.get("task") != "review" and not queue_settings().get("local_only"):
             # The local model ran out of room (thinking took the budget): the cloud may take it, so hand it over.
             update(job_id, status="waiting", pid=None, ran_on=None, fits={}, not_before=0, cloud_not_before=0,
-                   last_retry=f"{where}/{model_id} gave an empty answer; handed to the cloud")
+                   provider_skipped=True, **_unpin(asked), last_retry=f"{where}/{model_id} gave an empty answer; handed to the cloud")
             return 0
         update(job_id, status="failed", finished=time.time(), error=err)
         notify("failed", f"{where}/{model_id}" if model_id else where, f"job {job_id}: {err[:240]}")
@@ -2346,7 +2544,7 @@ def _model_change(job, model, allow_cloud, policy, by):
     """The changes set_model (by "the dashboard") or submit (by "its sender") make to a job for one model choice;
     ValueError when the rules refuse it."""
     auto = job["fits_auto"] if "fits_auto" in job else job.get("fits")      # the lab's own picks, kept on first override
-    ch = {"not_before": 0, "cloud_not_before": 0, "cloud_given_up": False, "fits_auto": auto}
+    ch = {"not_before": 0, "cloud_not_before": 0, "provider_not_before": 0, "cloud_given_up": False, "fits_auto": auto}
     if not model:
         ch.update(fits=auto, override=None, cloud_first=None)
     elif model in local_models(policy):
@@ -2357,6 +2555,22 @@ def _model_change(job, model, allow_cloud, policy, by):
             raise ValueError("a tools job runs on Strata only")
         think = bool((auto or {}).get(model)) if isinstance(auto, dict) else False
         ch.update(fits={model: think}, override={"model": model, "where": srv, "by": by}, cloud_first=None)
+    elif model.startswith(PROVIDER_PREFIX) and "/" in model:
+        # A model on an added server (Settings page, "Give it queue jobs"): that server and model only, no wait.
+        pid, name = model[len(PROVIDER_PREFIX):].split("/", 1)
+        p = next((x for x in _providers() if x["id"] == pid), None)
+        if not p or not provider_ready(p, name):
+            raise ValueError(f"model {model!r} isn't set up here" if by == "its sender" else "that model isn't set up here")
+        if job.get("task") == "review":
+            raise ValueError("code reviews never run on a local model")
+        if job.get("tools") or job.get("tool_groups"):
+            raise ValueError("a tools job, and any job in a chain that used tools, stays on Strata")
+        if job.get("images"):
+            raise ValueError("images never go to an added server")
+        if job.get("task") not in PROVIDER_TASKS:
+            raise ValueError(f"an added server takes chat and code jobs only, not {job.get('task')}")
+        ch.update(fits={}, override={"model": model, "where": "provider", "provider": pid, "by": by},
+                  cloud_first=None, provider_not_before=0, provider_skipped=False)
     elif model in known_cloud_models(policy):
         if job.get("tools"):
             raise ValueError("a tools job never goes to the cloud")
@@ -2399,7 +2613,8 @@ def describe(job):
         head += f"\n{job['description']}"
     ro = job.get("ran_on") or {}
     if job.get("status") == "done" and ro:
-        head += f", answered by {ro.get('model')} on {ro.get('server')}"
+        where = f"{ro.get('name') or ro.get('provider')} (an added server)" if ro.get("server") == "provider" else ro.get("server")
+        head += f", answered by {ro.get('model')} on {where}"
         if ro.get("truncated"):
             head += "\n[CUT OFF: the model ran out of room, so this answer is incomplete. Resubmit with a larger max_tokens.]"
     lines = [head]
@@ -2440,7 +2655,8 @@ def describe(job):
         lines.append(f"Waiting for {job.get('waiting_for')}." + (
             f" Last try: {job['last_retry']}." if job.get("last_retry") else "") + " Ask again later.")
     elif job.get("status") == "running":
-        lines.append(f"Running on {ro.get('server')} {ro.get('model') or ''}".rstrip() + ". Ask again later.")
+        where = f"{ro.get('name') or ro.get('provider')} (an added server)" if ro.get("server") == "provider" else ro.get("server")
+        lines.append(f"Running on {where} {ro.get('model') or ''}".rstrip() + ". Ask again later.")
     return "\n".join(lines)
 
 

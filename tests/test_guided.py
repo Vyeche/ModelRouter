@@ -12,6 +12,7 @@ import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 os.environ["MODEL_ROUTER_CONFIG"] = os.devnull  # never read this machine's config.json
+os.environ["MODEL_ROUTER_BATCH_DIR"] = tempfile.mkdtemp(prefix="mr-test-queue-")  # never the real queue or its settings
 sys.path.insert(0, ROOT)
 import guided_run as g  # noqa: E402
 

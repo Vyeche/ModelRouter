@@ -20,6 +20,7 @@ CLI = os.path.join(ROOT, "model_router.py")
 MCP = os.path.join(ROOT, "mcp_server.py")
 GATE = os.environ.get("STRATA_GATE") or shutil.which("strata-gate")
 os.environ["MODEL_ROUTER_CONFIG"] = os.devnull  # never read this machine's config.json (real hosts, MCP commands)
+os.environ["MODEL_ROUTER_BATCH_DIR"] = tempfile.mkdtemp(prefix="mr-test-queue-")  # never the real queue or its settings
 os.environ["MODEL_ROUTER_OLLAMA"] = "off"     # never send test jobs to the real Ollama box (the policy enables it)
 os.environ["MODEL_ROUTER_TOOLS"] = "off"      # never start the real MCP servers (tools tests use tests/fake_mcp.py)
 FAKE_MCP = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fake_mcp.py")
@@ -621,6 +622,130 @@ class BatchUnits(unittest.TestCase):
         self.assertTrue(bq.ollama_settings(pol)["paused"])
         self.assertFalse(bq.ollama_settings(pol)["enabled"])        # the tests' off switch wins over the policy
         STATE["ollama"] = None
+
+    def test_added_server_runs_queue_jobs_and_local_only_does_not_block_it(self):
+        bq, mr = self.bq, self.mr
+        import providers as prov
+        seen, reply = [], {"finish_reason": "stop"}
+
+        class Chat(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                seen.append((self.path, self.headers.get("Authorization"), body))
+                text = body["messages"][0]["content"]
+                data = json.dumps({"choices": [{"message": {"content": f"<think>x</think>lm:{body['model']}:{text[:12]}"},
+                                                "finish_reason": reply["finish_reason"]}]}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), Chat)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.shutdown)
+        cfg = os.path.join(self.tmp, "config.json")         # a temp config.json, never the home folder's
+        with open(cfg, "w") as f:
+            json.dump({}, f)
+        old_path = mr.CONFIG_PATH
+        mr.CONFIG_PATH = cfg
+        os.environ["MODEL_ROUTER_CONFIG"] = cfg
+        mr.refresh_config()
+        self.addCleanup(mr.refresh_config)
+        self.addCleanup(setattr, mr, "CONFIG_PATH", old_path)
+        orig = bq.ensure_dispatcher
+        bq.ensure_dispatcher = lambda: None
+        self.addCleanup(setattr, bq, "ensure_dispatcher", orig)
+        p, _ = prov.save({"name": "LM Studio", "base_url": f"http://127.0.0.1:{srv.server_port}/v1",
+                          "api_key": "fake-key-5", "models": ["qwen-7b", "llama-3b"], "jobs": True})
+        pid = p["id"]
+        # Local only on, the cloud allowed by the sender: the added server still answers, and nothing reaches omp.
+        omp = os.path.join(self.tmp, "omp")
+        with open(omp, "w") as f:
+            f.write(FAKE_OMP)
+        os.chmod(omp, 0o755)
+        log = os.path.join(self.tmp, "omp.log")
+        os.environ.update(MODEL_ROUTER_OMP=omp, FAKE_OMP_LOG=log)
+        bq.set_queue_settings(local_only=True)        # this test's own folder (setUp); turned off again below
+        self.job(prompt="Say hi please", task="code", cloud_ok=True, fits={},
+                 ran_on={"server": "provider", "provider": pid, "name": "LM Studio", "model": "qwen-7b"})
+        try:
+            bq._run("a" * 12, "provider", f"{pid}/qwen-7b", False)
+        finally:
+            bq.set_queue_settings(local_only=False)
+        j = bq.load("a" * 12)
+        self.assertEqual(j["status"], "done", j.get("error"))
+        self.assertEqual(j["answer"], "lm:qwen-7b:Say hi pleas")
+        self.assertEqual({k: j["ran_on"][k] for k in ("server", "provider", "name", "model")},
+                         {"server": "provider", "provider": pid, "name": "LM Studio", "model": "qwen-7b"})
+        self.assertEqual(j["handoff"]["by"], bq.PROVIDER_NOTE_BY)             # a plain note: one call only
+        self.assertEqual(len(seen), 1)
+        self.assertEqual(seen[0][:2], ("/v1/chat/completions", "Bearer fake-key-5"))
+        self.assertEqual((seen[0][2]["model"], seen[0][2]["temperature"]), ("qwen-7b", 0.2))
+        self.assertFalse(os.path.exists(log) and open(log).read().strip())    # omp was never started
+        self.assertIn("LM Studio (an added server)", bq.describe(j))
+        self.assertEqual(bq.stats_line(j)["provider"], "LM Studio")
+        # A model the provider no longer lists: never sent (no load, no switch), back to waiting.
+        self.job(prompt="Say hi", task="code")
+        bq._run("a" * 12, "provider", f"{pid}/other-model", False)
+        j = bq.load("a" * 12)
+        self.assertEqual(j["status"], "waiting")
+        self.assertEqual(len(seen), 1)
+        # Not answering: back to waiting, and only the added server's lane pauses (this PC may still take it).
+        prov.save({"id": pid, "name": "LM Studio", "base_url": "http://127.0.0.1:9/v1", "models": ["qwen-7b"],
+                   "jobs": True})
+        self.job(prompt="Say hi", task="code")
+        bq._run("a" * 12, "provider", f"{pid}/qwen-7b", False)
+        j = bq.load("a" * 12)
+        self.assertEqual(j["status"], "waiting")
+        self.assertGreater(j["provider_not_before"], time.time())
+        self.assertFalse(j.get("not_before"))
+        self.assertIn("LM Studio", j["last_retry"])
+        # Nothing local fits and no cloud: a job an added server can take waits for it instead of failing at once.
+        prov.save({"id": pid, "name": "LM Studio", "base_url": f"http://127.0.0.1:{srv.server_port}/v1",
+                   "models": ["qwen-7b", "llama-3b"], "jobs": True})
+        old_match = bq.match
+        bq.match = lambda *a, **k: ("code", None, "test", {})
+        self.addCleanup(setattr, bq, "match", old_match)
+        j = bq.submit("Write a function", "unit")
+        self.assertEqual(j["status"], "waiting")
+        self.assertIn("LM Studio (an added server) when it's free", j["waiting_for"])
+        bq.cancel(j["id"])
+        # A sender may name a model on it; the dashboard may too. Reviews, tools and images are refused.
+        bq.match = lambda *a, **k: ("code", None, "test", {"iq3s": True})
+        j = bq.submit("Write a function", "unit", model=f"prov-{pid}/llama-3b")
+        self.assertEqual((j["status"], j["fits"], j["override"]["where"]), ("waiting", {}, "provider"))
+        self.assertEqual(bq.provider_for(j, prov.providers(), set(), time.time(), False), (pid, "llama-3b"))
+        for bad in (f"prov-{pid}/not-listed", "prov-nobody/qwen-7b"):
+            with self.assertRaises(ValueError):
+                bq.submit("Write a function", "unit", model=bad)
+        j = bq.set_model(j["id"], "")
+        self.assertIsNone(j["override"])
+        bq.cancel(j["id"])
+        # A job pinned to it that comes back cut off, with the cloud allowed, goes to the cloud: no longer pinned,
+        # and never back to the added server.
+        reply["finish_reason"] = "length"
+        ov = {"model": f"prov-{pid}/qwen-7b", "where": "provider", "provider": pid, "by": "its sender"}
+        self.job(prompt="Write a long thing", task="code", cloud_ok=True, fits={}, override=ov,
+                 ran_on={"server": "provider", "provider": pid, "name": "LM Studio", "model": "qwen-7b"})
+        bq._run("a" * 12, "provider", f"{pid}/qwen-7b", False)
+        j = bq.load("a" * 12)
+        self.assertEqual((j["status"], j["fits"], j["override"], j["provider_skipped"]), ("waiting", {}, None, True))
+        self.assertIsNone(bq.provider_pick(j, prov.providers()))
+        self.assertIsNone(bq.provider_for(j, prov.providers(), set(), time.time() + 999, False))
+        reply["finish_reason"] = "stop"
+        self.job(id="b" * 12, status="waiting", task="review", fits={}, cloud_ok=True)
+        with self.assertRaises(ValueError):
+            bq.set_model("b" * 12, f"prov-{pid}/qwen-7b")
+        self.job(id="c" * 12, status="waiting", task="code", images=["/x.png"])
+        with self.assertRaises(ValueError):
+            bq.set_model("c" * 12, f"prov-{pid}/qwen-7b")
+        prov.save({"id": pid, "name": "LM Studio", "base_url": f"http://127.0.0.1:{srv.server_port}/v1",
+                   "models": ["qwen-7b"], "jobs": False})                 # ticked off: no longer offered
+        with self.assertRaises(ValueError):
+            bq.submit("Write a function", "unit", model=f"prov-{pid}/qwen-7b")
 
     def _fake_tools(self):
         """Point the web group at tests/fake_mcp.py, with the allowlist the real group has."""

@@ -127,8 +127,9 @@ TOOLS = [
                    "description": ("Only to ask for one model: a local one by its lab key (for example iq3s; it still "
                                    "runs only once it is loaded, never a swap) or a cloud one set up here (for example "
                                    "nvidia/vendor/name; needs cloud_ok, and the rest of the cloud chain follows if it "
-                                   "fails). Refused before queueing if it breaks the rules (reviews never local, tools "
-                                   "on Strata only, images never to the cloud).")},
+                                   "fails), or one on a server added on the dashboard for queue jobs "
+                                   "(prov-<id>/<model>; chat and code jobs only). Refused before queueing if it breaks "
+                                   "the rules (reviews never local, tools on Strata only, images never to the cloud).")},
          "task": {"type": "string", "enum": list(bq.TASKS_YOU_CAN_NAME),
                   "description": ("Only when the automatic guess would be wrong (short prompts with no files are "
                                   "already guessed as chat). 'chat' = a quick everyday answer (rewording, a short "

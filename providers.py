@@ -7,6 +7,9 @@ form:
 - local: http(s) to this PC, a home-network address or a Tailscale address (an IP, or localhost);
 - cloud: anything else, and then https only. A cloud provider only ever gets jobs whose sender allowed the cloud.
 
+A local provider may also take queue jobs, if the person ticks "Give it queue jobs" (`jobs`, off by default): chat and
+code jobs only, one at a time, with the first model in its list (chat() never asks it to load or switch a model).
+
 Built-in servers are not providers here: Strata's address belongs to strata-gate (every Strata use goes through it)
 and Lemonade is started by the queue's own turn on this PC, so a provider at their address, or at the Ollama box's,
 is refused (it would be a second door around the gate, or make the Ollama box swap its model).
@@ -105,7 +108,8 @@ def _clean(p):
         return None
     models = [m for m in p.get("models") or [] if isinstance(m, str) and MODEL.fullmatch(m)][:MAX_MODELS]
     out = {"id": p["id"], "name": str(p.get("name") or p["id"])[:40], "base_url": p["base_url"].rstrip("/"),
-           "models": models, "on": p.get("on") is not False, "kind": kind}
+           "models": models, "on": p.get("on") is not False, "kind": kind,
+           "jobs": p.get("jobs") is True and kind == "local"}     # queue jobs: local only, and only when ticked
     if isinstance(p.get("api_key"), str) and p["api_key"]:
         out["api_key"] = p["api_key"]
     return out
@@ -158,8 +162,9 @@ def _write_config(change):
 
 
 def save(p):
-    """Add (no id) or change (id) a provider from the page: {id?, name, base_url, api_key?, clear_key?, models, on}.
-    An empty api_key keeps the saved one. Returns (provider as public(), what changed, in words)."""
+    """Add (no id) or change (id) a provider from the page: {id?, name, base_url, api_key?, clear_key?, models, on,
+    jobs?}. An empty api_key keeps the saved one. jobs (queue jobs, off unless given) is for a local provider only.
+    Returns (provider as public(), what changed, in words)."""
     if not isinstance(p, dict):
         raise ValueError("a provider must be an object")
     name = str(p.get("name") or "").strip()
@@ -178,6 +183,11 @@ def save(p):
     if key and not (isinstance(key, str) and KEY.fullmatch(key)):
         raise ValueError("the API key has characters that can't be in one")
     on = p.get("on") is not False
+    jobs = p.get("jobs", False)
+    if not isinstance(jobs, bool):
+        raise ValueError("'give it queue jobs' is true or false")
+    if jobs and kind != "local":
+        raise ValueError("only a server on this PC or the home network can take queue jobs")
 
     def change(cfg):
         lst = cfg.get("providers") if isinstance(cfg.get("providers"), list) else []
@@ -194,7 +204,7 @@ def save(p):
                 raise ValueError(f"{x.get('name') or 'another provider'} already uses that base URL")
         new = old if old is not None else {"id": _slug(name, {x.get("id") for x in lst if isinstance(x, dict)})}
         moved = old is not None and old.get("base_url", "").rstrip("/") != url
-        new.update(name=name, base_url=url, models=list(models), on=on)
+        new.update(name=name, base_url=url, models=list(models), on=on, jobs=jobs)
         if key:
             new["api_key"] = key
         elif p.get("clear_key") or moved:
@@ -260,6 +270,62 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None                       # a redirect could carry the key to another host
 
 
+def _opener(kind):
+    # A local server is asked directly, never through a proxy from the environment (which would send the key and
+    # the request elsewhere); a cloud one may use the proxy this machine is set up with.
+    return urllib.request.build_opener(*([_NoRedirect] + ([urllib.request.ProxyHandler({})] if kind == "local" else [])))
+
+
+def on_this_pc(url):
+    """True for a provider on this PC itself (127.x, localhost, ::1): its jobs share this PC's lane and GPU."""
+    host = _host_port(url)[0].strip("[]")
+    return host == "localhost" or host == "::1" or host.startswith("127.")
+
+
+class NotNow(Exception):
+    """The provider can't answer right now (not running, too slow, or a server error): try again later."""
+
+
+CHAT_MAX_BYTES = 4 << 20
+
+
+def chat(p, model, messages, max_tokens, timeout=900):
+    """One OpenAI-style chat call to a saved provider: POST <base>/chat/completions with its key as a bearer token,
+    temperature 0.2. Returns the reply as a dict. Never a redirect, never a proxy for a local address, at most 4 MB
+    read, and errors never quote the reply (it could echo the key or the prompt).
+    NotNow when it can't answer now (refused, timed out, HTTP 5xx); RuntimeError for anything else."""
+    kind = kind_of(p["base_url"])          # ValueError for an address that can't be used
+    body = {"model": model, "messages": messages, "temperature": 0.2, "max_tokens": int(max_tokens), "stream": False}
+    req = urllib.request.Request(p["base_url"].rstrip("/") + "/chat/completions", data=json.dumps(body).encode(),
+                                 headers={"Content-Type": "application/json", "Accept": "application/json"})
+    if p.get("api_key"):
+        req.add_header("Authorization", "Bearer " + p["api_key"])
+    try:
+        with _opener(kind).open(req, timeout=timeout) as r:
+            raw = r.read(CHAT_MAX_BYTES + 1)
+    except urllib.error.HTTPError as e:
+        if e.code >= 500:
+            raise NotNow(f"it answered HTTP {e.code}") from None
+        if 300 <= e.code < 400:
+            raise RuntimeError(f"it answered with a redirect (HTTP {e.code}), which isn't followed") from None
+        raise RuntimeError(f"it answered HTTP {e.code}") from None
+    except urllib.error.URLError as e:
+        r = getattr(e, "reason", None)
+        raise NotNow("connection refused: is it running?" if isinstance(r, ConnectionRefusedError)
+                     else "no answer in time" if "timed out" in str(r) else "can't reach it") from None
+    except (TimeoutError, OSError):
+        raise NotNow("no answer in time") from None
+    if len(raw) > CHAT_MAX_BYTES:
+        raise RuntimeError("its answer was over 4 MB")
+    try:
+        d = json.loads(raw)
+    except ValueError:
+        raise RuntimeError("its answer wasn't JSON") from None
+    if not isinstance(d, dict):
+        raise RuntimeError("its answer wasn't a chat reply")
+    return d
+
+
 def check(base_url, api_key=None, timeout=6):
     """GET <base>/models: (ok, model ids, why). Same address rules as save; no redirects; at most 1 MB read. why
     never quotes the server's reply (it could echo the key)."""
@@ -271,10 +337,7 @@ def check(base_url, api_key=None, timeout=6):
     if api_key:
         req.add_header("Authorization", "Bearer " + api_key)
     try:
-        # A local server is asked directly, never through a proxy from the environment (which would send the key and
-        # the request elsewhere); a cloud one may use the proxy this machine is set up with.
-        handlers = [_NoRedirect] + ([urllib.request.ProxyHandler({})] if kind == "local" else [])
-        with urllib.request.build_opener(*handlers).open(req, timeout=timeout) as r:
+        with _opener(kind).open(req, timeout=timeout) as r:
             d = json.loads(r.read(1 << 20))
     except urllib.error.HTTPError as e:
         why = {401: "the API key was refused (401)", 403: "not allowed (403)", 404: "no /models here (404): check the base URL ends in /v1"}
