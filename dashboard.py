@@ -489,7 +489,7 @@ def state():
         "cloud_record": (rec := bq.cloud_record(policy)),
         "recommend": {t: bq.recommend_chain(t, policy, record=rec) for t in bq.CHAIN_TASKS},
         "chain_own": sorted(t for t in bq.CHAIN_TASKS if t in (policy.get("cloud") or {}) or t in bq.queue_settings()["chains"]),
-        "cloud_waits": list(bq.CLOUD_WAITS),
+        "cloud_waits": list(bq.CLOUD_WAITS), "cloud_ctxs": list(bq.CLOUD_CTXS), "cloud_learned": bq.cloud_context(),
         "notices": bq.notices()[:50],
         "batch_rule": policy.get("batch_rule", ""),
         "jobs": out_jobs,
@@ -599,6 +599,8 @@ class Handler(BaseHTTPRequestHandler):
             if self.path == "/api/settings":
                 if not isinstance(body, dict) or not body:
                     raise ValueError("nothing to change")
+                if body.get("action") == "forget_ctx":
+                    return self._send(200, json.dumps(bq.forget_context(str(body.get("model") or ""))))
                 if body.get("action") == "unskip":
                     return self._send(200, json.dumps(bq.unskip_cloud(str(body.get("model") or ""))))
                 return self._send(200, json.dumps(bq.set_queue_settings(**body)))
@@ -2302,6 +2304,23 @@ function addModel(ev) {
 function removeModel(m) {
   saveSettings({models: (data.settings.models || []).filter(x => x !== m)}, "removed " + m);
 }
+const tokK = (n) => n >= 1048576 ? (n / 1048576) + "M" : Math.round(n / 1024) + "K";
+function ctxSelect(m, name) {
+  const set = ((data.settings || {}).cloud_ctx || {})[m] || null, learned = (data.cloud_learned || {})[m];
+  const choices = (data.cloud_ctxs || []).includes(set) || !set ? (data.cloud_ctxs || []) : [set].concat(data.cloud_ctxs || []);
+  return el("select", {"data-k": "ctx:" + m, "aria-label": "Context size of " + name + " (jobs too long for it skip it)",
+      onchange: (ev) => saveSettings({cloud_ctx: {[m]: ev.target.value ? Number(ev.target.value) : null}}, name + " context size")},
+    el("option", {value: "", text: learned ? "Context: " + tokK(learned) + " (learned)" : "Context: unknown", selected: set ? null : ""}),
+    ...choices.map(n => el("option", {value: String(n), text: "Context: " + tokK(n), selected: n === set ? "" : null})));
+}
+async function forgetCtx(model) {
+  try {
+    const r = await fetch("/api/settings", {method: "POST", headers: {"Content-Type": "application/json", "X-Batch-Dashboard": "1"},
+      body: JSON.stringify({action: "forget_ctx", model})});
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.status);
+    await refresh();
+  } catch (e) { actionError("Couldn't forget " + model.split("/").pop() + "'s size: " + e.message); }
+}
 function setStep(i, change, what) {
   const c = (chainDraft || data.chains[chainTask]).map(e => ({...e}));
   Object.assign(c[i], change); chainDraft = c; renderFlow();
@@ -2537,6 +2556,10 @@ function renderFlow() {
       e.model in (data.cloud_skips || {}) ? el("button", {class: "link", type: "button", "data-k": "unskip:" + e.model,
           text: "Try again now", "aria-label": "Try " + name + " again now", onclick: () => unskip(e.model)}) : null,
       el("div", {class: "step-rec", text: recordText(e.model)}),
+      (data.cloud_learned || {})[e.model] ? el("div", {class: "step-why"},
+        "Learned from its errors: " + (data.cloud_learned[e.model]).toLocaleString() + " tokens ",
+        el("button", {class: "link", type: "button", "data-k": "forget:" + e.model, text: "Forget",
+          "aria-label": "Forget the context size learned for " + name, onclick: () => forgetCtx(e.model)})) : null,
       el("div", {class: "step-ctl"},
         el("label", {class: "sw"}, el("input", {type: "checkbox", "data-k": "on:" + e.model, checked: e.on ? "" : null,
           "aria-label": "Use " + e.model, onchange: (ev) => setStep(i, {on: ev.target.checked}, name + (ev.target.checked ? " on" : " off"))}),
@@ -2545,6 +2568,7 @@ function renderFlow() {
             onchange: (ev) => setStep(i, {wait: ev.target.value ? Number(ev.target.value) : null}, name + " wait")},
           el("option", {value: "", text: "Wait: " + secs(data.settings.cloud_wait) + " (Limits)", selected: e.wait ? null : ""}),
           ...waits.map(w => el("option", {value: String(w), text: "Wait: " + secs(w), selected: e.wait === w ? "" : null}))),
+        ctxSelect(e.model, name),
         el("span", {class: "moves"},
           el("button", {class: "btn step-mv", type: "button", "data-k": "left:" + e.model, "aria-label": "Try " + name + " earlier", disabled: i ? null : "", onclick: () => moveStep(i, i - 1), text: "←"}),
           el("button", {class: "btn step-mv", type: "button", "data-k": "right:" + e.model, "aria-label": "Try " + name + " later", disabled: i < c.length - 1 ? null : "", onclick: () => moveStep(i, i + 1), text: "→"}))));

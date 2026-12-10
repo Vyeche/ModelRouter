@@ -1277,6 +1277,35 @@ class Dashboard(unittest.TestCase):
             else:
                 os.environ["MODEL_ROUTER_BATCH_DIR"] = old
 
+    def test_cloud_context_sizes_set_up_front_and_learned_ones_forgotten(self):
+        import batch_queue as bq
+        old_dir, old_kc = os.environ.get("MODEL_ROUTER_BATCH_DIR"), bq.known_cloud_models
+        os.environ["MODEL_ROUTER_BATCH_DIR"] = tempfile.mkdtemp()
+        bq.known_cloud_models = lambda policy, qs=None: ["nvidia/vendor/big", "nvidia/vendor/small"]
+        try:
+            self.assertTrue(bq.learn_context("nvidia/vendor/big", "maximum context length is 16384 tokens"))
+            bq.set_queue_settings(cloud_ctx={"nvidia/vendor/small": 32768})
+            self.assertEqual(bq.context_for("nvidia/vendor/small"), 32768)     # set on the page
+            self.assertEqual(bq.context_for("nvidia/vendor/big"), 16384)       # learned
+            bq.set_queue_settings(cloud_ctx={"nvidia/vendor/big": 131072})
+            self.assertEqual(bq.context_for("nvidia/vendor/big"), 131072)      # the page's size comes first
+            bq.set_queue_settings(cloud_ctx={"nvidia/vendor/big": None})
+            self.assertEqual(bq.queue_settings()["cloud_ctx"], {"nvidia/vendor/small": 32768})
+            for bad in ({"nvidia/vendor/big": 999}, {"nvidia/vendor/big": 3_000_000}, {"nvidia/vendor/big": True},
+                        {"someone/else": 32768}, ["nvidia/vendor/big"]):
+                with self.assertRaises(ValueError):
+                    bq.set_queue_settings(cloud_ctx=bad)
+            bq.forget_context("nvidia/vendor/big")
+            self.assertIsNone(bq.context_for("nvidia/vendor/big"))
+            with self.assertRaises(ValueError):
+                bq.forget_context("nvidia/vendor/big")
+        finally:
+            bq.known_cloud_models = old_kc
+            if old_dir is None:
+                os.environ.pop("MODEL_ROUTER_BATCH_DIR", None)
+            else:
+                os.environ["MODEL_ROUTER_BATCH_DIR"] = old_dir
+
     def test_long_local_line_spills_to_the_cloud(self):
         import batch_queue as bq
         qs = {"cloud_spill": 2}
@@ -1515,7 +1544,7 @@ class Dashboard(unittest.TestCase):
 
     def test_lane_limits_saved_checked_and_changed_from_the_page(self):
         import batch_queue as bq
-        D = {"cloud_parallel": 2, "pc": True, "ollama": True, "codex": False, "opencode": False, "cloud_wait": 300, "chains": {}, "models": [], "local": {}, "cloud_after": bq.CLOUD_AFTER_S, "cloud_spread": True, "cloud_rounds": 3, "cloud_spill": 3}
+        D = {"cloud_parallel": 2, "pc": True, "ollama": True, "codex": False, "opencode": False, "cloud_wait": 300, "chains": {}, "models": [], "local": {}, "cloud_after": bq.CLOUD_AFTER_S, "cloud_spread": True, "cloud_rounds": 3, "cloud_spill": 3, "cloud_ctx": {}}
         self.assertEqual(bq.queue_settings(), D)   # defaults
         with open(os.path.join(bq.jobs_dir(), "settings.json"), "w") as f:
             f.write('{"cloud_parallel": 99, "pc": "no", "ollama": false}')       # odd values fall back
