@@ -2239,6 +2239,11 @@ class StatsLedger(unittest.TestCase):
         self.assertFalse(bq.same_as_draft(check, "strata", "big-model", now + bq.COMBINE_WAIT_S + 1))
         self.assertFalse(bq.same_as_draft(draft, "strata", "big-model", now))
         self.assertFalse(bq.same_as_draft(dict(check, other_than="0" * 12), "strata", "big-model", now))
+        bq.update(draft["id"], prompt="Explain it. " + "detail " * 400 + "MID-TASK " + "detail " * 400, handoff={"note": "n"})
+        seen = bq.chain_prompt(bq.load(check["id"]))
+        self.assertIn("MID-TASK", seen)                                   # the checker sees the whole task and the draft
+        self.assertIn("## Earlier answer (trimmed)\na", seen)
+        self.assertNotIn("MID-TASK", bq.chain_prompt(dict(bq.load(check["id"]), combine=None)))   # a plain follow-up: trimmed
         r = mcp_server.call_tool("submit", {"prompt": "Explain the plan.", "description": "d", "cloud_ok": True, "combine": True})
         self.assertIn("It is a combined job", r["content"][0]["text"])
         for j in bq.all_jobs():

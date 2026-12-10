@@ -1927,7 +1927,9 @@ def chain_prompt(job):
     return (f"You are continuing earlier work: job {parent['id']}, done by {ro.get('model') or 'another model'}"
             f" on {ro.get('server') or '?'}.\n\n"
             f"## Handoff note from that job\n{note}\n\n"
-            f"## Earlier task (trimmed)\n{_trim(parent.get('prompt'), 3000)}\n\n"
+            # the checking step of a combined job compares the draft with the task: it needs the whole task
+            + (f"## Earlier task\n{_trim(parent.get('prompt'), CHAIN_ANSWER_CHARS)}\n\n" if job.get("combine") == "check"
+               else f"## Earlier task (trimmed)\n{_trim(parent.get('prompt'), 3000)}\n\n") +
             f"## Earlier answer (trimmed)\n{_trim(parent.get('answer'), CHAIN_ANSWER_CHARS)}\n\n"
             + _chain_files_line(job, parent) +
             f"## Your task now\n{job['prompt']}")
