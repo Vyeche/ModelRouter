@@ -359,7 +359,7 @@ The GIF and both screenshots use demo data.
 - **Filter the list:** "From" and "Status" under the tabs show one caller's jobs, or only failed ones. The tab
   counts follow the filter, and the address keeps it (for example `#all&who=AIModelLab&status=failed`).
 - **When jobs finish:** while the tab is in the background its title counts jobs that finish, for example
-  "(3 · 1 failed) ModelRouter". On this PC (localhost) a box at the bottom turns on a browser notification for failed
+  "(3 · 1 failed) Model Router". On this PC (localhost) a box at the bottom turns on a browser notification for failed
   jobs; it shows the job's description only. Browsers don't allow notifications on the plain-http tailnet address.
 - **Model for one job:** open a job to choose the model its next try uses, local or cloud, or "Automatic". A local
   model still runs only once it is loaded (never a swap). A cloud model goes first, then the rest of the chain. If

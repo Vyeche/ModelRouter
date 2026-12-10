@@ -756,7 +756,7 @@ LOGO_SVG = ("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'>"
 
 LOGIN = r"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>ModelRouter: sign in</title>
+<title>Model Router: sign in</title>
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <style>
 :root { color-scheme: dark; }
@@ -777,7 +777,7 @@ button:hover { background: #ff9216; }
 .err { color: #f07a6e; margin: 12px 0 0; }
 </style></head><body>
 <form method="post" action="/login">
-  <h1>ModelRouter</h1>
+  <h1>Model Router</h1>
   <p>Sign in once on this device. The token is in <code>~/.config/model-router/dashboard-token</code> on the PC that runs the dashboard.</p>
   <label for="t">Token</label>
   <input id="t" name="token" type="password" autocomplete="current-password" required autofocus>
@@ -791,7 +791,7 @@ PAGE = r"""<!DOCTYPE html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>ModelRouter</title>
+<title>Model Router</title>
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <style>
 :root {
@@ -1338,7 +1338,7 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
 </head>
 <body>
 <header class="top"><div class="top-in">
-  <a class="brand" href="#" aria-label="ModelRouter: home"><img src="/favicon.svg" width="26" height="26" alt=""><h1>ModelRouter</h1></a>
+  <a class="brand" href="#" aria-label="Model Router: home"><img src="/favicon.svg" width="26" height="26" alt=""><h1>Model Router</h1></a>
   <nav class="views" aria-label="Views">
     <a href="#" data-view="queue">Queue</a><a href="#stats" data-view="stats">Stats</a><a href="#notices" data-view="notices">Notices<span class="nbadge" id="nbadge" hidden></span></a><a href="#settings" data-view="settings">Settings</a><a href="#help" data-view="help">Help</a>
   </nav>
@@ -3171,7 +3171,7 @@ document.addEventListener("keydown", (e) => {
 });
 
 // ---------------------------------------------------------------- a note when a job finishes (#70)
-// While the tab is hidden, its title counts jobs that finish: "(3 · 1 failed) ModelRouter". Optionally a browser
+// While the tab is hidden, its title counts jobs that finish: "(3 · 1 failed) Model Router". Optionally a browser
 // notification for failed jobs (off by default; only where the browser allows it: localhost or https). It carries the
 // job's description and status, never its prompt or answer.
 const BASE_TITLE = document.title, FINISHED = new Set(["done", "failed", "cancelled", "expired"]);
