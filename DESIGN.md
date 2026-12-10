@@ -9,13 +9,14 @@ colors:
   line_2: "#464646"
   text: "#e8e8e8"
   muted: "#a9a9a9"
-  faint: "#8a8a8a"
+  faint: "#9a9a9a"
   accent: "#e67e00"
   accent_soft: "rgba(230,126,0,.14)"
   accent_text: "#ffa53d"
   on_accent: "#1b1b1b"
   ok: "#6cc788"
   bad: "#f07a6e"
+  bad_text: "#f58a7f"
   wait: "#9fb4d6"
   relay: "#c49be8"
   switch: "#e8c76a"
@@ -44,7 +45,8 @@ are, so it stays calm: dark panels, one warm accent, and colour only where it me
   background at about 13% for chips and rows.
 - **Callers on the Strata activity chart:** `relay` lavender and `switch` yellow, so a model switch never looks like
   an ordinary job.
-- Text runs `text` > `muted` > `faint`. Never put body text in `faint`.
+- Text runs `text` > `muted` > `faint`. Never put body text in `faint`. `faint` is set so small labels still reach 4.5:1 on `panel_2`
+  (hovered and open rows). Red pill text uses `bad_text` for the same reason.
 
 ## Type
 
