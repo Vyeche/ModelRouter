@@ -119,7 +119,7 @@ class Providers(unittest.TestCase):
 
     def test_check_lists_models_without_leaking_the_reply(self):
         ok, ids, why = prov.check(self.base, "fake-key-123")
-        self.assertTrue(ok)
+        self.assertTrue(ok, why)
         self.assertEqual(ids, ["qwen2.5-7b-instruct", "llama-3.2-3b"])
         self.assertIn(("/v1/models", "Bearer fake-key-123"), SEEN)
         ok, ids, why = prov.check(self.base, "wrong")
