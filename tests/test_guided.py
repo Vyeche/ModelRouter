@@ -157,6 +157,23 @@ class Guided(unittest.TestCase):
         with self.assertRaises(SystemExit):
             g.run(task, os.path.join(self.dir, "w"), "x", model="nvidia/some-model", dry=True)
 
+    def test_a_named_builder_strata_isnt_serving_stops_before_the_first_round(self):
+        task = os.path.join(self.dir, "plain_x.md")
+        open(task, "w").write("Build.")
+        old, old_omp = g._strata_id, os.environ.get("MODEL_ROUTER_OMP")
+        g._strata_id = lambda: "other-model"
+        os.environ["MODEL_ROUTER_OMP"] = "/bin/false"           # never a real model, even if the check breaks
+        try:
+            s = g.run(task, os.path.join(self.dir, "w"), "x", model="strata/x")
+        finally:
+            g._strata_id = old
+            if old_omp is None:
+                os.environ.pop("MODEL_ROUTER_OMP", None)
+            else:
+                os.environ["MODEL_ROUTER_OMP"] = old_omp
+        self.assertIn("not the builder strata/x", s["stopped"])
+        self.assertEqual(s["segments"], [])                     # nothing was built on the wrong model
+
 
 FAKE_OMP = r"""#!/usr/bin/env python3
 import json, os, signal, sys, time

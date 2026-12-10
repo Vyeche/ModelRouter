@@ -177,8 +177,8 @@ def save(p):
     if why:
         raise ValueError(why)
     models = p.get("models") or []
-    if not isinstance(models, list) or len(models) > MAX_MODELS or len(set(models)) != len(models) \
-            or not all(isinstance(m, str) and MODEL.fullmatch(m) for m in models):
+    if not isinstance(models, list) or len(models) > MAX_MODELS \
+            or not all(isinstance(m, str) and MODEL.fullmatch(m) for m in models) or len(set(models)) != len(models):
         raise ValueError(f"models are model ids (letters, digits and ._:/@+-), at most {MAX_MODELS}, each once")
     key = p.get("api_key") or ""
     if key and not (isinstance(key, str) and KEY.fullmatch(key)):
@@ -352,7 +352,7 @@ def check(base_url, api_key=None, timeout=6):
     except ValueError:
         return False, [], "the answer wasn't JSON"
     items = d.get("data") if isinstance(d, dict) else None
-    ids = [m.get("id") for m in items or [] if isinstance(m, dict) and isinstance(m.get("id"), str)
+    ids = [m.get("id") for m in (items if isinstance(items, list) else []) if isinstance(m, dict) and isinstance(m.get("id"), str)
            and MODEL.fullmatch(m["id"])][:200]
     return True, ids, "" if ids else "it answered, but listed no models"
 

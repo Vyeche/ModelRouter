@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Batch queue dashboard: a local web page showing what the model servers have loaded and every batch job.
+"""ModelRouter dashboard: a local web page showing what the model servers have loaded and every batch job.
 
     model-router batch dashboard [--port 8170]        (or: python3 -I dashboard.py [--port 8170])
     then open http://127.0.0.1:8170
@@ -621,7 +621,7 @@ class Handler(BaseHTTPRequestHandler):
         if not self._host_ok() or not self._origin_ok():
             return self._send(403, '{"error": "refused"}')
         if self.path == "/login":
-            n = min(int(self.headers.get("Content-Length") or 0), 2000)
+            n = max(0, min(int(self.headers.get("Content-Length") or 0), 2000))
             got = (parse_qs(self.rfile.read(n).decode("utf-8", "replace")).get("token") or [""])[0].strip()
             if got and hmac.compare_digest(got.encode(), self.server.token.encode()):
                 return self._redirect("/", f"{COOKIE}={self.server.token}; Path=/; Max-Age={30 * 86400}; "
@@ -632,9 +632,11 @@ class Handler(BaseHTTPRequestHandler):
                 or not self._authed():
             return self._send(403, '{"error": "refused"}')
         try:
-            n = min(int(self.headers.get("Content-Length") or 0),
-                    20000 if self.path in ("/api/settings", "/api/providers") else 1000)
+            n = max(0, min(int(self.headers.get("Content-Length") or 0),
+                           20000 if self.path in ("/api/settings", "/api/providers") else 1000))
             body = json.loads(self.rfile.read(n) or b"{}")
+            if not isinstance(body, dict):
+                raise ValueError("the request must be a JSON object")
             if self.path == "/api/notices":
                 ids = body.get("ids") if isinstance(body, dict) else None
                 if ids is not None and not (isinstance(ids, list) and all(isinstance(i, str) for i in ids)):
@@ -753,7 +755,7 @@ LOGO_SVG = ("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'>"
 
 LOGIN = r"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Batch queue: sign in</title>
+<title>ModelRouter: sign in</title>
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <style>
 :root { color-scheme: dark; }
@@ -774,7 +776,7 @@ button:hover { background: #ff9216; }
 .err { color: #f07a6e; margin: 12px 0 0; }
 </style></head><body>
 <form method="post" action="/login">
-  <h1>Batch Queue</h1>
+  <h1>ModelRouter</h1>
   <p>Sign in once on this device. The token is in <code>~/.config/model-router/dashboard-token</code> on the PC that runs the dashboard.</p>
   <label for="t">Token</label>
   <input id="t" name="token" type="password" autocomplete="current-password" required autofocus>
@@ -788,7 +790,7 @@ PAGE = r"""<!DOCTYPE html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Batch Queue</title>
+<title>ModelRouter</title>
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <style>
 :root {
@@ -815,7 +817,7 @@ button { font: inherit; color: inherit; }
   border-bottom: 1px solid var(--line); }
 .top-in { max-width: 1240px; margin: 0 auto; padding: 14px 24px; display: flex; align-items: center; gap: 24px; flex-wrap: wrap; }
 h1 { margin: 0; font-size: 1.2rem; font-weight: 600; letter-spacing: -.01em; }
-.servers { display: flex; gap: 8px 10px; flex-wrap: wrap; flex: 1 1 240px; min-width: 0; }   /* wraps to its own line before the chips get squeezed; a long chip shrinks, not the page */
+.servers { display: flex; gap: 8px 10px; flex-wrap: wrap; flex: 1 1 100%; min-width: 0; }   /* its own row under the tabs and switches: the chips get the full width; a long chip shrinks, not the page */
 .srv { display: flex; align-items: center; gap: 8px; padding: 5px 12px 5px 10px; border: 1px solid var(--line);
   border-radius: 999px; background: var(--panel); font-size: .87rem; color: var(--muted); }
 .srv b { color: var(--text); font-weight: 500; font-family: var(--mono); font-size: .82rem;
@@ -825,14 +827,14 @@ h1 { margin: 0; font-size: 1.2rem; font-weight: 600; letter-spacing: -.01em; }
 .srv.on .dot { background: var(--accent); box-shadow: 0 0 0 3px rgba(230,126,0,.22); }
 .fresh { font-size: .82rem; color: var(--faint); font-variant-numeric: tabular-nums; white-space: nowrap; margin-left: auto; }
 .fresh.stale { color: var(--bad); }
-body.stale main, body.stale .servers { opacity: .55; filter: saturate(.4); transition: opacity .3s, filter .3s; }
+body.stale main, body.stale .servers, body.stale .lonly { opacity: .55; filter: saturate(.4); transition: opacity .3s, filter .3s; }
 
 main { max-width: 1240px; margin: 0 auto; padding: 24px 24px 64px; display: grid; gap: 28px;
   grid-template-columns: minmax(0, 1fr) 340px; align-items: start; }
 @media (max-width: 960px) { main { grid-template-columns: minmax(0, 1fr); } .top { position: static; } }
 @media (max-width: 640px) {
   .srv .m { display: none; } .top-in { gap: 10px 16px; padding: 12px 16px; } main { padding: 16px 16px 48px; }
-  .servers { order: 3; flex-basis: 100%; gap: 8px; } .fresh { margin-left: auto; }
+  .servers { gap: 8px; } .fresh { margin-left: auto; }
 }
 
 h2 { margin: 0 0 10px; font-size: .95rem; font-weight: 600; color: var(--text); }
@@ -1040,9 +1042,8 @@ pre .nh.first { margin-top: 0; }
 .empty .last { margin: 14px 0 0; font-size: .84rem; color: var(--faint); }
 .empty .last .link { color: var(--muted); text-decoration-color: var(--line-2); }
 .nbadge { display: inline-block; min-width: 18px; margin-left: 6px; padding: 0 5px; border-radius: 9px; background: var(--accent);
-  color: #1a1a1a; font-size: .72rem; font-weight: 700; line-height: 18px; text-align: center; font-variant-numeric: tabular-nums; }
+  color: var(--on-accent); font-size: .72rem; font-weight: 700; line-height: 18px; text-align: center; font-variant-numeric: tabular-nums; }
 [hidden] { display: none !important; }   /* hidden always wins over a display rule (grid, flex) */
-.nbadge[hidden] { display: none; }
 .set-sec { margin-top: 16px; }
 .hist { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 6px; }
 .hist li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; font-size: 13px; }
@@ -1316,17 +1317,18 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
 
 /* ---- tooltips and info buttons */
 .box h2 { display: flex; align-items: center; gap: 6px; }
-.info { display: inline-grid; place-items: center; width: 20px; height: 20px; padding: 0; border: 0; border-radius: 50%;
+.info { display: inline-grid; place-items: center; width: 24px; height: 24px; padding: 0; border: 0; border-radius: 50%;
   background: none; color: var(--faint); cursor: help; }
+@media (pointer: coarse) { .info { width: 44px; height: 44px; margin: -10px 0; } }
 .info:hover, .info:focus-visible { color: var(--text); }
 .info svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; }
 #tip { position: fixed; z-index: 10; max-width: 300px; padding: 7px 10px; border: 1px solid var(--line-2); border-radius: 7px;
-  background: #303030; color: var(--text); font-size: .8rem; line-height: 1.45; pointer-events: none;
+  background: var(--panel-2); color: var(--text); font-size: .8rem; line-height: 1.45; pointer-events: none;
   box-shadow: 0 6px 20px rgba(0,0,0,.45); opacity: 0; transform: translateY(2px); transition: opacity .12s ease-out, transform .12s ease-out; }
 #tip.show { opacity: 1; transform: none; }
 @media (max-width: 640px) { .views a { padding: 4px 9px; min-height: 44px; display: inline-flex; align-items: center; }
   .lonly { min-height: 44px; }
-  .tab, .filter select, .linkish, .filters .link, .empty .link { min-height: 44px; }
+  .tab, .range button, .filter select, .linkish, .filters .link, .empty .link { min-height: 44px; }
   .linkish, .filters .link, .empty .link { display: inline-flex; align-items: center; }
   .kpi .val { font-size: 1.3rem; }
   .minis { grid-template-columns: repeat(2, minmax(0, 1fr)); } .mini:nth-child(4) { border-left: 1px solid var(--line); }
@@ -1335,16 +1337,16 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
 </head>
 <body>
 <header class="top"><div class="top-in">
-  <a class="brand" href="#" aria-label="Batch Queue: home"><img src="/favicon.svg" width="26" height="26" alt=""><h1>Batch Queue</h1></a>
+  <a class="brand" href="#" aria-label="ModelRouter: home"><img src="/favicon.svg" width="26" height="26" alt=""><h1>ModelRouter</h1></a>
   <nav class="views" aria-label="Views">
     <a href="#" data-view="queue">Queue</a><a href="#stats" data-view="stats">Stats</a><a href="#notices" data-view="notices">Notices<span class="nbadge" id="nbadge" hidden></span></a><a href="#settings" data-view="settings">Settings</a><a href="#help" data-view="help">Help</a>
   </nav>
-  <div class="servers" id="servers"></div>
   <button class="lonly" id="local-only" type="button" aria-pressed="false" hidden
     data-tip="Privacy switch. While it's on, nothing goes to the cloud, whatever a job allows: jobs run on this PC and the home network only, and jobs that need the cloud (code reviews, jobs no local model fits) wait until it's off. A cloud call already under way finishes (its prompt has already gone); the job stops before trying another model."><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3" y="7" width="10" height="7" rx="1.5"/><path class="shackle" d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/></svg><span id="local-only-t">Local only</span></button>
   <button class="lonly spare" id="spare" type="button" aria-pressed="false" hidden
     data-tip="Spare servers. While it's on, the servers you added under Settings, Providers that are on this PC or your network (LM Studio, a phone running a local model) help the queue like the Ollama box: each takes one chat or code job at a time while it's idle, with the model you listed for it, and never gets code reviews, tools jobs or images. Off, no job goes to them."><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="2.5" width="11" height="4.5" rx="1"/><rect x="2.5" y="9" width="11" height="4.5" rx="1"/><path d="M5 4.75h.01M5 11.25h.01"/></svg><span id="spare-t">Spare servers</span></button>
   <div class="fresh loading" id="fresh">Loading…</div>
+  <div class="servers" id="servers"></div>
   <div id="sr" class="sr-only" aria-live="polite"></div>
 </div></header>
 <div id="banner" class="banner" hidden></div>
@@ -1353,7 +1355,7 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
     <h2 id="jobs-h" class="sr-only">Jobs</h2>
     <p class="today" id="today"></p>
     <section class="box lemon-ready" id="lemon-ready" hidden aria-live="polite"></section>
-    <div class="tabs" role="tablist" id="tabs"></div>
+    <div class="tabs" role="tablist" id="tabs" aria-label="Job lists"></div>
     <div class="filters" id="filters"></div>
     <div class="jobs" id="jobs" role="tabpanel"><div class="empty">Loading jobs…</div></div>
   </section>
@@ -1377,7 +1379,7 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
       <div class="bars" id="pc-bars"></div>
     </div>
     <div class="box">
-      <h2>Limits <button class="info" type="button" data-tip="How many jobs each place may run at the same time. A change applies to the next job a place starts; jobs already running finish. The cloud only takes jobs whose sender allowed it (cloud_ok), when no local model fits them or they have waited as long as Settings says (5 minutes unless changed). Each cloud model gets the wait set here before the next one is tried; Codex and OpenCode, when on, are tried after the others, with no tools and no files from this PC." aria-label="About Limits: How many jobs each place may run at the same time. A change applies to the next job a place starts; jobs already running finish. The cloud only takes jobs whose sender allowed it (cloud_ok), when no local model fits them or they have waited as long as Settings says (5 minutes unless changed). Each cloud model gets the wait set here before the next one is tried; Codex and OpenCode, when on, are tried after the others, with no tools and no files from this PC."><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M8 7.2v4M8 4.9v.1"/></svg></button></h2>
+      <h2>Limits <button class="info" type="button" data-tip="How many jobs each place may run at the same time. A change applies to the next job a place starts; jobs already running finish. The cloud only takes jobs whose sender allowed it (cloud_ok), when no local model fits them or they have waited as long as the wait set here (5 minutes unless changed). Each cloud model gets that wait before the next one is tried; Codex and OpenCode, when on, are tried after the others, with no tools and no files from this PC." aria-label="About Limits: How many jobs each place may run at the same time. A change applies to the next job a place starts; jobs already running finish. The cloud only takes jobs whose sender allowed it (cloud_ok), when no local model fits them or they have waited as long as the wait set here (5 minutes unless changed). Each cloud model gets that wait before the next one is tried; Codex and OpenCode, when on, are tried after the others, with no tools and no files from this PC."><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M8 7.2v4M8 4.9v.1"/></svg></button></h2>
       <div class="limits">
         <label for="lim-cloud">Cloud</label><select id="lim-cloud" data-k="cloud_parallel"></select>
         <label for="lim-pc">This PC <span class="faint-note">Strata, Lemonade</span></label>
@@ -1616,10 +1618,10 @@ function renderLocalOnly() {
 }
 $("local-only").addEventListener("click", () => {
   const on = !(data.settings && data.settings.local_only);
-  data.settings.local_only = on; renderLocalOnly();             // show it at once; the save confirms it
+  data.settings.local_only = on; renderServers();                // show it at once; the save confirms it
   saveSettings({local_only: on}, on ? "Local only on: nothing goes to the cloud" : "Local only off: the cloud is allowed again");
 });
-const spareServers = () => (data.providers || []).filter(p => p.on && p.kind === "local" && p.models.length);
+const spareServers = () => (data.providers || []).filter(p => p.on && p.kind === "local" && (p.models || []).length);
 function renderSpare() {
   const b = $("spare"), on = !!(data.settings && data.settings.spare);
   b.hidden = !data.settings || !spareServers().length;     // nothing to switch until a server on this PC or the network is added
@@ -1649,7 +1651,7 @@ function renderServers() {
   } else if (!strataOn) {
     cls += " down"; state = "down";
   } else if (g) {
-    cls += " free"; state = "Free";
+    cls += " free"; state = "free";
   } else {
     cls += " on"; state = (st && st.state) || "up";
   }
@@ -1701,7 +1703,7 @@ const PROV_CHIPS_MAX = 2;   // more added servers than this share one chip in th
 function provState(p) {
   // An added server now: [state, its running job or null, whether it takes queue jobs].
   const job = data.jobs.find(j => j.status === "running" && j.ran_on && j.ran_on.server === "provider" && j.ran_on.provider === p.id) || null;
-  const spare = !!(data.settings && data.settings.spare), takes = !!(p.on && spare && p.kind === "local" && p.models.length);
+  const spare = !!(data.settings && data.settings.spare), takes = !!(p.on && spare && p.kind === "local" && (p.models || []).length);
   return [job ? "working" : !p.on ? "switched off" : p.status === false ? "not answering" :
     p.kind !== "local" ? "cloud, not used" : !spare ? "spare: off" : !takes ? "no model chosen" : "idle", job, takes];
 }
@@ -1722,7 +1724,7 @@ function providerChip(p) {
   const what = !p.on ? " It's switched off on the Settings page." :
     p.kind !== "local" ? " It's a cloud server: the queue doesn't send it jobs." :
     !(data.settings && data.settings.spare) ? " It takes no queue jobs while Spare servers (top bar) is off." :
-    !p.models.length ? " Choose a model for it under Settings, Providers." :
+    !(p.models || []).length ? " Choose a model for it under Settings, Providers." :
     " It takes chat and code jobs, one at a time: at once when it comes before this PC's models in a local order (Settings), " +
     "else when this PC is busy or no local model fits. It never gets code reviews, tools jobs or images.";
   return el("div", {class: "srv " + (job ? "busy" : !takes || p.status === false ? "down" : "free"), "data-k": "prov-chip:" + p.id,
@@ -1746,7 +1748,7 @@ function cloudChip() {
   else if (!next) { cls += " down"; state = "every model sitting out"; }
   else { cls += " free"; state = "idle"; }
   return el("div", {class: cls,
-      title: "Now: " + state + ". " + "The cloud: jobs whose sender allowed it (cloud_ok) go here when no local model fits or they have waited as long as Settings says. " +
+      title: "Now: " + state + ". " + "The cloud: jobs whose sender allowed it (cloud_ok) go here when no local model fits or they have waited as long as the wait under Limits (side panel). " +
         (limit === 0 ? "Turned off under Limits. " : limit ? "Up to " + limit + " at once (Limits). " : "") +
         (next ? "Tried first: " + next + ". " : "") +
         (running.length ? "Running now: " + running.map(j => j.description).join("; ") + ". " : "") +
@@ -1755,8 +1757,11 @@ function cloudChip() {
     next && limit !== 0 ? el("span", {class: "sep m"}) : null,
     next && limit !== 0 ? el("b", {class: "m", text: prov || model}) : null);
 }
-new ResizeObserver(([e]) => document.documentElement.style.setProperty("--head-h", Math.round(e.borderBoxSize[0].blockSize) + "px"))
-  .observe(document.querySelector(".top"));
+new ResizeObserver(([e]) => {
+  if (!e) return;
+  const h = e.borderBoxSize && e.borderBoxSize[0] ? e.borderBoxSize[0].blockSize : e.target.offsetHeight;
+  if (h) document.documentElement.style.setProperty("--head-h", Math.round(h) + "px");
+}).observe(document.querySelector(".top"));
 function counts() {
   const c = {active: 0, finished: 0, all: 0};
   for (const j of data.jobs) if (filtered(j)) { c.all++; OPEN.has(j.status) ? c.active++ : c.finished++; }
@@ -1839,7 +1844,7 @@ function modelChoice(j) {
   // Added servers that take queue jobs: chat and code jobs only (and jobs of no clear task), text only.
   const provs = (j.tools_job || j.has_images || !["chat", "code", null, undefined].includes(j.task)) ? [] :
     spareServers().flatMap(p => p.models.map(m => ({value: "prov-" + p.id + "/" + m, m, name: p.name})));
-  const sel = el("select", {"data-k": "model:" + j.id, "aria-label": "Model for this job's next try",
+  const sel = el("select", {"data-k": "model:" + j.id, "aria-label": open ? "Model for this job's next try" : "Model to run this job again with",
       onchange: (ev) => { p.model = ev.target.value; render(true); }},
     el("option", {value: "", text: "Automatic (lab picks and the chains)", selected: !p.model ? "" : null}),
     locals.length ? el("optgroup", {label: "Local (runs when it's loaded)"},
@@ -1867,7 +1872,7 @@ function modelChoice(j) {
           delete modelPick[j.id];
           if (d.id !== j.id) { delete modelPick[d.id]; openIds.add(d.id); flashId = d.id; }
         } catch (err) { actionError("Couldn't change the model: " + err.message); }
-        refresh();
+        try { await refresh(); } finally { flashId = null; }   // the new job flashes once, not on every redraw
       }});
   return el("div", {class: "override", onclick: (e) => e.stopPropagation()},
     el("h3", {text: open ? "Model for the next try" : "Run again on a model you choose"}),
@@ -1887,10 +1892,11 @@ function cloudProgress(j) {
   const name = c.model.split("/").pop(), n = (x) => Number(x).toLocaleString();
   const what = c.phase === "thinking" ? "thinking" : c.phase === "writing" ? "writing the answer" : "waiting for the first words";
   const size = c.tokens ? " · " + n(c.tokens) + " tokens" : c.chars ? " · " + n(c.chars) + " characters" : "";
+  const timed = c.timeout > 0;      // no usable time limit: leave out the time left and the bar
   return el("div", {class: "live", title: c.model + (c.of > 1 ? " (models are tried in order; the next one takes over if this one fails)" : "")},
-    "Cloud: " + name + (c.of > 1 ? " (model " + c.try + " of " + c.of + " in the chain)" : "") + ", " + what + size + " · " +
-      secs(el_) + " so far, gives up in " + secs(left),
-    el("div", {class: "track"}, el("div", {class: "fill", style: "width:" + Math.min(100, 100 * el_ / c.timeout) + "%"})));
+    "Cloud: " + name + (c.of > 1 ? " (model " + c.try + " of " + c.of + " in the chain)" : "") + ", " + what + size +
+      (timed ? " · " + secs(el_) + " so far, gives up in " + secs(left) : ""),
+    timed ? el("div", {class: "track"}, el("div", {class: "fill", style: "width:" + Math.min(100, 100 * el_ / c.timeout) + "%"})) : null);
 }
 function progress(j) {
   const st = data.strata;
@@ -2077,9 +2083,9 @@ function jobRow(j) {
     el("div", {}, el("span", {class: "pill s-" + j.status, text: j.status}),
       j.place ? el("div", {class: "place", text: j.place === 1 ? "next in line" : "#" + j.place + " in line"}) : null),
     el("div", {},
-      el("button", {type: "button", class: "prompt title" + (j.described_by === "prompt" ? " from-prompt" : ""), text: j.description,
+      el("button", {type: "button", class: "prompt title" + (j.described_by === "prompt" ? " from-prompt" : ""), text: j.description || "Untitled job",
         "aria-expanded": String(isOpen), "aria-controls": "detail-" + j.id, "data-k": "row:" + j.id, onclick: (e) => { e.stopPropagation(); toggle(); },
-        title: j.described_by === "prompt" ? j.description + " (start of the prompt)" : j.description + " · from " + j.who}),
+        title: (j.description || "Untitled job") + (j.described_by === "prompt" ? " (start of the prompt)" : " · from " + j.who)}),
       el("div", {class: "meta"},
         el("span", {class: "clip", title: j.who}, el("span", {class: "k"}, "by "), j.who),
         j.task ? el("span", {class: "clip", title: j.task}, el("span", {class: "k"}, "task "), j.task) : el("span", {class: "k", text: "any model"}),
@@ -2130,7 +2136,7 @@ function lastFinished() {
 }
 function selectingIn(box) {
   const sel = getSelection();
-  return sel && !sel.isCollapsed && sel.anchorNode && box.contains(sel.anchorNode);
+  return sel && !sel.isCollapsed && [sel.anchorNode, sel.focusNode].some(n => n && box.contains(n));   // either end inside
 }
 function renderJobs(force) {
   const box = $("jobs");
@@ -2141,8 +2147,8 @@ function renderJobs(force) {
   const focusKey = box.contains(document.activeElement) && document.activeElement.dataset ? document.activeElement.dataset.k : null;
   if (!force && document.activeElement && document.activeElement.tagName === "SELECT" && box.contains(document.activeElement)) return;  // a list is open
   fillJobs(box);
-  for (const [k, top] of Object.entries(scrolls)) { const n = box.querySelector('[data-k="' + k + '"]'); if (n) n.scrollTop = top; }
-  if (focusKey) { const n = box.querySelector('[data-k="' + focusKey + '"]'); if (n) n.focus({preventScroll: true}); }
+  for (const [k, top] of Object.entries(scrolls)) { const n = box.querySelector('[data-k="' + CSS.escape(k) + '"]'); if (n) n.scrollTop = top; }
+  if (focusKey) { const n = box.querySelector('[data-k="' + CSS.escape(focusKey) + '"]'); if (n) n.focus({preventScroll: true}); }
 }
 function fillJobs(box) {
   box.replaceChildren();
@@ -2216,7 +2222,7 @@ function renderGate() {
   for (const q of g.now.filter(q => q.doing === "using")) spread(data.now - (q.seconds || 0), data.now, kindOf(q), q.who, true);
   const top = Math.max(1, ...bins.map(b => b.busy));
   const strip = el("div", {class: "tl", role: "img",
-    "aria-label": hour.length + " Strata turns in the last 60 minutes. Total busy time: " + secs(busy) + ". Each bar shows one minute; its height shows relative busy time."});
+    "aria-label": hour.length + (hour.length === 1 ? " Strata turn" : " Strata turns") + " in the last 60 minutes. Total busy time: " + secs(busy) + ". Each bar shows one minute; its height shows relative busy time."});
   bins.forEach((b, i) => {
     if (!b.busy) { strip.append(el("b", {class: "idle"})); return; }
     const k = b.by.fail && !b.live ? "fail" : Object.entries(b.by).sort((x, y) => y[1] - x[1])[0][0];
@@ -2270,17 +2276,27 @@ function renderLimits() {
   for (const sel of document.querySelectorAll(".limits select")) {
     if (sel === document.activeElement || sel.disabled) continue;    // don't move a control someone is using
     sel.value = want[sel.dataset.k];
+    if (sel.selectedIndex < 0 && sel.dataset.k === "cloud_wait" && Number(want.cloud_wait) > 0) {   // a wait set outside this list: show it as it is
+      sel.append(el("option", {value: want.cloud_wait, text: secs(Number(want.cloud_wait))}));
+      sel.value = want.cloud_wait;
+    }
     sel.classList.toggle("off", sel.value === "0");
   }
   $("lim-ollama").hidden = $("lim-ollama-l").hidden = !data.nas;
   const spares = spareServers();          // the row appears once a server on this PC or the home network is added
   $("lim-spare").hidden = $("lim-spare-l").hidden = !spares.length;
-  $("lim-spare-n").textContent = spares.map(p => p.name).slice(0, 2).join(", ") + (spares.length > 2 ? " …" : "");
+  const spareNames = spares.map(p => p.name), spareN = $("lim-spare-n");
+  spareN.textContent = spareNames.slice(0, 2).join(", ") + (spareNames.length > 2 ? " …" : "");
+  if (spareNames.length > 2) spareN.dataset.tip = spareNames.join(", ");   // the full list, since the label stops after two
+  else delete spareN.dataset.tip;
   const ollamaOn = !!data.nas && s.ollama;
+  const spareOn = spares.length > 0 && !!s.spare;   // spare servers take jobs on their own
+  const dests = [ollamaOn && "the Ollama box", spareOn && "the spare servers",
+    s.cloud_parallel && "the cloud (only jobs that allow it)"].filter(Boolean);
+  const joinOr = (a) => a.length > 1 ? a.slice(0, -1).join(", ") + " or " + a[a.length - 1] : a[0];
   let note = "";
-  if (!s.pc && !s.cloud_parallel && !ollamaOn) note = "Everything is off: new jobs wait until you turn something back on (up to 12 hours).";
-  else if (!s.pc) note = "This PC is off: jobs go to " + (ollamaOn ? "the Ollama box" : "") + (ollamaOn && s.cloud_parallel ? " or " : "") +
-    (s.cloud_parallel ? "the cloud (only jobs that allow it)" : "") + ", or wait until you turn it back on.";
+  if (!s.pc && !dests.length) note = "Everything is off: new jobs wait until you turn something back on (up to 12 hours).";
+  else if (!s.pc) note = "This PC is off: jobs go to " + joinOr(dests) + ", or wait until you turn it back on.";
   else if (!s.cloud_parallel) note = "The cloud is off: jobs that allow it wait for a local model instead.";
   $("lim-note").textContent = note; $("lim-note").hidden = !note;
 }
@@ -2312,7 +2328,7 @@ function renderPC() {
     const vp = 100 * g.used / g.total, label = (p.gpus.length > 1 ? "GPU " + (i + 1) + " " : "") + "VRAM";
     rows.push([label, gb(g.used) + " of " + gb(g.total) + " GB" + (g.busy != null ? " · " + g.busy + "% busy" : ""), vp, vp > 95 ? "bad" : vp > 88 ? "warn" : ""]);
   });
-  if (p.cpu != null) rows.push(["CPU", p.cpu.toFixed(0) + "% busy" + (p.load != null ? " · load " + p.load.toFixed(1) + " on " + p.cpus : ""), p.cpu, p.cpu > 90 ? "warn" : ""]);
+  if (p.cpu != null) rows.push(["CPU", p.cpu.toFixed(0) + "% busy" + (p.load != null ? " · load " + p.load.toFixed(1) + (p.cpus ? " on " + p.cpus : "") : ""), p.cpu, p.cpu > 90 ? "warn" : ""]);
   if (p.cpu_pressure != null) rows.push(["CPU pressure", p.cpu_pressure.toFixed(1) + "%", Math.min(100, p.cpu_pressure * 4), p.cpu_pressure > 10 ? "bad" : p.cpu_pressure > 2 ? "warn" : ""]);
   if (p.mem_pressure != null) rows.push(["Memory pressure", p.mem_pressure.toFixed(1) + "%", Math.min(100, p.mem_pressure * 4), p.mem_pressure > 10 ? "bad" : p.mem_pressure > 2 ? "warn" : ""]);
   $("pc-bars").replaceChildren(...rows.map(([k, v, pct, cls]) => el("div", {class: "bar " + cls},
@@ -2345,6 +2361,7 @@ function renderSide() {
       el("span", {class: "prov", text: cut > 0 ? m.slice(0, cut + 1) : ""}), el("span", {class: "mono", text: m.slice(cut + 1)})),
       out ? el("span", {class: "t warn", text: "back in " + until(data.cloud_skips[m])}) : null));
   }
+  if (!data.cloud_order.length) cloud.append(el("li", {class: "side", text: "No cloud models yet."}));
   $("cloud-sum").textContent = "Cloud models, tried in order · " + data.cloud_order.length;
   const s = Object.entries(data.cloud_skips), skips = $("skips");
   skips.hidden = !s.length;
@@ -2360,7 +2377,7 @@ function showBanner() {
   if (key === bannerShown) return;
   bannerShown = key;
   b.replaceChildren(msg); b.hidden = !msg;
-  if (actMsg) b.append(" ", el("button", {class: "link", type: "button", text: "Dismiss", "data-k": "dismiss",
+  if (actMsg) b.append(" ", el("button", {class: "link", type: "button", text: "Dismiss", "data-k": "banner-dismiss",
     onclick: () => { actMsg = ""; clearTimeout(actTimer); showBanner(); }}));
   if (msg) $("sr").textContent = msg;      // said once, politely (the key check above stops repeats)
 }
@@ -2437,6 +2454,7 @@ async function unskip(model) {
   try {
     const r = await fetch("/api/settings", {method: "POST", headers: {"Content-Type": "application/json", "X-Batch-Dashboard": "1"},
       body: JSON.stringify({action: "unskip", model})});
+    if (r.status === 401 || r.status === 403) { location.href = "/login"; return; }
     if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.status);
     await refresh();
   } catch (e) { actionError("Couldn't put " + model.split("/").pop() + " back: " + e.message); }
@@ -2510,7 +2528,7 @@ function addModel(ev) {
 function removeModel(m) {
   saveSettings({models: (data.settings.models || []).filter(x => x !== m)}, "removed " + m);
 }
-const tokK = (n) => n >= 1048576 ? (n / 1048576) + "M" : Math.round(n / 1024) + "K";
+const tokK = (n) => n >= 1048576 ? Math.round(n / 1048576) + "M" : Math.round(n / 1024) + "K";
 function ctxSelect(m, name) {
   const set = ((data.settings || {}).cloud_ctx || {})[m] || null, learned = (data.cloud_learned || {})[m];
   const choices = (data.cloud_ctxs || []).includes(set) || !set ? (data.cloud_ctxs || []) : [set].concat(data.cloud_ctxs || []);
@@ -2523,6 +2541,7 @@ async function forgetCtx(model) {
   try {
     const r = await fetch("/api/settings", {method: "POST", headers: {"Content-Type": "application/json", "X-Batch-Dashboard": "1"},
       body: JSON.stringify({action: "forget_ctx", model})});
+    if (r.status === 401 || r.status === 403) { location.href = "/login"; return; }
     if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.status);
     await refresh();
   } catch (e) { actionError("Couldn't forget " + model.split("/").pop() + "'s size: " + e.message); }
@@ -2551,6 +2570,7 @@ async function postProv(body) {
   return d;
 }
 function renderProviders() {
+  if (pd) return;          // the dialog is open: keep the button that opened it; the list redraws when it closes
   const ul = $("plist"); ul.replaceChildren();
   for (const b of data.builtins || []) ul.append(el("li", {class: "prow"},
     el("div", {class: "pmain"}, el("b", {text: b.name}), el("span", {class: "tag", text: "built in"}),
@@ -2558,10 +2578,11 @@ function renderProviders() {
     el("span", {class: "mono paddr", text: b.address}),
     b.edit ? el("button", {class: "btn", type: "button", "data-k": "pedit:" + b.id, text: "Change address", "aria-label": "Change " + b.name + "'s address", onclick: () => openProv(null, b)}) : el("span")));
   for (const p of data.providers || []) {
-    const badge = p.status === true ? ["ok", "Working"] : p.status === false ? ["bad", "Check failed"] : ["", "Checking"];
+    const models = p.models || [];
+    const badge = p.status === true ? ["ok", "Working"] : p.status === false ? ["bad", "Check failed"] : ["", "Not checked"];
     ul.append(el("li", {class: "prow" + (p.on ? "" : " off")},
       el("div", {class: "pmain"}, el("b", {text: p.name}), el("span", {class: "tag", text: p.kind === "cloud" ? "cloud" : "local"}),
-        el("span", {class: "side", text: (p.models.length ? p.models.length + " model" + (p.models.length > 1 ? "s" : "") + ": " + p.models.slice(0, 3).join(", ") + (p.models.length > 3 ? " …" : "") : "no models chosen") +
+        el("span", {class: "side", text: (models.length ? models.length + " model" + (models.length > 1 ? "s" : "") + ": " + models.slice(0, 3).join(", ") + (models.length > 3 ? " · +" + (models.length - 3) + " more" : "") : "no models chosen") +
           (p.on ? "" : " · switched off") + (p.kind === "local" && p.on && data.settings && data.settings.spare ? " · takes idle queue jobs" : "") + (p.status === false && p.why ? " · " + p.why : "")})),
       el("span", {class: "mono paddr", text: (() => { try { return new URL(p.base_url).host; } catch (e) { return p.base_url || ""; } })()}),
       el("span", {class: "pright"}, el("span", {class: "pbadge " + badge[0], text: badge[1]}),
@@ -2618,6 +2639,7 @@ $("pd-x").addEventListener("click", () => $("prov-dlg").close());
 $("pd-cancel").addEventListener("click", () => $("prov-dlg").close());
 $("prov-dlg").addEventListener("close", () => {
   pd = null;
+  renderProviders();       // catch up on changes made while the dialog was open, before focus goes back
   const back = provOpener; provOpener = null;
   if (!back || back === document.body) return;
   // The list redraws every few seconds: find the same button again by its data-k if the old one is gone.
@@ -2680,7 +2702,7 @@ function renderLocal() {
   $("local-add").hidden = !["default", "chat", "code"].includes(localTask);   // added servers take chat and code jobs only
   const flow = $("lflow"), c = localDraft || (data.local_chains || {})[localTask] || [];
   flow.replaceChildren();
-  if (!c.length) flow.append(el("li", {class: "node", text: "AI Model Lab has no local model scores for this job type."}));
+  if (!c.length) flow.append(el("li", {class: "node", text: "No local model is listed for this job type yet. Add a server under Providers to use one."}));
   c.forEach((e, i) => {
     const name = e.model, loaded = e.model === data.loaded_key, added = e.server === "provider";
     const label = added ? name.slice(name.indexOf("/") + 1) : name;
@@ -2745,13 +2767,14 @@ async function undoChange(e) {
   try {
     const r = await fetch("/api/settings", {method: "POST", headers: {"Content-Type": "application/json", "X-Batch-Dashboard": "1"},
       body: JSON.stringify({action: "undo", id: e.id})});
+    if (r.status === 401 || r.status === 403) { location.href = "/login"; return; }
     if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.status);
     chainDraft = null;
     await refresh();
   } catch (err) { actionError("Couldn't undo " + e.what + ": " + err.message); }
 }
 function renderSettings() {
-  renderProviders();          // the dialog keeps its own state, so the 4-second refresh never disturbs it
+  renderProviders();          // skipped while the provider dialog is open, so the 4-second refresh never disturbs it
   renderHistory();
   if (!chainBusy) renderLocal();
   const be = $("set-backends"); be.replaceChildren();
@@ -2876,7 +2899,7 @@ async function postNotices(body) {
     const r = await fetch("/api/notices", {method: "POST", headers: {"Content-Type": "application/json", "X-Batch-Dashboard": "1"}, body: JSON.stringify(body)});
     if (r.status === 401 || r.status === 403) { location.href = "/login"; return; }
     if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.status);
-  } catch (e) { actionError("Couldn't update the notices: " + e.message); return; }
+  } catch (e) { noticesMarked = ""; actionError("Couldn't update the notices: " + e.message); return; }   // try again next time
   refresh();
 }
 const openNotices = () => (data.notices || []).filter(n => !n.dismissed);
@@ -3041,7 +3064,7 @@ function busiest(rows, b) {
   return el("p", {class: "side busy-line"}, "Busiest " + (b.step === 3600 ? "hour: " : "day: "), el("b", {text: when}), ", " + n + (n === 1 ? " job" : " jobs") +
     " (" + r[0] + " done" + (r[1] ? ", " + r[1] + " failed" : "") + (r[2] ? ", " + r[2] + " refused" : "") + ").");
 }
-function setRange(k) { range = k; localStorage.setItem("mr-range", k); if (data) renderStats(); }
+function setRange(k) { range = k; try { localStorage.setItem("mr-range", k); } catch (e) {} if (data) renderStats(); }
 function renderLemonReady() {
   const lr = data.lemonade_ready, lt = data.lemonade_turn || {}, box = $("lemon-ready");
   const rule = data.turn_rule || {batch_min: 4, idle_s: 45, max_s: 600, collect_s: 90, min_gap_s: 1800};
@@ -3052,7 +3075,8 @@ function renderLemonReady() {
   if (box.hidden) { box.replaceChildren(); return; }
   const parts = [];
   if (failed) parts.push(el("h2", {text: "Strata did not come back after a Lemonade turn"}),
-    el("p", {text: "Start it again in a terminal (strata-model qwen) and check strata-model status. " + (lt.restore_error || "")}));
+    el("p", {class: "side"}, "Start Strata again in a terminal: ", el("code", {text: "strata-model qwen"}),
+      ", then check ", el("code", {text: "strata-model status"}), ". ", lt.restore_error || ""));
   if (lr && !failed) parts.push(el("h2", {text: lr.count + (lr.count === 1 ? " job does" : " jobs do") + " best on Lemonade"}),
     el("p", {text: "AI Model Lab scores " + lr.load_name + " highest for " + (lr.count === 1 ? "it" : "them") + ". Only one model runs at a time, " +
       "so the queue switches to Lemonade for a short turn when " + rule.batch_min + " or more such jobs wait and Strata has been idle " +
@@ -3070,7 +3094,8 @@ function renderLemonReady() {
 }
 function renderToday() {
   const w = (data.stats || {}).day;
-  if (!w || !w.total) { $("today").replaceChildren(); return; }
+  if (!w) { $("today").replaceChildren(); return; }
+  if (!w.total) { $("today").textContent = "No jobs in the last 24 h."; return; }
   $("today").replaceChildren("Last 24 h: ", el("b", {text: String(w.done)}), " done, ", el("b", {text: pct(w.success)}), " success, ",
     el("b", {text: dur2(w.handed_off)}), el("span", {title: "Model time spent on done jobs while the chats that sent them kept working. Not a measured saving."}, " of work handed off. "), el("a", {href: "#stats", text: "See stats"}));
 }
@@ -3100,7 +3125,9 @@ const tip = $("tip");
 function showTip(n) {
   const text = n.dataset.tip;
   if (!text) return;
+  if (tipFor && tipFor !== n) tipFor.removeAttribute("aria-describedby");
   tipFor = n; tip.textContent = text; tip.hidden = false;
+  if (!(n.getAttribute("aria-label") || "").includes(text)) n.setAttribute("aria-describedby", "tip");   // info buttons already say it
   const r = n.getBoundingClientRect(), t = tip.getBoundingClientRect();
   let x = Math.min(Math.max(8, r.left + r.width / 2 - t.width / 2), innerWidth - t.width - 8);
   let y = r.bottom + 8;
@@ -3108,15 +3135,19 @@ function showTip(n) {
   tip.style.left = x + "px"; tip.style.top = y + "px";
   requestAnimationFrame(() => tip.classList.add("show"));
 }
-function hideTip() { tipFor = null; tip.classList.remove("show"); tip.hidden = true; }
+function hideTip() {
+  if (tipFor) tipFor.removeAttribute("aria-describedby");
+  tipFor = null; tip.classList.remove("show"); tip.hidden = true;
+}
 document.addEventListener("mouseover", (e) => { const n = e.target.closest("[data-tip]"); if (n && n !== tipFor) showTip(n); else if (!n && tipFor) hideTip(); });
 document.addEventListener("focusin", (e) => { const n = e.target.closest("[data-tip]"); n ? showTip(n) : hideTip(); });
 document.addEventListener("focusout", hideTip);
 document.addEventListener("scroll", hideTip, true);
 document.addEventListener("click", (e) => {
-  const n = e.target.closest(".info");
-  if (n) { e.stopPropagation(); tipFor === n ? hideTip() : showTip(n); }
-  else if (tipFor && !e.target.closest("[data-tip]")) hideTip();     // a tap elsewhere closes it
+  const n = e.target.closest("[data-tip]");
+  if (n && n.matches(".info")) { e.stopPropagation(); tipFor === n ? hideTip() : showTip(n); }   // an info button only toggles its tip
+  else if (n) { if (tipFor !== n) showTip(n); }      // a tap on a switch or chip shows its tip and still does its job
+  else if (tipFor) hideTip();                        // a tap elsewhere closes it
 }, true);
 
 // ---------------------------------------------------------------- keys
@@ -3128,7 +3159,7 @@ document.addEventListener("keydown", (e) => {
 });
 
 // ---------------------------------------------------------------- a note when a job finishes (#70)
-// While the tab is hidden, its title counts jobs that finish: "(3 · 1 failed) Batch Queue". Optionally a browser
+// While the tab is hidden, its title counts jobs that finish: "(3 · 1 failed) ModelRouter". Optionally a browser
 // notification for failed jobs (off by default; only where the browser allows it: localhost or https). It carries the
 // job's description and status, never its prompt or answer.
 const BASE_TITLE = document.title, FINISHED = new Set(["done", "failed", "cancelled", "expired"]);
@@ -3160,7 +3191,11 @@ function initFinishNotes() {
   box.checked = notifyFailed;
   box.addEventListener("change", async () => {
     let on = box.checked;
-    if (on && Notification.permission !== "granted") on = (await Notification.requestPermission().catch(() => "denied")) === "granted";
+    if (on && Notification.permission !== "granted") {
+      const res = await Notification.requestPermission().catch(() => "denied");
+      on = res === "granted";
+      if (res === "denied") actionError("Notifications are blocked in this browser, so failed jobs can't alert you.");
+    }
     notifyFailed = box.checked = on;
     try { localStorage.setItem("bq.notifyFailed", on ? "1" : "0"); } catch (e) {}
   });
@@ -3177,7 +3212,7 @@ async function refresh() {
     noteFinished(d.jobs);
     render();
   } catch (e) {
-    alertBanner("Can't read the queue: " + e.message + ". Is the dashboard still running?");
+    alertBanner("Couldn't read the queue: " + e.message + ". Is the dashboard still running?");
   }
   tick();
 }

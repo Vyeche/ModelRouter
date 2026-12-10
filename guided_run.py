@@ -721,7 +721,7 @@ def run(task_path, folder, label, total=TOTAL_S, segment=SEGMENT_S, privacy="pri
         if left < 120:
             break
         seconds = min(segment, left - 90)           # room for the last checks
-        if not dry and n > 1 and _strata_id() != model.split("/", 1)[1]:
+        if not dry and _strata_id() != model.split("/", 1)[1]:    # from the first round: --model may name another
             summary["stopped"] = f"Strata serves {_strata_id() or 'nothing'}, not the builder {model}"
             break
         prompt = segment_prompt(task, n, level, c, rv)
