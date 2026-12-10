@@ -993,7 +993,12 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
 .mini { padding: 10px 14px; border-left: 1px solid var(--line); min-width: 0; }
 .mini:first-child { border-left: 0; }
 .mini .val { margin-top: 2px; font-size: 1.05rem; font-weight: 600; font-variant-numeric: tabular-nums; }
-.st-grid { display: grid; grid-template-columns: minmax(0, 1.7fr) minmax(0, 1fr); gap: 16px; margin-top: 16px; align-items: start; }
+.st-grid { display: grid; grid-template-columns: minmax(0, 1.7fr) minmax(0, 1fr); gap: 16px; margin-top: 16px; align-items: stretch; }
+/* Activity fills its row: the chart grows to the height of By caller beside it, so the two boxes line up. */
+.st-act { display: flex; flex-direction: column; }
+.st-act #act { flex: 1; display: flex; flex-direction: column; }
+.st-act .chart { flex: 1; grid-template-rows: minmax(170px, 1fr) auto; }
+.st-act .chart .y, .st-act .chart .plot { height: auto; }
 .box-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
 .chart { display: grid; grid-template-columns: 34px minmax(0, 1fr); gap: 0 8px; margin-top: 8px; }
 .right .long { color: var(--accent-text); }
@@ -1121,7 +1126,7 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
   <div class="kpis" id="kpis"></div>
   <div class="minis" id="minis"></div>
   <div class="st-grid">
-    <section class="box"><div class="box-head"><h3 class="h">Activity</h3><p class="side" id="act-sub"></p></div>
+    <section class="box st-act"><div class="box-head"><h3 class="h">Activity</h3><p class="side" id="act-sub"></p></div>
       <div id="act"></div></section>
     <section class="box"><h3 class="h">By caller</h3><div id="mix-who"></div>
       <h3 class="h" style="margin-top:18px">Where done jobs ran</h3><div id="mix-srv"></div></section>
