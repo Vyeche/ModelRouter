@@ -119,7 +119,7 @@ class Router(unittest.TestCase):
     def test_mount_label_exact(self):
         import tempfile
         with tempfile.NamedTemporaryFile("w", delete=False) as f:
-            f.write("/dev/x /media/vye/StrataNVMe2 ext4 rw 0 0\n")
+            f.write("/dev/x /media/user/StrataNVMe2 ext4 rw 0 0\n")
         orig = mr.open if hasattr(mr, "open") else None
         real_open = open
         mr.open = lambda p, *a, **k: real_open(f.name if p == "/proc/mounts" else p, *a, **k)
