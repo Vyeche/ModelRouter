@@ -1665,6 +1665,18 @@ def _notice_for(model, why, timed_out=False):
         notify("limit", model, re.sub(r"\s*retry-after-ms=\d+", "", why[4:]), time.time() + _skip_for(why))
 
 
+ANNOUNCE = re.compile(r"\s*(?:(?:sure|okay|ok|alright)[,.!]?\s*)?(?:I'll|I will|I'm going to|I am going to|Let me|I need to)\b",
+                      re.I)
+
+
+def announce_only(answer, job):
+    """True for a reply that only says what the model is about to do and then stops, with no answer: seen from
+    nemotron-3-ultra on 2026-12-10 ("I'll implement ... Let me analyze the code ..."; 132 characters for a code job).
+    Short, opens with "I'll" or "Let me", and has no code. Yes/no jobs are short on purpose, so they never count."""
+    a = str(answer or "")
+    return not job.get("yesno") and len(a) < 400 and "```" not in a and ANNOUNCE.match(a) is not None
+
+
 def cloud_answer(model, out):
     """(answer, model that answered, why it failed) from one cloud CLI's JSON events."""
     k, answer, used, why = backend_of(model), "", model, ""
@@ -1903,6 +1915,8 @@ def run_cloud(job):
                 continue
             answer, used, why = cloud_answer(model, out)
             answer = Cut(clean(answer)) if isinstance(answer, Cut) else clean(answer)
+            if answer and not why and announce_only(answer, job):
+                why, answer = "only said what it would do, then stopped without an answer", ""
             if answer and not why:
                 if used != model:
                     notes.append(f"asked {model}, {used} answered")
