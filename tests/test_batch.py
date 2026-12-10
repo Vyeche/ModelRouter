@@ -1220,6 +1220,11 @@ class Dashboard(unittest.TestCase):
             self.assertTrue(timed_out)
             self.assertLess(time.time() - t0, 4.5)
         finally:
+            if old_dir is None:
+                os.environ.pop("MODEL_ROUTER_BATCH_DIR", None)
+            else:
+                os.environ["MODEL_ROUTER_BATCH_DIR"] = old_dir
+
     def test_per_job_model_override(self):
         import batch_queue as bq
         old_dir, old_lm, old_kc = os.environ.get("MODEL_ROUTER_BATCH_DIR"), bq.local_models, bq.known_cloud_models
