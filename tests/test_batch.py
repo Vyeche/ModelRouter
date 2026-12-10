@@ -1192,6 +1192,27 @@ class Dashboard(unittest.TestCase):
             mr.CONFIG = old
             bq.set_queue_settings(chains={"default": None})
 
+    def test_cut_off_answers_are_marked_and_cloud_runs_name_their_provider(self):
+        import batch_queue as bq
+        import dashboard as db
+        cut = bq._cut({"choices": [{"finish_reason": "length", "message": {"content": "half"}}]}, "half")
+        self.assertIsInstance(cut, bq.Cut)
+        whole = bq._cut({"choices": [{"finish_reason": "stop"}]}, "all of it")
+        self.assertNotIsInstance(whole, bq.Cut)
+        self.assertEqual(bq._cut({"choices": [{"finish_reason": "length"}]}, ""), "")      # empty stays empty
+        out = json.dumps({"type": "message_end", "message": {"role": "assistant", "stopReason": "length",
+                                                             "content": [{"type": "text", "text": "part"}]}})
+        answer, _, why = bq.cloud_answer("nvidia/vendor/big", out)
+        self.assertIsInstance(answer, bq.Cut)
+        self.assertEqual((str(answer), why), ("part", ""))
+        text = bq.describe({"id": "aaaaaaaaaaaa", "who": "t", "status": "done", "answer": "part",
+                            "ran_on": {"server": "lemonade", "model": "m", "truncated": True}})
+        self.assertIn("CUT OFF", text)
+        self.assertEqual(db._where_ran({"server": "nvidia", "model": "codex/default"}), "codex")
+        self.assertEqual(db._where_ran({"server": "nvidia", "model": "opencode/opencode/x-free"}), "opencode")
+        self.assertEqual(db._where_ran({"server": "nvidia", "model": "nvidia/vendor/big"}), "nvidia")
+        self.assertEqual(db._where_ran({"server": "strata", "model": "iq3s"}), "strata")
+
     def test_cloud_error_reply_context_and_idle_timeout(self):
         import batch_queue as bq
         old_dir = os.environ.get("MODEL_ROUTER_BATCH_DIR")
