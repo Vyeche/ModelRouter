@@ -116,7 +116,7 @@ The agent asks you for the machine-specific values; they stay in your config fil
     `strata_switch_s`, `server_swap_s`, the model's `load_s`), or when a job nothing on Strata can do has waited
     30 minutes. Not within 30 minutes of the last turn, and only when Strata's model can be put back with
     `strata-model`.
-  - The turn holds one `strata-gate` switch as "model-router (Lemonade turn)" (AI Git Bot and other callers wait),
+  - The turn holds one `strata-gate` switch as "model-router (Lemonade turn)" (other callers of Strata wait),
     stops Strata's model, starts `lemond`, loads the model most of the jobs score best on, runs them, then always
     unloads it, stops `lemond` and starts Strata's model again. At most 10 minutes; whatever is left runs on
     Strata, or NVIDIA with `cloud_ok`. Each turn is logged in `lemonade-turns.jsonl`; the dashboard and `queue`
@@ -294,7 +294,7 @@ The GIF and both screenshots use demo data.
   order folded under it. Refreshes every 4 s while the tab is visible.
 - **Queue tab count:** the Queue tab at the top shows how many jobs are waiting or running, on every view.
 - **Strata activity:** the last hour as a bar chart; folded under it, who is waiting (any strata-gate turn: batch
-  jobs, AI Git Bot and other strata-relay callers, model switches) and the last 15 turns that ended (how long each took, or
+  jobs, other strata-relay callers such as a review bot, model switches) and the last 15 turns that ended (how long each took, or
   why it gave up) (details: wiki [Strata Gate and Activity](../../wiki/Strata-Gate-and-Activity)).
   The header shows "In use by …" while someone holds a turn. strata-gate keeps that history in
   its runtime folder (`history.jsonl`, last 200 turns, cleared on reboot). The MCP `queue` tool and
