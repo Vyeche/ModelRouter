@@ -1699,9 +1699,8 @@ def _stream_omp(cmd, text, workdir, on_event, timeout=None):
     CLOUD_TIMEOUT): a model that is visibly thinking or writing keeps going, up to CLOUD_RUN_CAP times that."""
     timeout = timeout or CLOUD_TIMEOUT
     with tempfile.TemporaryFile(mode="w+") as errf:
-        # Its own process group, so stopping it also stops any helper it started that still holds the pipe.
-        p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errf, text=True, cwd=workdir,
-                             start_new_session=True)
+        # Same process group as the worker, so the queue's Cancel (which stops the worker's group) stops it too.
+        p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errf, text=True, cwd=workdir)
 
         def feed():
             try:
@@ -1719,7 +1718,7 @@ def _stream_omp(cmd, text, workdir, on_event, timeout=None):
                 if now - seen["last"] > timeout or now - start > timeout * CLOUD_RUN_CAP:
                     seen["killed"] = True
                     with contextlib.suppress(OSError):
-                        os.killpg(p.pid, signal.SIGKILL)
+                        p.kill()
                     return
         timer = threading.Thread(target=watch, daemon=True)
         timer.start()
