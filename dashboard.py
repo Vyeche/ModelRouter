@@ -2600,13 +2600,14 @@ $("chain-reset").addEventListener("click", () => saveSettings({chains: {[chainTa
 
 // ---------------------------------------------------------------- notices
 const BACKEND_NAME = {codex: "Codex", opencode: "OpenCode", omp: "NVIDIA"};
-const nName = (n) => n.kind === "changed" ? n.model + ":" : n.kind === "failed" ? (n.model.split("/")[0] === "nvidia" ? "Cloud:" : (n.model.split("/")[0][0] || "").toUpperCase() + n.model.split("/")[0].slice(1) + ":") : n.backend === "omp" ? (PROVIDER[n.model.split("/")[0]] || n.model.split("/")[0]) : BACKEND_NAME[n.backend] || n.backend;
-const NOTICE_TITLE = {login: "needs signing in", limit: "hit a usage limit", timeout: "keeps timing out", failed: "a job failed", changed: "settings changed"};
+const nName = (n) => n.kind === "memory" ? "Strata:" : n.kind === "changed" ? n.model + ":" : n.kind === "failed" ? (n.model.split("/")[0] === "nvidia" ? "Cloud:" : (n.model.split("/")[0][0] || "").toUpperCase() + n.model.split("/")[0].slice(1) + ":") : n.backend === "omp" ? (PROVIDER[n.model.split("/")[0]] || n.model.split("/")[0]) : BACKEND_NAME[n.backend] || n.backend;
+const NOTICE_TITLE = {login: "needs signing in", limit: "hit a usage limit", timeout: "keeps timing out", failed: "a job failed", changed: "settings changed", memory: "short of memory"};
 function noticeFix(n) {
   if (n.kind === "changed") return "Made on the Settings page. If you didn't make it, check who has the dashboard's sign-in token.";
   if (n.kind === "login") return n.backend === "codex" ? "Run codex login in a terminal on this PC, then it's tried again within 30 minutes."
     : n.backend === "opencode" ? "Run opencode auth login (or opencode service restart), then it's tried again within 30 minutes."
     : "Check the API key in omp's settings; it's tried again within 30 minutes.";
+  if (n.kind === "memory") return n.model + " slowed down because something else (such as a virtual machine) took its memory. Jobs that may use the cloud go there first until it eases; the others wait. Nothing is stopped or switched.";
   if (n.kind === "failed") return "Open the job in Finished to see what happened; Run again submits a copy.";
   if (n.kind === "limit") return (n.until && n.until > serverNow() ? "Skipped until it's back in " + until(n.until) + ". " : "") + "The next cloud model takes over meanwhile.";
   return "Each try waited the time set under Limits. A longer wait, or a backup turned on there, may help.";

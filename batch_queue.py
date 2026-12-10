@@ -438,6 +438,40 @@ CTX_MIN, CTX_MAX = 1000, 2_000_000
 CLOUD_SPILLS = (0, 2, 3, 5)    # a job may go to a free cloud slot sooner when this many are ahead of it for this PC; 0 = off
 
 
+MEM_SHORT_AT, MEM_CLEAR_BELOW = 10.0, 2.0    # memory pressure (% of time waiting on memory): short / clear again
+
+
+def mem_pressure():
+    """(avg10, avg60) of /proc/pressure/memory's "some" line: the share of the last 10 s and 60 s in which some
+    program waited for memory. None where Linux doesn't report it."""
+    try:
+        with open("/proc/pressure/memory") as f:
+            for line in f:
+                if line.startswith("some "):
+                    v = dict(x.split("=") for x in line.split()[1:])
+                    return float(v["avg10"]), float(v["avg60"])
+    except (OSError, ValueError, KeyError):
+        pass
+    return None
+
+
+def short_of_memory(model_key, policy, pressure, was_short):
+    """Is Strata's loaded model short of memory (something else, such as a virtual machine, squeezing it out)?
+    Only big models (need_ram_gb in policy.json) count. Free memory can't tell: a loaded model already uses most of
+    it. Memory pressure can: it is near 0 while the model fits. Short from MEM_SHORT_AT % over 10 s; clear again
+    only once the 60 s average is under MEM_CLEAR_BELOW %, so jobs don't flip back and forth."""
+    if not model_key or pressure is None or not (policy["models"].get(model_key) or {}).get("need_ram_gb"):
+        return False
+    avg10, avg60 = pressure
+    return avg60 >= MEM_CLEAR_BELOW if was_short else avg10 >= MEM_SHORT_AT
+
+
+def cloud_first(job, short):
+    """While Strata's model is short of memory, a job that may use the cloud skips this PC and waits for a cloud slot."""
+    return bool(short and job.get("cloud_ok") and not job.get("images") and not job.get("tools")
+                and not job.get("cloud_given_up"))
+
+
 def spill_ready(job, waiting, qs, now=None):
     """A job that allows the cloud may skip the rest of its cloud_after wait when at least cloud_spill waiting jobs
     ahead of it (waiting is in queue order) are also waiting for a local model: this PC runs one job at a time, so a
@@ -774,7 +808,7 @@ def cloud_wait_for(model, task, policy, qs):
     return qs["cloud_wait"]
 
 
-def waiting_for(job, policy, qs=None):
+def waiting_for(job, policy, qs=None, short=False):
     qs = qs or queue_settings()
     fits = job.get("fits")
     if job.get("tools"):
@@ -806,6 +840,8 @@ def waiting_for(job, policy, qs=None):
                        + (f", or sooner once {qs['cloud_spill']} jobs are ahead of it for this PC" if qs["cloud_spill"] else ""))
                  if qs["cloud_parallel"]
                  else "; the cloud is turned off in the queue's settings")
+    if cloud_first(job, short) and qs["cloud_parallel"] and job.get("cloud_not_before", 0) <= time.time():
+        what += " (Strata's model is short of memory right now, so this job goes to the cloud first)"
     return what
 
 
@@ -973,6 +1009,7 @@ def dispatch():
         return 0
     local, cloud, nas = None, [], None
     idle_since = None
+    short, short_key = False, None          # Strata's loaded model short of memory (kept between loops: hysteresis)
     while True:
         cleanup()
         finish_dead_turn()
@@ -993,6 +1030,13 @@ def dispatch():
             j.get("status") == "running" and (j.get("ran_on") or {}).get("server") in ("strata", "lemonade")
             for j in jobs)
         state = mr.live_state(timeout=3) if waiting else {}
+        if waiting:
+            key = mr.loaded_key(state.get("model_id"), policy) if state.get("server") == "strata" else None
+            was = short and key == short_key
+            short, short_key = short_of_memory(key, policy, mem_pressure(), was), key
+            if short and not was:
+                notify("memory", key, "Strata's model is short of memory (something else is using it, such as a "
+                       "virtual machine): jobs that may use the cloud go there first until it eases")
         now = time.time()
         osets = ollama_settings(policy, qs)
         busy_nas = nas is not None or any(j.get("status") == "running" and (j.get("ran_on") or {}).get("server") == "ollama"
@@ -1034,7 +1078,11 @@ def dispatch():
                 return True
             if gate_busy and to_nas():       # someone else has Strata: don't queue behind them if the Ollama box can do it
                 continue
-            if qs["pc"] and not busy_local and job.get("not_before", 0) <= now:
+            # Only while the cloud can take it soon: not for a job told to wait before its next cloud try (it would sit
+            # for up to 6 hours). A full cloud lane is fine to wait for: its slots free up in minutes.
+            skip_pc = (cloud_first(job, short) and qs["cloud_parallel"] and job.get("cloud_not_before", 0) <= now
+                       and cloud_models(job.get("task"), policy, qs, job))
+            if qs["pc"] and not busy_local and job.get("not_before", 0) <= now and not skip_pc:
                 # A job that prefers Lemonade runs on Strata unless a Lemonade turn is planned (lemonade_plan).
                 # Hold a Lemonade-preferring job up to collect_s for a batch to form, but only while a turn could
                 # happen at all (Strata has the model and no turn is on its way out); otherwise run it now.
@@ -1053,12 +1101,12 @@ def dispatch():
                     and cloud_busy < qs["cloud_parallel"] \
                     and job.get("cloud_not_before", 0) <= now and (
                     job.get("fits") == {} or job.get("local_all_off") or now - job.get("created", now) >= qs["cloud_after"]
-                    or spill_ready(job, waiting, qs, now)) \
+                    or spill_ready(job, waiting, qs, now) or skip_pc) \
                     and cloud_models(job.get("task"), policy, qs, job):
                 cloud.append(_spawn(job["id"], "nvidia"))
                 cloud_busy += 1
                 continue
-            wf = waiting_for(job, policy, qs)
+            wf = waiting_for(job, policy, qs, short)
             if wf != job.get("waiting_for"):
                 update(job["id"], waiting_for=wf)
         time.sleep(POLL_S)
@@ -1664,7 +1712,7 @@ def _limit_why(msg, retry_ms=None, limited=False):
 # They carry the model and the CLI's error text, never a job's prompt or answer.
 NOTICES_MAX = 100
 NOTICE_KINDS = {"login": "needs signing in", "limit": "hit a usage or rate limit", "timeout": "timed out",
-                "failed": "a job failed", "changed": "settings changed"}
+                "failed": "a job failed", "changed": "settings changed", "memory": "short of memory"}
 
 
 def _notices_path():

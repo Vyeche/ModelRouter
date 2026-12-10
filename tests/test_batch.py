@@ -1306,6 +1306,36 @@ class Dashboard(unittest.TestCase):
             else:
                 os.environ["MODEL_ROUTER_BATCH_DIR"] = old_dir
 
+    def test_a_big_model_short_of_memory_sends_cloud_jobs_to_the_cloud_first(self):
+        import batch_queue as bq
+        pol = {"models": {"big": {"server": "strata", "need_ram_gb": 60}, "small": {"server": "strata"}}}
+        self.assertFalse(bq.short_of_memory("big", pol, (0.0, 0.0), False))       # fits: no pressure
+        self.assertTrue(bq.short_of_memory("big", pol, (25.0, 4.0), False))       # squeezed
+        self.assertTrue(bq.short_of_memory("big", pol, (1.0, 3.0), True))         # eased for 10 s only: still short
+        self.assertFalse(bq.short_of_memory("big", pol, (0.5, 1.5), True))        # eased for a minute: clear
+        self.assertFalse(bq.short_of_memory("small", pol, (90.0, 90.0), False))   # only big models count
+        self.assertFalse(bq.short_of_memory(None, pol, (90.0, 90.0), False))
+        self.assertFalse(bq.short_of_memory("big", pol, None, False))             # no reading: not short
+        job = {"cloud_ok": True, "fits": {"big": 80}}
+        self.assertTrue(bq.cloud_first(job, True))
+        self.assertFalse(bq.cloud_first(job, False))
+        for other in ({"cloud_ok": False}, {"cloud_ok": True, "images": ["a.png"]}, {"cloud_ok": True, "tools": "web"},
+                      {"cloud_ok": True, "cloud_given_up": True}):
+            self.assertFalse(bq.cloud_first(other, True))
+        qs = dict(bq.SETTINGS_DEFAULTS, cloud_after=300, cloud_parallel=2)
+        old = bq.cloud_models
+        bq.cloud_models = lambda *a, **k: ["nvidia/vendor/big"]
+        try:
+            self.assertIn("short of memory", bq.waiting_for(job, pol, qs, short=True))
+            self.assertNotIn("short of memory", bq.waiting_for(job, pol, qs, short=False))
+            self.assertNotIn("short of memory", bq.waiting_for({"fits": {"big": 80}}, pol, qs, short=True))
+            later = dict(job, cloud_not_before=time.time() + 3600)                # its cloud tries all failed
+            self.assertNotIn("short of memory", bq.waiting_for(later, pol, qs, short=True))
+        finally:
+            bq.cloud_models = old
+        p = bq.mem_pressure()
+        self.assertTrue(p is None or (len(p) == 2 and all(isinstance(x, float) for x in p)))
+
     def test_long_local_line_spills_to_the_cloud(self):
         import batch_queue as bq
         qs = {"cloud_spill": 2}
