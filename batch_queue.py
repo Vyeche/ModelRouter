@@ -606,6 +606,12 @@ def _spawn(job_id, where, model_id="", think=False):
     return p
 
 
+def cloud_slots_used(jobs):
+    """Cloud jobs still waiting for their answer. A worker that has the answer and is only writing the handoff
+    note (a second, short cloud call) doesn't hold a slot: counting workers kept half the cloud lane idle."""
+    return sum(1 for j in jobs if j.get("status") == "running" and (j.get("ran_on") or {}).get("server") == "nvidia")
+
+
 def dispatch():
     """One per machine. Three lanes, each FIFO among the jobs that fit it:
     - this PC (Strata or Lemonade): one job at a time, through strata-gate (the PC's GPU is shared with other callers);
@@ -628,6 +634,7 @@ def dispatch():
         if local is not None and local.poll() is not None:
             local = None
         cloud = [c for c in cloud if c.poll() is None]
+        cloud_busy = cloud_slots_used(jobs)
         if nas is not None and nas.poll() is not None:
             nas = None
         if not waiting and local is None and not cloud and nas is None:
@@ -692,10 +699,11 @@ def dispatch():
                     continue
             if to_nas():
                 continue
-            if job.get("cloud_ok") and not job.get("images") and not job.get("tools") and len(cloud) < qs["cloud_parallel"] \
+            if job.get("cloud_ok") and not job.get("images") and not job.get("tools") and cloud_busy < qs["cloud_parallel"] \
                     and job.get("cloud_not_before", 0) <= now and (
                     job.get("fits") == {} or now - job.get("created", now) >= CLOUD_AFTER_S):
                 cloud.append(_spawn(job["id"], "nvidia"))
+                cloud_busy += 1
                 continue
             wf = waiting_for(job, policy, qs)
             if wf != job.get("waiting_for"):
