@@ -2497,9 +2497,11 @@ def _run(job_id, where, model_id, think, inside_turn=None):
                **({"provider_not_before": pause} if where == "provider" else {"not_before": pause}))
     except Exception as e:
         err = f"{type(e).__name__}: {e}"[:500]
-        if str(e) == EMPTY and where == "provider" and (asked.get("override") or {}).get("where") != "provider":
+        if str(e) == EMPTY and where == "provider" and (asked.get("override") or {}).get("where") != "provider" \
+                and asked.get("fits"):
             # An added server's model thought until the budget ran out (LM Studio's Ornith does with a small
-            # max_tokens): give the job back to this PC and the Ollama box rather than failing it. provider_skipped
+            # max_tokens): give the job back to this PC and the Ollama box (when a model there fits it) rather than
+            # failing it; with none, the cloud rule below or a plain failure says so at once. provider_skipped
             # keeps it off added servers from now on; the cloud rules stay as they were.
             update(job_id, status="waiting", pid=None, ran_on=None, provider_skipped=True,
                    last_retry=f"{model_id} (an added server) gave an empty answer (its thinking may have used the "

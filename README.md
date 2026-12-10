@@ -307,8 +307,8 @@ The GIF and both screenshots use demo data.
   reviews, tools jobs (or a job in a chain that used tools) or images. A server on this PC itself (127.0.0.1 or
   localhost) shares this PC's lane, so it runs only while that lane is free. Local only doesn't block it: it is on
   your own network. If it doesn't answer, the job goes back to waiting and only that server's lane pauses. If its
-  model answers with nothing (a thinking model can use the whole budget on thinking), the job goes back to this PC
-  and the Ollama box instead of failing, and no added server gets it again. A job that doesn't ask to think asks the
+  model answers with nothing (a thinking model can use the whole budget on thinking), a job that one of this PC's
+  or the Ollama box's models fits goes back to them instead of failing, and no added server gets it again. A job that doesn't ask to think asks the
   server to turn thinking off (`enable_thinking: false`, where its template allows it). Its
   handoff note is a plain one (no second call). A job can also be pointed at one of its models from the dashboard's
   model picker, or by a sender with `model: "prov-<id>/<model>"`; then it waits for that server only (and, while

@@ -700,6 +700,11 @@ class BatchUnits(unittest.TestCase):
         self.assertIn("handed back to the other local models", j["last_retry"])
         self.assertNotIn("chat_template_kwargs", seen[-1][2])                          # thinking was asked for
         self.assertFalse(bq.provider_job_ok(j))
+        self.job(prompt="Think hard", task="code", think=True, max_tokens=3000, fits={})   # nothing local fits:
+        reply["empty"] = True
+        bq._run("a" * 12, "provider", f"{pid}/qwen-7b", False)
+        reply["empty"] = False
+        self.assertEqual(bq.load("a" * 12)["status"], "failed")                       # says so, never waits forever
         del seen[1:]                                             # the checks below count sends from here
         # Spare servers switched off after the job was handed over: never sent, back to waiting.
         bq.set_queue_settings(spare=False)
