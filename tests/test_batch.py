@@ -1192,6 +1192,37 @@ class Dashboard(unittest.TestCase):
             mr.CONFIG = old
             bq.set_queue_settings(chains={"default": None})
 
+    def test_cloud_jobs_spread_across_idle_providers_and_wait_setting(self):
+        import batch_queue as bq
+        old = os.environ.get("MODEL_ROUTER_BATCH_DIR")
+        os.environ["MODEL_ROUTER_BATCH_DIR"] = tempfile.mkdtemp()
+        try:
+            order = ["nvidia/a", "nvidia/b", "openrouter/c", "codex/default"]
+            for i, m in enumerate(("nvidia/a", "nvidia/b")):
+                bq.save({"id": f"aaaaaaaaaa0{i}", "status": "running", "cloud_live": {"model": m}})
+            bq.save({"id": "bbbbbbbbbbbb", "status": "done", "cloud_live": {"model": "openrouter/c"}})   # finished: not busy
+            bq.save({"id": "cccccccccccc", "status": "running"})
+            got = bq.spread_order({"id": "cccccccccccc"}, order)
+            self.assertEqual(got, ["openrouter/c", "codex/default", "nvidia/a", "nvidia/b"])   # idle providers first
+            self.assertEqual(bq.load("cccccccccccc")["cloud_live"]["model"], "openrouter/c")             # claimed at once
+            bq.save({"id": "dddddddddddd", "status": "running"})
+            self.assertEqual(bq.spread_order({"id": "dddddddddddd"}, order)[0], "codex/default")       # the next one spreads on
+            bq.save({"id": "eeeeeeeeeeee", "status": "running", "cloud_live": {"model": "x/y", "try": 2}})
+            bq.spread_order({"id": "eeeeeeeeeeee", "writing_note": True}, order)
+            self.assertEqual(bq.load("eeeeeeeeeeee")["cloud_live"]["try"], 2)          # the note's call leaves progress alone
+            self.assertEqual(bq.set_queue_settings(cloud_after=0, cloud_spread=False)["cloud_after"], 0)
+            self.assertFalse(bq.queue_settings()["cloud_spread"])
+            self.assertIn("the cloud next", bq.waiting_for({"cloud_ok": True, "fits": None, "task": "code"},
+                                                           {"models": {}, "cloud": {"default": ["nvidia/a"]}}))
+            for bad in (7, True, "300"):
+                with self.assertRaises(ValueError):
+                    bq.set_queue_settings(cloud_after=bad)
+        finally:
+            if old is None:
+                os.environ.pop("MODEL_ROUTER_BATCH_DIR", None)
+            else:
+                os.environ["MODEL_ROUTER_BATCH_DIR"] = old
+
     def test_local_chain_narrows_and_orders_but_never_adds(self):
         import batch_queue as bq, model_router as mr
         policy = {"models": {"a": {"server": "strata"}, "b": {"server": "lemonade"}, "c": {"server": "ollama"}},
@@ -1261,7 +1292,7 @@ class Dashboard(unittest.TestCase):
 
     def test_lane_limits_saved_checked_and_changed_from_the_page(self):
         import batch_queue as bq
-        D = {"cloud_parallel": 2, "pc": True, "ollama": True, "codex": False, "opencode": False, "cloud_wait": 300, "chains": {}, "models": [], "local": {}}
+        D = {"cloud_parallel": 2, "pc": True, "ollama": True, "codex": False, "opencode": False, "cloud_wait": 300, "chains": {}, "models": [], "local": {}, "cloud_after": bq.CLOUD_AFTER_S, "cloud_spread": True, "cloud_rounds": 3}
         self.assertEqual(bq.queue_settings(), D)   # defaults
         with open(os.path.join(bq.jobs_dir(), "settings.json"), "w") as f:
             f.write('{"cloud_parallel": 99, "pc": "no", "ollama": false}')       # odd values fall back
