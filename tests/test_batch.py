@@ -1336,6 +1336,34 @@ class Dashboard(unittest.TestCase):
         p = bq.mem_pressure()
         self.assertTrue(p is None or (len(p) == 2 and all(isinstance(x, float) for x in p)))
 
+    def test_settings_changes_are_kept_and_one_can_be_undone(self):
+        import batch_queue as bq
+        old = os.environ.get("MODEL_ROUTER_BATCH_DIR")
+        os.environ["MODEL_ROUTER_BATCH_DIR"] = tempfile.mkdtemp()
+        try:
+            bq.set_queue_settings(cloud_parallel=1)
+            bq.set_queue_settings(cloud_parallel=1)                     # no change: nothing recorded
+            bq.set_queue_settings(cloud_rounds=5, pc=False)
+            h = bq.settings_history()
+            self.assertEqual([e["what"] for e in h], ["This PC's lane", "Cloud retries", "Cloud jobs at once"])
+            self.assertEqual((h[2]["before"], h[2]["after"]), (bq.CLOUD_PARALLEL, 1))
+            bq.undo_setting(h[1]["id"])
+            self.assertEqual(bq.queue_settings()["cloud_rounds"], 3)
+            self.assertEqual(bq.settings_history()[0]["what"], "Undo: Cloud retries")
+            bq.set_queue_settings(cloud_parallel=2)
+            with self.assertRaises(ValueError):
+                bq.undo_setting(h[2]["id"])                              # changed again since
+            with self.assertRaises(ValueError):
+                bq.undo_setting("nope")
+            for i in range(25):
+                bq.set_queue_settings(cloud_parallel=i % 2 + 1)
+            self.assertEqual(len(bq.settings_history()), bq.HISTORY_MAX)
+        finally:
+            if old is None:
+                os.environ.pop("MODEL_ROUTER_BATCH_DIR", None)
+            else:
+                os.environ["MODEL_ROUTER_BATCH_DIR"] = old
+
     def test_long_local_line_spills_to_the_cloud(self):
         import batch_queue as bq
         qs = {"cloud_spill": 2}

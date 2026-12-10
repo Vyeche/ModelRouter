@@ -138,6 +138,33 @@ def builtin_servers():
              "note": "Keeps one model loaded; the queue only uses that one", "edit": True}]
 
 
+def _prov_summary(p):
+    """A provider as the Settings history keeps it: never the key, only whether one is saved."""
+    return {k: p.get(k) for k in ("name", "base_url", "models", "on", "key_set")} if p else None
+
+
+def _builtin_url(which):
+    mr.refresh_config()                        # another process may have changed config.json
+    return mr.config_str(prov.BUILTIN_KEYS[which]) or None
+
+
+def undo_change(entry_id):
+    """The Settings page's Undo for one entry of the history."""
+    e = bq.history_entry(entry_id)
+    if e.get("kind") == "queue":
+        bq.undo_setting(entry_id)
+        bq.notify("changed", e["what"], "Undone on the Settings page")
+        return {"ok": True}
+    if e.get("kind") == "address" and e.get("undoable") and e.get("key") in prov.BUILTIN_KEYS:
+        if (_builtin_url(e["key"]) or None) != e.get("after"):
+            raise ValueError("that address has changed again since: set it on the page instead")
+        prov.set_builtin_url(e["key"], e.get("before") or "")
+        bq.record_setting("Undo: " + e["what"], "address", e["key"], e.get("after"), e.get("before"), undo_of=e["id"])
+        bq.notify("changed", e["what"], "Undone on the Settings page")
+        return {"ok": True}
+    raise ValueError("that change can't be undone here (provider changes aren't: their keys are never kept)")
+
+
 def provider_action(body):
     """POST /api/providers: {action: save|remove|test|ollama, ...}. Every change also goes to Notices."""
     if not isinstance(body, dict):
@@ -155,18 +182,29 @@ def provider_action(body):
             ok, ids, why = prov.check(str(body.get("base_url") or ""), key)
         return {"ok": ok, "models": ids, "why": why}
     if a == "save":
+        pin = body.get("provider") if isinstance(body.get("provider"), dict) else {}
+        old = next((_prov_summary(x) for x in prov.public() if pin.get("id") and x["id"] == pin.get("id")), None)
         p, what = prov.save(body.get("provider"))
+        after = _prov_summary(p)
+        if pin.get("api_key"):
+            after["key"] = "key changed"                # never the key itself
+        bq.record_setting("Provider " + p["name"], "provider", p["id"], old, after, undoable=False)
         with _pstat_lock:
             _pstat.pop(p["id"], None)
         bq.notify("changed", p["name"], "Provider " + what + " on the Settings page")
         return {"ok": True, "provider": p}
     if a == "remove":
+        old = next((_prov_summary(x) for x in prov.public() if x["id"] == str(body.get("id") or "")), None)
         name = prov.remove(str(body.get("id") or ""))
+        bq.record_setting("Provider " + name, "provider", str(body.get("id") or ""), old, None, undoable=False)
         bq.notify("changed", name, "Provider removed on the Settings page")
         return {"ok": True}
     if a in ("ollama", "lemonade", "strata"):
+        before = _builtin_url(a)
         url = prov.set_builtin_url(a, body.get("url"))
         name = {"ollama": "Ollama box", "lemonade": "Lemonade", "strata": "Strata"}[a]
+        if (before or "") != (url or ""):
+            bq.record_setting(name + "'s address", "address", a, before or None, url or None)
         bq.notify("changed", name, (f"Address changed to {urllib.parse.urlsplit(url).netloc}" if url
                                     else "Address back to the default") + " on the Settings page")
         return {"ok": True}
@@ -477,6 +515,7 @@ def state():
         "per_model": per_model,
         "local_chains": local_chains(policy),
         "local_own": sorted((bq.queue_settings().get("local") or {}).keys()),
+        "settings_history": bq.settings_history(),
         "cloud_skips": bq.cloud_skips(), "cloud_skip_why": bq.cloud_skip_reasons(),
         "docs_url": docs_url(),
         "cloud_order": bq.cloud_models(None, policy),
@@ -601,6 +640,8 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError("nothing to change")
                 if body.get("action") == "forget_ctx":
                     return self._send(200, json.dumps(bq.forget_context(str(body.get("model") or ""))))
+                if body.get("action") == "undo":
+                    return self._send(200, json.dumps(undo_change(str(body.get("id") or ""))))
                 if body.get("action") == "unskip":
                     return self._send(200, json.dumps(bq.unskip_cloud(str(body.get("model") or ""))))
                 return self._send(200, json.dumps(bq.set_queue_settings(**body)))
@@ -992,6 +1033,10 @@ pre .nh.first { margin-top: 0; }
 [hidden] { display: none !important; }   /* hidden always wins over a display rule (grid, flex) */
 .nbadge[hidden] { display: none; }
 .set-sec { margin-top: 16px; }
+.hist { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 6px; }
+.hist li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; font-size: 13px; }
+.hist .when { color: var(--muted); min-width: 64px; }
+.hist .chg { color: var(--muted); overflow-wrap: anywhere; }
 .set-sec .box-head { flex-wrap: wrap; gap: 10px; }
 #chain-tasks, #local-tasks { flex-wrap: wrap; max-width: 100%; }
 .set-backends { display: grid; gap: 10px; margin-top: 10px; }
@@ -1386,6 +1431,12 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
     <p class="side">Cloud tools that run in a locked box on this PC, with your own sign-in. Off means they're skipped in
       every chain.</p>
     <div class="set-backends" id="set-backends"></div>
+  </section>
+  <section class="box set-sec">
+    <h3 class="h">Recent changes</h3>
+    <p class="side">The last 20 changes made on this page, newest first. Undo puts one setting back, if nothing has changed
+      it since. Provider changes are listed but can't be undone here (their keys are never kept).</p>
+    <ul class="hist" id="set-history"></ul>
   </section>
   <section class="box set-sec">
     <div class="box-head"><h3 class="h">Cloud chain</h3>
@@ -2503,8 +2554,38 @@ function renderLocal() {
   });
 }
 $("local-reset").addEventListener("click", () => saveSettings({local: {[localTask]: null}}, TASK_NAME[localTask] + " back to AI Model Lab's order"));
+function histValue(v) {
+  if (v === null || v === undefined || v === "") return "default";
+  if (typeof v === "boolean") return v ? "on" : "off";
+  if (typeof v === "number") return v.toLocaleString();
+  if (typeof v === "string") return v;
+  if (Array.isArray(v)) return v.length + (v.length === 1 ? " item" : " items");
+  if (v.name) return v.name + (v.on === false ? " (off)" : "") + (v.key ? ", key changed" : "");
+  return Object.keys(v).length + (Object.keys(v).length === 1 ? " entry" : " entries");
+}
+function renderHistory() {
+  const ul = $("set-history"), h = data.settings_history || [];
+  if (document.activeElement && ul.contains(document.activeElement)) return;     // don't pull a focused button away
+  ul.replaceChildren(...(h.length ? h.map(e => el("li", {},
+    el("span", {class: "when", text: new Date(e.time * 1000).toLocaleTimeString([], {hour: "numeric", minute: "2-digit"})}),
+    el("b", {text: e.what}),
+    el("span", {class: "chg", text: histValue(e.before) + " → " + histValue(e.after)}),
+    e.undoable ? el("button", {class: "link", type: "button", "data-k": "undo:" + e.id, text: "Undo",
+      "aria-label": "Undo: " + e.what, onclick: () => undoChange(e)}) : null))
+    : [el("li", {class: "side", text: "No changes yet."})]));
+}
+async function undoChange(e) {
+  try {
+    const r = await fetch("/api/settings", {method: "POST", headers: {"Content-Type": "application/json", "X-Batch-Dashboard": "1"},
+      body: JSON.stringify({action: "undo", id: e.id})});
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.status);
+    chainDraft = null;
+    await refresh();
+  } catch (err) { actionError("Couldn't undo " + e.what + ": " + err.message); }
+}
 function renderSettings() {
   renderProviders();          // the dialog keeps its own state, so the 4-second refresh never disturbs it
+  renderHistory();
   if (!chainBusy) renderLocal();
   const be = $("set-backends"); be.replaceChildren();
   for (const k of ["codex", "opencode"]) {
