@@ -4,6 +4,7 @@ server on 127.0.0.1 stands in for LM Studio; config.json is a temp file. Nothing
 """
 import json
 import os
+import socket
 import stat
 import sys
 import tempfile
@@ -65,6 +66,11 @@ class Providers(unittest.TestCase):
         cls.srv = ThreadingHTTPServer(("127.0.0.1", 0), Fake)
         threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
         cls.base = f"http://127.0.0.1:{cls.srv.server_port}/v1"
+        cls.no_loopback = None
+        try:                                    # some CI runners can't reach their own 127.0.0.1
+            socket.create_connection(("127.0.0.1", cls.srv.server_port), timeout=3).close()
+        except OSError as e:
+            cls.no_loopback = f"can't connect to 127.0.0.1 here ({e})"
 
     @classmethod
     def tearDownClass(cls):
@@ -118,6 +124,8 @@ class Providers(unittest.TestCase):
         self.assertEqual(prov.providers(), [])
 
     def test_check_lists_models_without_leaking_the_reply(self):
+        if self.no_loopback:
+            self.skipTest(self.no_loopback)
         ok, ids, why = prov.check(self.base, "fake-key-123")
         self.assertTrue(ok, why)
         self.assertEqual(ids, ["qwen2.5-7b-instruct", "llama-3.2-3b"])
