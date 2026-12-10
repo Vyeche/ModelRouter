@@ -1762,17 +1762,21 @@ function renderAll(force) {
 
 // ---------------------------------------------------------------- settings
 const TASK_NAME = {default: "Default", code: "Code", reasoning: "Reasoning", long: "Long", vision: "Vision", chat: "Chat", agent: "Agent", review: "Review"};
-let chainTask = "default", chainDraft = null, dragFrom = null, chainBusy = false;
-async function saveSettings(body, what) {
-  chainBusy = true;
-  try {
-    const r = await fetch("/api/settings", {method: "POST", headers: {"Content-Type": "application/json", "X-Batch-Dashboard": "1"}, body: JSON.stringify(body)});
-    if (r.status === 401 || r.status === 403) { location.href = "/login"; return; }
-    if (!r.ok) throw new Error((await r.json()).error || r.status);
-    $("chain-note").textContent = "Saved: " + what;
-  } catch (e) { actionError("Couldn't save the setting: " + e.message); }
-  chainBusy = false; chainDraft = null;
-  await refresh();
+let chainTask = "default", chainDraft = null, dragFrom = null, chainBusy = false, savesLeft = 0, saveLine = Promise.resolve();
+function saveSettings(body, what) {
+  // One save at a time, in the order they were made (quick drags in a row land in order); the draft stays on
+  // screen until the last one is in.
+  savesLeft++; chainBusy = true;
+  saveLine = saveLine.then(async () => {
+    try {
+      const r = await fetch("/api/settings", {method: "POST", headers: {"Content-Type": "application/json", "X-Batch-Dashboard": "1"}, body: JSON.stringify(body)});
+      if (r.status === 401 || r.status === 403) { location.href = "/login"; return; }
+      if (!r.ok) throw new Error((await r.json()).error || r.status);
+      $("chain-note").textContent = "Saved: " + what;
+    } catch (e) { actionError("Couldn't save the setting: " + e.message); }
+    if (--savesLeft === 0) { chainBusy = false; chainDraft = null; await refresh(); }
+  });
+  return saveLine;
 }
 function stepState(e) {
   const k = e.model.split("/")[0], b = k === "codex" || k === "opencode" ? k : null, skips = data.cloud_skips || {};
