@@ -1605,6 +1605,8 @@ def _chain_files_line(job, parent):
     elif parent.get("files"):
         lines.append("The earlier job's files are NOT attached to this step. Don't guess what is in them: work "
                      "only from the note and answer above, and say what you would need to see.")
+    if parent.get("images") and not job.get("images"):
+        lines.append("The earlier job's images are NOT attached to this step: don't describe them from memory.")
     return ("## What you have\n" + "\n".join(lines) + "\n\n") if lines else ""
 
 

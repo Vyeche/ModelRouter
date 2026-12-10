@@ -299,7 +299,7 @@ def serve():
         else:
             _send(handle(msg))
     for w in workers:                        # stdin closed: let calls in flight answer (a wait is at most 10 minutes)
-        w.join(timeout=600)
+        w.join(timeout=660)                  # a result may wait 600 s, then has to be written
 
 
 def main():

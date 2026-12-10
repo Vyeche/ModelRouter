@@ -663,6 +663,8 @@ class BatchUnits(unittest.TestCase):
         j = bq.submit("Check the fix again", "unit", continue_from="4" * 12)
         self.assertEqual(j["files"], [])
         self.assertIn("NOT attached", bq.chain_prompt(j))
+        self.assertIn("images are NOT attached", bq.chain_prompt({"continue_from": "4" * 12, "prompt": "x"}) if
+                      bq.update("4" * 12, images=["/x.png"]) else "")
         for j in bq.all_jobs():
             if j["status"] == "waiting":
                 bq.cancel(j["id"])
