@@ -352,6 +352,8 @@ def ask_cloud(messages, timeout=CLOUD_TIMEOUT):
     import batch_queue as bq
     if not CLOUD_REVIEWER:
         raise RuntimeError('no cloud model is set up (config.json "cloud")')
+    if bq.queue_settings().get("local_only"):
+        raise RuntimeError(bq.LOCAL_ONLY)
     text = messages[1]["content"].replace("@", "@\u200b")
     work = tempfile.mkdtemp(prefix="guided-review-")
     t0 = time.time()

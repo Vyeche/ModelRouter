@@ -430,7 +430,8 @@ CLOUD_MAX = 5                 # the most cloud jobs at once the dashboard offers
 CLOUD_WAITS = (120, 180, 300, 600)  # how long the dashboard lets one cloud model think before trying the next
 SETTINGS_DEFAULTS = {"cloud_parallel": CLOUD_PARALLEL, "pc": True, "ollama": True, "codex": False, "opencode": False,
                      "cloud_wait": CLOUD_TIMEOUT, "chains": {}, "models": [], "local": {}, "cloud_after": CLOUD_AFTER_S,
-                     "cloud_spread": True, "cloud_rounds": 3, "cloud_spill": 3, "cloud_ctx": {}}
+                     "cloud_spread": True, "cloud_rounds": 3, "cloud_spill": 3, "cloud_ctx": {},
+                     "local_only": False}
 CLOUD_ROUNDS = (0, 1, 2, 3, 5, 10)    # times the whole cloud chain is tried for one job; 0 = no limit
 CLOUD_AFTERS = (0, 60, 120, 300, 600, 900)     # how long a job that allows the cloud waits for a local model first
 CLOUD_CTXS = (8192, 16384, 32768, 65536, 131072, 262144, 1048576)   # the Settings page's context sizes to pick from
@@ -464,6 +465,15 @@ def short_of_memory(model_key, policy, pressure, was_short):
         return False
     avg10, avg60 = pressure
     return avg60 >= MEM_CLEAR_BELOW if was_short else avg10 >= MEM_SHORT_AT
+
+
+def cloud_cap(qs):
+    """Cloud jobs allowed at once right now: none while Local only (the dashboard's privacy switch) is on, whatever
+    the jobs' cloud_ok and the Limits setting say."""
+    return 0 if qs.get("local_only") else qs["cloud_parallel"]
+
+
+LOCAL_ONLY = "Local only is on (the switch in the dashboard's top bar): nothing goes to the cloud"
 
 
 def cloud_first(job, short):
@@ -534,7 +544,7 @@ def queue_settings():
     c = saved.get("cloud_parallel")
     if isinstance(c, int) and not isinstance(c, bool) and 0 <= c <= CLOUD_MAX:
         s["cloud_parallel"] = c
-    for k in ("pc", "ollama", "codex", "opencode", "cloud_spread"):
+    for k in ("pc", "ollama", "codex", "opencode", "cloud_spread", "local_only"):
         if isinstance(saved.get(k), bool):
             s[k] = saved[k]
     r = saved.get("cloud_rounds")
@@ -573,7 +583,8 @@ SETTING_NAMES = {"cloud_parallel": "Cloud jobs at once", "pc": "This PC's lane",
                  "codex": "Codex as a backup", "opencode": "OpenCode as a backup", "cloud_wait": "Wait per cloud model",
                  "cloud_after": "Wait before the cloud", "cloud_spill": "Going to the cloud sooner",
                  "cloud_spread": "Spreading cloud jobs", "cloud_rounds": "Cloud retries", "models": "Added cloud models",
-                 "chains": "Cloud chains", "local": "Local model order", "cloud_ctx": "Cloud context sizes"}
+                 "chains": "Cloud chains", "local": "Local model order", "cloud_ctx": "Cloud context sizes",
+                 "local_only": "Local only (privacy)"}
 
 
 def _history_path():
@@ -665,7 +676,7 @@ def _change_settings(changes):
         if k == "cloud_parallel":
             if isinstance(v, bool) or not isinstance(v, int) or not 0 <= v <= CLOUD_MAX:
                 raise ValueError(f"cloud jobs at once must be a whole number from 0 to {CLOUD_MAX}")
-        elif k in ("pc", "ollama", "codex", "opencode", "cloud_spread"):
+        elif k in ("pc", "ollama", "codex", "opencode", "cloud_spread", "local_only"):
             if not isinstance(v, bool):
                 raise ValueError(f"{k} must be on or off")
         elif k == "chains":
@@ -925,9 +936,11 @@ def waiting_for(job, policy, qs=None, short=False):
         what += ("; no cloud model is set up (config.json \"cloud\")" if not cloud_models(job.get("task"), policy, qs, job)
                  else ("; the cloud next" if not qs["cloud_after"] else f"; the cloud after {qs['cloud_after'] // 60} min"
                        + (f", or sooner once {qs['cloud_spill']} jobs are ahead of it for this PC" if qs["cloud_spill"] else ""))
-                 if qs["cloud_parallel"]
-                 else "; the cloud is turned off in the queue's settings")
-    if cloud_first(job, short) and qs["cloud_parallel"] and job.get("cloud_not_before", 0) <= time.time():
+                 if cloud_cap(qs)
+                 else ("; the cloud is blocked: Local only is on" + (", so this job waits until it's turned off"
+                                                                       if fits == {} or job.get("task") == "review" else "")
+                       if qs.get("local_only") else "; the cloud is turned off in the queue's settings"))
+    if cloud_first(job, short) and cloud_cap(qs) and job.get("cloud_not_before", 0) <= time.time():
         what += " (Strata's model is short of memory right now, so this job goes to the cloud first)"
     return what
 
@@ -1167,7 +1180,7 @@ def dispatch():
                 continue
             # Only while the cloud can take it soon: not for a job told to wait before its next cloud try (it would sit
             # for up to 6 hours). A full cloud lane is fine to wait for: its slots free up in minutes.
-            skip_pc = (cloud_first(job, short) and qs["cloud_parallel"] and job.get("cloud_not_before", 0) <= now
+            skip_pc = (cloud_first(job, short) and cloud_cap(qs) and job.get("cloud_not_before", 0) <= now
                        and cloud_models(job.get("task"), policy, qs, job))
             if qs["pc"] and not busy_local and job.get("not_before", 0) <= now and not skip_pc:
                 # A job that prefers Lemonade runs on Strata unless a Lemonade turn is planned (lemonade_plan).
@@ -1185,7 +1198,7 @@ def dispatch():
             if to_nas():
                 continue
             if job.get("cloud_ok") and not job.get("images") and not job.get("tools") and not job.get("cloud_given_up") \
-                    and cloud_busy < qs["cloud_parallel"] \
+                    and cloud_busy < cloud_cap(qs) \
                     and job.get("cloud_not_before", 0) <= now and (
                     job.get("fits") == {} or job.get("local_all_off") or now - job.get("created", now) >= qs["cloud_after"]
                     or spill_ready(job, waiting, qs, now) or skip_pc) \
@@ -1741,7 +1754,10 @@ def opencode_box(workdir):
 
 
 def cloud_call(model, job, text, workdir):
-    """(command, stdin text) for one cloud model."""
+    """(command, stdin text) for one cloud model. The last step before anything is sent: Local only is checked here
+    too, so the gap between run_cloud's check and the send is as short as it can be."""
+    if queue_settings().get("local_only"):
+        raise Retry(LOCAL_ONLY)
     k = backend_of(model)
     if k == "codex":
         box, real = codex_box()
@@ -2111,6 +2127,8 @@ def run_cloud(job):
         skips = cloud_skips()
         tries = [m for m in order if m not in skips]
         for model in order:
+            if queue_settings().get("local_only"):     # switched on meanwhile: send it to no other provider
+                raise Retry(LOCAL_ONLY)
             if model in skips:
                 notes.append(f"{model}: skipped (gone or rate-limited earlier)")
                 continue
@@ -2204,7 +2222,7 @@ def _run(job_id, where, model_id, think, inside_turn=None):
         if not answer:
             raise RuntimeError(EMPTY)
         if isinstance(answer, Cut) and where != "nvidia" and asked.get("cloud_ok") and not asked.get("tools") \
-                and not asked.get("images") and asked.get("task") != "review":
+                and not asked.get("images") and asked.get("task") != "review" and not queue_settings().get("local_only"):
             # Cut off locally and the cloud is allowed: let the cloud do it whole; keep this part meanwhile.
             update(job_id, status="waiting", pid=None, ran_on=None, fits={}, not_before=0, cloud_not_before=0,
                    partial_answer=str(answer)[:20000],
@@ -2237,7 +2255,7 @@ def _run(job_id, where, model_id, think, inside_turn=None):
     except Exception as e:
         err = f"{type(e).__name__}: {e}"[:500]
         if str(e) == EMPTY and where != "nvidia" and asked.get("cloud_ok") and not asked.get("tools") \
-                and not asked.get("images") and asked.get("task") != "review":
+                and not asked.get("images") and asked.get("task") != "review" and not queue_settings().get("local_only"):
             # The local model ran out of room (thinking took the budget): the cloud may take it, so hand it over.
             update(job_id, status="waiting", pid=None, ran_on=None, fits={}, not_before=0, cloud_not_before=0,
                    last_retry=f"{where}/{model_id} gave an empty answer; handed to the cloud")

@@ -1185,6 +1185,14 @@ pre .nh.first { margin-top: 0; }
   background: var(--ok); vertical-align: 1px; }
 .fresh.stale::before { background: var(--bad); }
 .fresh.loading::before { background: var(--faint); }
+.lonly { display: inline-flex; align-items: center; gap: 7px; padding: 5px 12px; border: 1px solid var(--line);
+  border-radius: 999px; background: var(--panel); color: var(--muted); font: inherit; font-size: .87rem; cursor: pointer;
+  white-space: nowrap; transition: border-color .15s, background .15s, color .15s; }
+.lonly[hidden] { display: none; }
+.lonly:hover { border-color: var(--line-2); color: var(--text); }
+.lonly svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.6; flex: none; }
+.lonly[aria-pressed="false"] .shackle { transform: translateX(2.5px) translateY(-1px); }
+.lonly[aria-pressed="true"] { border-color: rgba(230,126,0,.7); background: var(--accent-soft); color: var(--accent-text); font-weight: 600; }
 
 main.single { display: block; max-width: 1240px; }
 main[hidden] { display: none; }
@@ -1298,6 +1306,8 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
     <a href="#" data-view="queue">Queue</a><a href="#stats" data-view="stats">Stats</a><a href="#notices" data-view="notices">Notices<span class="nbadge" id="nbadge" hidden></span></a><a href="#settings" data-view="settings">Settings</a><a href="#help" data-view="help">Help</a>
   </nav>
   <div class="servers" id="servers"></div>
+  <button class="lonly" id="local-only" type="button" aria-pressed="false" hidden
+    data-tip="Privacy switch. While it's on, nothing goes to the cloud, whatever a job allows: jobs run on this PC and the home network only, and jobs that need the cloud (code reviews, jobs no local model fits) wait until it's off. A cloud call already under way finishes (its prompt has already gone); the job stops before trying another model."><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3" y="7" width="10" height="7" rx="1.5"/><path class="shackle" d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/></svg><span id="local-only-t">Local only</span></button>
   <div class="fresh loading" id="fresh">Loading…</div>
   <div id="sr" class="sr-only" aria-live="polite"></div>
 </div></header>
@@ -1554,7 +1564,21 @@ const LEMON_STATE = {idle: "no model", down: "not running", "not checked": "off"
 const LEMON_WHY = {idle: "Running, with no model loaded.", down: "Not running.", "not checked": "Off while Strata has a model: the two share this PC's GPU."};
 // Short model names for the top bar (the full id is in the tooltip): no provider path, no quant suffix.
 const shortModel = (id) => String(id || "").split("/").pop().replace(/[-_.](i?q\d[a-z0-9_]*|bf16|f16|fp8|gguf)$/i, "");
+function renderLocalOnly() {
+  const b = $("local-only"), on = !!(data.settings && data.settings.local_only);
+  b.hidden = !data.settings;
+  b.setAttribute("aria-pressed", on ? "true" : "false");
+  $("local-only-t").textContent = on ? "Local only: on" : "Local only";
+  b.setAttribute("aria-label", on ? "Local only is on: nothing goes to the cloud. Press to allow the cloud again."
+    : "Local only: press to keep every job off the cloud");
+}
+$("local-only").addEventListener("click", () => {
+  const on = !(data.settings && data.settings.local_only);
+  data.settings.local_only = on; renderLocalOnly();             // show it at once; the save confirms it
+  saveSettings({local_only: on}, on ? "Local only on: nothing goes to the cloud" : "Local only off: the cloud is allowed again");
+});
 function renderServers() {
+  renderLocalOnly();
   const box = $("servers"); box.replaceChildren();
   const strataOn = data.server === "strata", lemonOn = data.server === "lemonade";
   const st = data.strata, g = data.gate;
@@ -1619,7 +1643,8 @@ function cloudChip() {
   const prov = next ? (PROVIDER[next.split("/")[0]] || next.split("/")[0]) : "";
   const model = next ? next.split("/").pop() : "";
   let cls = "srv cloud", state;
-  if (limit === 0) { cls += " down"; state = "off"; }
+  if (data.settings && data.settings.local_only) { cls += " down"; state = "blocked: local only"; }
+  else if (limit === 0) { cls += " down"; state = "off"; }
   else if (running.length) { cls += " busy"; state = running.length + (limit ? " of " + limit : "") + " running"; }
   else if (!next) { cls += " down"; state = "every model sitting out"; }
   else { cls += " free"; state = "idle"; }
