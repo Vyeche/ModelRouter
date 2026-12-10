@@ -1037,6 +1037,39 @@ class Dashboard(unittest.TestCase):
         self.assertIn("waiting_count", state)
 
 
+    def test_lane_limits_saved_checked_and_changed_from_the_page(self):
+        import batch_queue as bq
+        self.assertEqual(bq.queue_settings(), {"cloud_parallel": 2, "pc": True, "ollama": True})   # defaults
+        with open(os.path.join(bq.jobs_dir(), "settings.json"), "w") as f:
+            f.write('{"cloud_parallel": 99, "pc": "no", "ollama": false}')       # odd values fall back
+        self.assertEqual(bq.queue_settings(), {"cloud_parallel": 2, "pc": True, "ollama": False})
+        self.assertEqual(bq.all_jobs(), [])                                      # the settings file is not a job
+        bq.set_queue_settings(cloud_parallel=0, pc=False)
+        self.assertEqual(bq.queue_settings(), {"cloud_parallel": 0, "pc": False, "ollama": False})
+        for bad in ({"cloud_parallel": bq.CLOUD_MAX + 1}, {"cloud_parallel": True}, {"pc": 1}, {"colour": "red"}):
+            with self.assertRaises(ValueError):
+                bq.set_queue_settings(**bad)
+        wf = bq.waiting_for({"fits": {}, "cloud_ok": True}, {"models": {}})
+        self.assertIn("this PC is turned off", wf)
+        self.assertIn("the cloud is turned off", wf)
+        bq.set_queue_settings(cloud_parallel=3, pc=True)
+        self.assertIn("NVIDIA after", bq.waiting_for({"fits": {}, "cloud_ok": True}, {"models": {}}))
+        # From the page: same checks as the job actions (signed in, own page, custom header).
+        status, _, cookie, _ = self.req("POST", "/login", "token=" + self.tok,
+                                        {"Content-Type": "application/x-www-form-urlencoded"})
+        jar = {"Cookie": cookie.split(";")[0]}
+        ok = dict(jar, **{"X-Batch-Dashboard": "1", "Origin": f"http://127.0.0.1:{self.port}"})
+        self.assertEqual(self.req("POST", "/api/settings", '{"cloud_parallel": 1}', jar)[0], 403)   # no custom header
+        self.assertEqual(self.req("POST", "/api/settings", '{"cloud_parallel": 1}', {"X-Batch-Dashboard": "1"})[0], 403)
+        self.assertEqual(self.req("POST", "/api/settings", '{"cloud_parallel": 9}', ok)[0], 400)
+        self.assertEqual(self.req("POST", "/api/settings", '{}', ok)[0], 400)
+        r = self.req("POST", "/api/settings", '{"cloud_parallel": 1, "pc": false}', ok)
+        self.assertEqual((r[0], json.loads(r[3])["cloud_parallel"]), (200, 1))
+        state = json.loads(self.req("GET", "/api/state", headers=jar)[3])
+        self.assertEqual(state["settings"], {"cloud_parallel": 1, "pc": False, "ollama": False})
+        self.assertEqual(state["cloud_max"], bq.CLOUD_MAX)
+
+
 class StatsLedger(unittest.TestCase):
     """cleanup() keeps a job's numbers (never its text) before deleting it; dashboard.stats() reads them."""
 

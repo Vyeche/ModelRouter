@@ -177,7 +177,8 @@ The queue sends a job there only when all of these hold:
 - nothing else from the queue is running there (one job at a time);
 - Strata is busy, or someone else holds strata-gate. A job then goes to the Ollama box instead of waiting in line, if it fits there.
 
-To keep jobs off it (for example while you benchmark it), create `~/.local/state/model-router/ollama-paused`.
+To keep jobs off it, turn it off under **Limits** on the dashboard, or (for example while you benchmark it) create
+`~/.local/state/model-router/ollama-paused`.
 Turn it off for good with `"enabled": false` in policy.json's `ollama` section. The tests set `MODEL_ROUTER_OLLAMA=off`,
 so they never reach the real Ollama box.
 
@@ -231,6 +232,10 @@ The GIF and both screenshots use demo data.
   `model-router batch list` start with the same one-line "Strata: busy, used by …" summary.
 - **Each job has a description:** one line, in the submitting model's own words, saying what the job is for. The
   MCP `submit` tool requires it; on the CLI it's `--desc`. Without one, the start of the prompt stands in (shown dimmer).
+- **Limits:** how many jobs each place may run at once. The cloud from 0 (off) to 5 (2 by default), this PC
+  (Strata and Lemonade) on or off, and the Ollama box on or off. A change applies to the next job a place starts;
+  jobs already running finish. With this PC off, jobs go to the Ollama box or the cloud (only jobs that allow it),
+  or wait until it's back on. Saved in `~/.local/state/model-router/batch/settings.json`.
 - **Buttons per job:** waiting jobs have **Run next**, **Up**, **Down** and **Cancel** (the dispatcher takes waiting
   jobs in this order, among those the loaded model can run); running jobs have **Cancel**; finished jobs have
   **Run again** (submits a copy). It never switches models.
