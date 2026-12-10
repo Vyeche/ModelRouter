@@ -1512,13 +1512,17 @@ def write_note(job, answer, where, model_id, ran_on=None, inside_turn=None):
 _GATE = None
 
 
+class NoGate(RuntimeError):
+    """strata-gate isn't installed (not: it's installed and broken)."""
+
+
 def gate():
     """strata_gate as a module: $STRATA_GATE, else strata-gate on PATH."""
     global _GATE
     if _GATE is None:
         path = os.environ.get("STRATA_GATE") or shutil.which("strata-gate")
         if not path or not os.path.exists(path):
-            raise RuntimeError("strata-gate is not installed here")
+            raise NoGate("strata-gate is not installed here")
         loader = importlib.machinery.SourceFileLoader("strata_gate", os.path.realpath(path))
         spec = importlib.util.spec_from_loader("strata_gate", loader)
         mod = importlib.util.module_from_spec(spec)
@@ -1549,7 +1553,7 @@ def reader():
     Strata or Lemonade don't need the gate (#93)."""
     try:
         return gate()
-    except RuntimeError:
+    except NoGate:                # only when it's missing: one that's installed but broken still stops the job
         return _Plain
 
 

@@ -393,8 +393,16 @@ class NoGate(unittest.TestCase):
 
     def test_files_are_read_and_an_added_server_answers_without_the_gate(self):
         bq = self.bq
-        with self.assertRaises(RuntimeError):
+        with self.assertRaises(bq.NoGate):
             bq.gate()
+        broken = os.path.join(self.tmp, "broken-gate")
+        with open(broken, "w") as f:
+            f.write("raise RuntimeError('broken')\n")
+        os.environ["STRATA_GATE"] = broken
+        with self.assertRaises(RuntimeError):                  # installed but broken: never quietly skipped
+            bq.reader()
+        os.environ["STRATA_GATE"] = os.path.join(self.tmp, "no-such-gate")
+        bq._GATE = None
         g = bq.reader()
         note = os.path.join(self.tmp, "note.txt")
         with open(note, "w") as f:
