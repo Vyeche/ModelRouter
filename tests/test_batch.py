@@ -465,6 +465,52 @@ class BatchUnits(unittest.TestCase):
         self.assertGreater(j["cloud_not_before"], time.time() + 500)
         self.assertIn("cloud unavailable", j["last_retry"])
 
+    def test_local_only_keeps_every_job_off_the_cloud(self):
+        bq = self.bq
+        policy = json.load(open(os.path.join(ROOT, "policy.json")))
+        policy["cloud"] = {"default": ["nvidia/vendor-a"]}
+        pj = os.path.join(self.tmp, "policy.json")
+        with open(pj, "w") as f:
+            json.dump(policy, f)
+        self.mr.POLICY = pj
+        omp = os.path.join(self.tmp, "omp")
+        with open(omp, "w") as f:
+            f.write(FAKE_OMP)
+        os.chmod(omp, 0o755)
+        log = os.path.join(self.tmp, "omp.log")
+        os.environ.update(MODEL_ROUTER_OMP=omp, FAKE_OMP_LOG=log)
+        self.assertFalse(bq.queue_settings()["local_only"])
+        bq.set_queue_settings(local_only=True)
+        qs = bq.queue_settings()
+        self.assertTrue(qs["local_only"])
+        self.assertEqual(bq.cloud_cap(qs), 0)
+        self.assertEqual(qs["cloud_parallel"], bq.CLOUD_PARALLEL)          # the Limits number is kept for later
+        with self.assertRaises(ValueError):
+            bq.set_queue_settings(local_only="yes")
+        review = {"cloud_ok": True, "fits": {}, "task": "review"}
+        self.assertIn("Local only is on, so this job waits", bq.waiting_for(review, policy, qs))
+        self.assertIn("blocked: Local only", bq.waiting_for({"cloud_ok": True, "fits": {"iq3s": 80}}, policy, qs))
+        self.assertFalse(bq.cloud_first({"cloud_ok": True}, True) and bq.cloud_cap(qs))
+        # A cloud worker that starts (or reaches its next model) while it's on sends nothing and goes back to waiting.
+        self.job(cloud_ok=True, fits={}, task="reasoning")
+        self.bq._run("a" * 12, "nvidia", "", False)
+        j = self.bq.load("a" * 12)
+        self.assertEqual(j["status"], "waiting")
+        self.assertIn("Local only", j["last_retry"])
+        self.assertFalse(os.path.exists(log) and open(log).read().strip())    # omp was never started
+        # Guided mode's cloud reviewer refuses too.
+        import guided_run
+        old = guided_run.CLOUD_REVIEWER
+        guided_run.CLOUD_REVIEWER = "nvidia/vendor-a"
+        try:
+            with self.assertRaises(RuntimeError) as e:
+                guided_run.ask_cloud([{"content": "s"}, {"content": "u"}])
+            self.assertIn("Local only", str(e.exception))
+        finally:
+            guided_run.CLOUD_REVIEWER = old
+        bq.set_queue_settings(local_only=False)
+        self.assertEqual(bq.cloud_cap(bq.queue_settings()), bq.CLOUD_PARALLEL)
+
     def test_chain_waits_then_fails_with_its_parent(self):
         bq = self.bq
         self.job(id="b" * 12, status="running", pid=os.getpid())
@@ -1618,7 +1664,7 @@ class Dashboard(unittest.TestCase):
 
     def test_lane_limits_saved_checked_and_changed_from_the_page(self):
         import batch_queue as bq
-        D = {"cloud_parallel": 2, "pc": True, "ollama": True, "codex": False, "opencode": False, "cloud_wait": 300, "chains": {}, "models": [], "local": {}, "cloud_after": bq.CLOUD_AFTER_S, "cloud_spread": True, "cloud_rounds": 3, "cloud_spill": 3, "cloud_ctx": {}}
+        D = {"cloud_parallel": 2, "pc": True, "ollama": True, "codex": False, "opencode": False, "cloud_wait": 300, "chains": {}, "models": [], "local": {}, "cloud_after": bq.CLOUD_AFTER_S, "cloud_spread": True, "cloud_rounds": 3, "cloud_spill": 3, "cloud_ctx": {}, "local_only": False}
         self.assertEqual(bq.queue_settings(), D)   # defaults
         with open(os.path.join(bq.jobs_dir(), "settings.json"), "w") as f:
             f.write('{"cloud_parallel": 99, "pc": "no", "ollama": false}')       # odd values fall back
