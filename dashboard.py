@@ -588,7 +588,7 @@ main { max-width: 1240px; margin: 0 auto; padding: 24px 24px 64px; display: grid
   grid-template-columns: minmax(0, 1fr) 340px; align-items: start; }
 @media (max-width: 960px) { main { grid-template-columns: minmax(0, 1fr); } aside { position: static; } .top { position: static; } }
 @media (max-width: 640px) {
-  .srv.strata .m, .srv.cloud .m { display: none; } .top-in { gap: 10px 16px; padding: 12px 16px; } main { padding: 16px 16px 48px; }
+  .srv .m { display: none; } .top-in { gap: 10px 16px; padding: 12px 16px; } main { padding: 16px 16px 48px; }
   .servers { order: 3; flex-basis: 100%; } .fresh { margin-left: auto; }
 }
 
@@ -703,14 +703,29 @@ pre { margin: 0; padding: 12px 14px; background: var(--bg); border: 1px solid va
 .limits select:disabled { opacity: .5; cursor: progress; }
 .limits select.off { color: var(--muted); }
 .lim-note { margin: 10px 0 0; }
-aside { display: grid; grid-template-columns: minmax(0, 1fr); gap: 24px; position: sticky; top: 76px; min-width: 0;
-  max-height: calc(100vh - 92px); overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--line-2) transparent; }
+.skips-line { margin: 8px 0 0; color: var(--bad-text); }
+details.more { margin-top: 12px; border-top: 1px solid var(--line); padding-top: 10px; }
+details.more > summary { cursor: pointer; font-size: .84rem; color: var(--muted); list-style: none; display: flex; align-items: center; gap: 6px; }
+details.more > summary::-webkit-details-marker { display: none; }
+details.more > summary::before { content: ""; width: 6px; height: 6px; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor;
+  transform: rotate(-45deg); transition: transform .2s cubic-bezier(.16,1,.3,1); margin: 0 2px; }
+details.more[open] > summary::before { transform: rotate(45deg); }
+details.more > summary:hover { color: var(--text); }
+details.more[open] > summary { margin-bottom: 10px; }
+.cloud-list li { align-items: baseline; }
+.cloud-list .cm { min-width: 0; overflow-wrap: anywhere; }
+.cloud-list .prov { color: var(--faint); font: .76rem var(--mono); }
+.cloud-list .mono { white-space: normal; overflow: visible; }
+.cloud-list li.out .mono { color: var(--muted); text-decoration: line-through; text-decoration-color: var(--faint); }
+aside { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; align-content: start; position: sticky; top: calc(var(--head-h, 66px) + 16px); min-width: 0;
+  max-height: calc(100dvh - var(--head-h, 66px) - 32px); overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--line-2) transparent; }
 .box { border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); padding: 14px 16px; }
 .box h2 { margin-bottom: 8px; }
 .bars { display: grid; gap: 10px; }
 .bar-top { display: flex; justify-content: space-between; gap: 8px; font-size: .84rem; }
 .bar-top .mono { color: var(--text); }
-.bar-top .c { color: var(--muted); font-variant-numeric: tabular-nums; }
+.bar-top .c { color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.bar-top .mono { min-width: 0; overflow-wrap: anywhere; }
 .track { height: 6px; background: var(--panel-2); border-radius: 3px; margin-top: 5px; overflow: hidden; }
 .fill { height: 100%; background: var(--wait); border-radius: 3px; transition: width .25s ease-out; }
 .loaded .fill { background: var(--accent); }
@@ -733,6 +748,7 @@ aside { display: grid; grid-template-columns: minmax(0, 1fr); gap: 24px; positio
 .srv .state { font-weight: 600; }
 .srv .c { color: var(--muted); font-variant-numeric: tabular-nums; }
 .srv .sep { width: 1px; height: 14px; background: var(--line-2); }
+@media (max-width: 1439px) { .srv .m, .srv .sep.m { display: none; } }
 .srv.free { border-color: rgba(108,199,136,.45); background: var(--ok-soft); }
 .srv.free .dot { background: var(--ok); }
 .srv.down { border-color: rgba(240,122,110,.45); }
@@ -905,8 +921,22 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
     <div class="jobs" id="jobs" role="tabpanel"><div class="empty">Loading jobs…</div></div>
   </section>
   <aside>
+    <div class="box" id="wpm-box" hidden>
+      <h2>Waiting per model <button class="info" type="button" id="wpm-info" data-tip="Waiting jobs that need a model other than the loaded one. The queue switches only for its own batched Lemonade turn; for another Strata model, a chat can switch with strata-pilot's switch_model." aria-label="About Waiting per model: Waiting jobs that need a model other than the loaded one. The queue switches only for its own batched Lemonade turn; for another Strata model, a chat can switch with strata-pilot's switch_model."><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M8 7.2v4M8 4.9v.1"/></svg></button></h2>
+      <div class="bars" id="bars"></div>
+    </div>
     <div class="box">
-      <h2>Limits <button class="info" type="button" data-tip="How many jobs each place may run at the same time. A change applies to the next job a place starts; jobs already running finish." aria-label="About Limits: How many jobs each place may run at the same time. A change applies to the next job a place starts; jobs already running finish."><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M8 7.2v4M8 4.9v.1"/></svg></button></h2>
+      <h2>Strata activity <button class="info" type="button" data-tip="Everything that used Strata: batch jobs, AI Git Bot reviews, other relay clients and model switches. Strata answers one at a time; the rest wait their turn." aria-label="About Strata activity: Everything that used Strata: batch jobs, AI Git Bot reviews, other relay clients and model switches. Strata answers one at a time; the rest wait their turn."><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M8 7.2v4M8 4.9v.1"/></svg></button></h2>
+      <div id="gate-tl"></div>
+      <details class="more" id="gate-more">
+        <summary id="gate-sum">In line and recent turns</summary>
+        <ul class="list" id="gate-now"></ul>
+        <h3 class="h">Recent turns</h3>
+        <ul class="list" id="gate-recent"></ul>
+      </details>
+    </div>
+    <div class="box">
+      <h2>Limits <button class="info" type="button" data-tip="How many jobs each place may run at the same time. A change applies to the next job a place starts; jobs already running finish. The cloud only takes jobs whose sender allowed it (cloud_ok), when no local model fits them or they have waited 5 minutes." aria-label="About Limits: How many jobs each place may run at the same time. A change applies to the next job a place starts; jobs already running finish. The cloud only takes jobs whose sender allowed it (cloud_ok), when no local model fits them or they have waited 5 minutes."><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M8 7.2v4M8 4.9v.1"/></svg></button></h2>
       <div class="limits">
         <label for="lim-cloud">Cloud</label><select id="lim-cloud" data-k="cloud_parallel"></select>
         <label for="lim-pc">This PC <span class="faint-note">Strata, Lemonade</span></label>
@@ -915,29 +945,11 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
         <select id="lim-ollama" data-k="ollama" hidden><option value="1">1 at a time</option><option value="0">Off</option></select>
       </div>
       <p class="side lim-note" id="lim-note" hidden></p>
-    </div>
-    <div class="box">
-      <h2>Strata activity <button class="info" type="button" data-tip="Every turn on Strata, from any caller. Strata answers one at a time, so this shows who had it and who waited." aria-label="About Strata activity: Every turn on Strata, from any caller. Strata answers one at a time, so this shows who had it and who waited."><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M8 7.2v4M8 4.9v.1"/></svg></button></h2>
-      <p class="side" style="margin-bottom:10px">Everything that used Strata: batch jobs, AI Git Bot reviews, other relay
-        clients and model switches. Strata answers one at a time; the rest wait their turn.</p>
-      <ul class="list" id="gate-now"></ul>
-      <h3 class="h" style="margin-top:16px">Last hour</h3>
-      <div id="gate-tl"></div>
-      <h3 class="h">Recent turns</h3>
-      <ul class="list" id="gate-recent"></ul>
-    </div>
-    <div class="box">
-      <h2>Waiting per model <button class="info" type="button" data-tip="Waiting jobs that need a model other than the loaded one. The queue switches only for its own batched Lemonade turn; for another Strata model, a chat can switch with strata-pilot's switch_model." aria-label="About Waiting per model: Waiting jobs that need a model other than the loaded one. The queue switches only for its own batched Lemonade turn; for another Strata model, a chat can switch with strata-pilot's switch_model."><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M8 7.2v4M8 4.9v.1"/></svg></button></h2>
-      <p class="sub" id="rule"></p>
-      <div class="bars" id="bars"></div>
-    </div>
-    <div class="box">
-      <h2>Cloud <button class="info" type="button" data-tip="Cloud models, in the order they are tried, for jobs submitted with cloud_ok. A model that just failed sits out for a while under Skipped for now." aria-label="About Cloud: Cloud models, in the order they are tried, for jobs submitted with cloud_ok. A model that just failed sits out for a while under Skipped for now."><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M8 7.2v4M8 4.9v.1"/></svg></button></h2>
-      <p class="side" style="margin-bottom:10px">Only for jobs whose sender allowed the cloud (<code>cloud_ok</code>),
-        when no local model fits them or they have waited 5 minutes. Tried in this order:</p>
-      <ol class="list" id="cloud"></ol>
-      <h3 class="h" style="margin-top:14px">Skipped for now</h3>
-      <ul class="list" id="skips"></ul>
+      <p class="side skips-line" id="skips" hidden></p>
+      <details class="more" id="cloud-more">
+        <summary id="cloud-sum">Cloud models, tried in order</summary>
+        <ol class="list cloud-list" id="cloud"></ol>
+      </details>
     </div>
   </aside>
 </main>
@@ -1035,7 +1047,10 @@ function until(t) {
 }
 
 let lastStrataState = null;
-const LEMON_STATE = {idle: "idle, no model loaded", down: "not running", "not checked": "off while Strata has a model"};
+const LEMON_STATE = {idle: "no model", down: "not running", "not checked": "off"};
+const LEMON_WHY = {idle: "Running, with no model loaded.", down: "Not running.", "not checked": "Off while Strata has a model: the two share this PC's GPU."};
+// Short model names for the top bar (the full id is in the tooltip): no provider path, no quant suffix.
+const shortModel = (id) => String(id || "").split("/").pop().replace(/[-_.](i?q\d[a-z0-9_]*|bf16|f16|fp8|gguf)$/i, "");
 function renderServers() {
   const box = $("servers"); box.replaceChildren();
   const strataOn = data.server === "strata", lemonOn = data.server === "lemonade";
@@ -1063,10 +1078,11 @@ function renderServers() {
         (g ? "Its turns go through strata-gate, so everyone else waits. " : "") + (data.detail || "")},
     el("span", {class: "dot"}), "Strata", el("span", {class: "sep"}), el("span", {class: "state", text: state}),
     extra.length ? el("span", {class: "c", text: extra.join(" · ")}) : null,
-    strataOn ? el("span", {class: "sep m"}) : null, strataOn ? el("b", {class: "m", text: data.model_id}) : null));
+    strataOn ? el("span", {class: "sep m"}) : null, strataOn ? el("b", {class: "m", text: shortModel(data.model_id), title: data.model_id}) : null));
   box.append(el("div", {class: "srv lemon" + (lemonOn ? " on" : ""),
-      title: "Lemonade: the second local model server, used when the job's best model is one it can load."}, el("span", {class: "dot"}),
-    "Lemonade", lemonOn ? el("b", {text: data.model_id}) : el("span", {class: "c", text: LEMON_STATE[data.lemonade] || "no model loaded"})));
+      title: "Lemonade: the second local model server, used when the job's best model is one it can load. " +
+        (lemonOn ? "Loaded: " + data.model_id : LEMON_WHY[data.lemonade] || "")}, el("span", {class: "dot"}),
+    "Lemonade", lemonOn ? el("b", {text: shortModel(data.model_id)}) : el("span", {class: "c", text: LEMON_STATE[data.lemonade] || "no model"})));
   const nas = data.nas;
   if (nas) {
     const name = (nas.loaded || [])[0], on = !!name && !nas.paused && !nas.off;
@@ -1080,7 +1096,7 @@ function renderServers() {
       nas.loaded == null ? el("span", {class: "c", text: "not answering"}) :
         nas.paused ? el("span", {class: "c", text: "paused"}) :
         nas.off ? el("span", {class: "c", text: "off"}) :
-        name ? el("b", {text: name}) : el("span", {class: "c", text: "no model loaded"})));
+        name ? el("b", {text: shortModel(name), title: name}) : el("span", {class: "c", text: "no model"})));
   }
   box.append(cloudChip());
   if (data.model_id && !data.loaded_key)
@@ -1110,8 +1126,10 @@ function cloudChip() {
         (waiting ? waiting + " waiting job" + (waiting > 1 ? "s allow" : " allows") + " the cloud." : "")},
     el("span", {class: "dot"}), "Cloud", el("span", {class: "sep"}), el("span", {class: "state", text: state}),
     next && limit !== 0 ? el("span", {class: "sep m"}) : null,
-    next && limit !== 0 ? el("b", {class: "m", text: (prov ? prov + " · " : "") + model}) : null);
+    next && limit !== 0 ? el("b", {class: "m", text: prov || model}) : null);
 }
+new ResizeObserver(([e]) => document.documentElement.style.setProperty("--head-h", Math.round(e.borderBoxSize[0].blockSize) + "px"))
+  .observe(document.querySelector(".top"));
 function counts() {
   const c = {active: 0, finished: 0, all: data.jobs.length};
   for (const j of data.jobs) OPEN.has(j.status) ? c.active++ : c.finished++;
@@ -1437,7 +1455,9 @@ function renderGate() {
   const nowBox = $("gate-now"), tl = $("gate-tl"), recent = $("gate-recent");
   nowBox.replaceChildren(); tl.replaceChildren(); recent.replaceChildren();
   const g = data.gate;
-  if (!g) { nowBox.append(el("li", {class: "side", text: "strata-gate isn't installed here, so turns can't be shown."})); return; }
+  if (!g) { tl.append(el("p", {class: "side", text: "strata-gate isn't installed here, so turns can't be shown."})); $("gate-more").hidden = true; return; }
+  const inLine = g.now.filter(q => q.doing !== "using").length;
+  $("gate-sum").textContent = (inLine ? inLine + " in line · " : "") + "recent turns";
   if (!g.now.length) nowBox.append(el("li", {class: "side", text: "Nobody is using Strata right now."}));
   // Each caller keeps its own colour (as in the legend); who has Strata is said in words, not by colour.
   const holding = g.now.filter(q => q.doing === "using"), queued = g.now.filter(q => q.doing !== "using");
@@ -1553,12 +1573,12 @@ function renderSide() {
   renderLimits();
   renderGate();
   const anyWaiting = Object.keys(data.per_model).length > 0;
-  $("rule").textContent = anyWaiting ? data.batch_rule || "" : "";
-  $("rule").hidden = !anyWaiting;
-  $("rule").closest(".box").title = anyWaiting ? "" : data.batch_rule || "";
+  $("wpm-box").hidden = !anyWaiting;
+  const wtip = "Waiting jobs that need a model other than the loaded one. " + (data.batch_rule ? data.batch_rule + " " : "") +
+    "The queue switches only for its own batched Lemonade turn; for another Strata model, a chat can switch with strata-pilot's switch_model.";
+  $("wpm-info").dataset.tip = wtip; $("wpm-info").setAttribute("aria-label", "About Waiting per model: " + wtip);
   const bars = $("bars"); bars.replaceChildren();
   const entries = Object.entries(data.per_model).sort((a, b) => b[1] - a[1]);
-  if (!entries.length) bars.append(el("p", {class: "side", text: "No job is waiting for a particular model."}));
   const max = Math.max(1, ...entries.map(e => e[1]));
   for (const [k, n] of entries) {
     const loaded = k === data.loaded_key;
@@ -1568,11 +1588,16 @@ function renderSide() {
       el("div", {class: "track"}, el("div", {class: "fill", style: "width:" + (100 * n / max) + "%"}))));
   }
   const cloud = $("cloud"); cloud.replaceChildren();
-  for (const m of data.cloud_order) cloud.append(el("li", {}, el("span", {class: "mono", text: m})));
-  const skips = $("skips"); skips.replaceChildren();
-  const s = Object.entries(data.cloud_skips);
-  if (!s.length) skips.append(el("li", {class: "side", text: "None. Every cloud model is in the rotation."}));
-  for (const [m, t] of s) skips.append(el("li", {}, el("span", {class: "mono", text: m}), el("span", {class: "t", text: "back in " + until(t)})));
+  for (const m of data.cloud_order) {
+    const cut = m.lastIndexOf("/"), out = m in data.cloud_skips;
+    cloud.append(el("li", {class: out ? "out" : ""}, el("span", {class: "cm"},
+      el("span", {class: "prov", text: cut > 0 ? m.slice(0, cut + 1) : ""}), el("span", {class: "mono", text: m.slice(cut + 1)})),
+      out ? el("span", {class: "t warn", text: "back in " + until(data.cloud_skips[m])}) : null));
+  }
+  $("cloud-sum").textContent = "Cloud models, tried in order · " + data.cloud_order.length;
+  const s = Object.entries(data.cloud_skips), skips = $("skips");
+  skips.hidden = !s.length;
+  skips.textContent = s.length ? "Sitting out for now: " + s.map(([m, t]) => m.split("/").pop() + " (back in " + until(t) + ")").join(", ") : "";
 }
 
 // Two kinds of message share the banner: a failed refresh (cleared by the next good one) and a failed action
