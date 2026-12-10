@@ -598,6 +598,39 @@ class BatchUnits(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             tb.Server("web")
 
+    def test_sender_can_ask_for_a_model_and_hears_when_the_dashboard_changes_it(self):
+        bq = self.bq
+        os.environ["MODEL_ROUTER_BATCH_POLL"] = "0"
+        orig = bq.ensure_dispatcher
+        bq.ensure_dispatcher = lambda: None
+        self.addCleanup(lambda: setattr(bq, "ensure_dispatcher", orig))
+        old_kc = bq.known_cloud_models
+        bq.known_cloud_models = lambda policy, qs=None: ["nvidia/vendor/big"]
+        self.addCleanup(lambda: setattr(bq, "known_cloud_models", old_kc))
+        cloud = "nvidia/vendor/big"
+        before = len(bq.all_jobs())
+        for kw in ({"model": cloud},                          # a cloud model needs cloud_ok
+                   {"model": "someone/else", "cloud_ok": True},              # not set up here
+                   {"model": cloud, "cloud_ok": True, "tools": "web"}):
+            with self.assertRaises(ValueError):
+                bq.submit("Refactor this python function", "unit", **kw)
+        self.assertEqual(len(bq.all_jobs()), before)                        # refused before anything was queued
+        j = bq.submit("Refactor this python function", "unit", cloud_ok=True, model=cloud)
+        self.assertEqual((j["status"], j["fits"], j["cloud_first"]), ("waiting", {}, cloud))
+        self.assertIsNone(j.get("cloud_ok_by"))
+        self.assertIn("as its sender asked", bq.describe(j))
+        j = bq.set_model(j["id"], "")                                      # the dashboard puts it back to automatic
+        self.assertNotIn("as its sender asked", bq.describe(j))
+        j = bq.submit("Refactor this python function", "unit", model="iq3s")
+        self.assertEqual((list(j["fits"]), j["override"]["by"]), (["iq3s"], "its sender"))
+        j = bq.set_model(j["id"], cloud, allow_cloud=True)
+        text = bq.describe(j)
+        self.assertIn(f"model set to {cloud} on the dashboard", text)
+        self.assertIn("the cloud was allowed by the person at the dashboard", text)
+        for x in bq.all_jobs():
+            if x.get("who") == "unit" and x["status"] in bq.OPEN:
+                bq.cancel(x["id"])
+
     def test_tools_jobs_run_on_strata_only_and_never_mix_web_with_private_data(self):
         bq = self.bq
         pol = bq._policy()
@@ -1282,7 +1315,7 @@ class Dashboard(unittest.TestCase):
                      "fits": {"iq3s": True, "lemonade-x": False}, "cloud_ok": False, "not_before": now + 999})
             j = bq.set_model("aaaaaaaaaaaa", "lemonade-x")
             self.assertEqual(j["fits"], {"lemonade-x": False})
-            self.assertEqual(j["override"], {"model": "lemonade-x", "where": "lemonade"})
+            self.assertEqual(j["override"], {"model": "lemonade-x", "where": "lemonade", "by": "the dashboard"})
             self.assertEqual(j["not_before"], 0)                         # tries again now
             with self.assertRaises(ValueError):
                 bq.set_model("aaaaaaaaaaaa", "nvidia/vendor/big")     # the sender didn't allow the cloud

@@ -61,7 +61,7 @@ def tool_submit(args):
                     images=[str(p) for p in (args.get("image_paths") or [])], max_tokens=args.get("max_tokens"),
                     cloud_ok=bool(args.get("cloud_ok")), description=args.get("description"),
                     continue_from=args.get("continue_from") or None, task=args.get("task") or None,
-                    tools=args.get("tools") or None)
+                    tools=args.get("tools") or None, model=args.get("model") or None)
     if job["status"] not in bq.OPEN:
         return bq.describe(job)
     task = f" Guessed task: {job['task']} ({job.get('why')})." if job.get("task") else ""
@@ -109,7 +109,8 @@ TOOLS = [
                      "any server, by any caller), submit a new job with continue_from set to that job's id. "
                      "With tools set, the model may call one group of read-only tools while it works (web: search "
                      "and read pages; gitea: read the Public org's repos). Such jobs run on Strata only, and never "
-                     "change anything."),
+                     "change anything. To ask for one model, set model; the person at the dashboard can still "
+                     "change it, and result says so."),
      "inputSchema": {"type": "object", "properties": {
          "prompt": {"type": "string", "description": "The job, fully self-contained (the model can't see your context)."},
          "description": {"type": "string", "maxLength": 140,
@@ -122,6 +123,12 @@ TOOLS = [
          "file_paths": {"type": "array", "items": {"type": "string"}, "description": "Local text files to include."},
          "max_tokens": {"type": "integer", "minimum": 1, "maximum": 32000, "description": "Answer length cap."},
          "cloud_ok": {"type": "boolean", "description": "Allow NVIDIA/OpenRouter (the prompt and files leave this PC). Default false."},
+         "model": {"type": "string", "maxLength": 200,
+                   "description": ("Only to ask for one model: a local one by its lab key (for example iq3s; it still "
+                                   "runs only once it is loaded, never a swap) or a cloud one set up here (for example "
+                                   "nvidia/vendor/name; needs cloud_ok, and the rest of the cloud chain follows if it "
+                                   "fails). Refused before queueing if it breaks the rules (reviews never local, tools "
+                                   "on Strata only, images never to the cloud).")},
          "task": {"type": "string", "enum": list(bq.TASKS_YOU_CAN_NAME),
                   "description": ("Only when the automatic guess would be wrong (short prompts with no files are "
                                   "already guessed as chat). 'chat' = a quick everyday answer (rewording, a short "
