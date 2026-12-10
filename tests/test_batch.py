@@ -272,6 +272,7 @@ class BatchE2E(unittest.TestCase):
             self.assertIn(flag, calls[0]["args"])          # nothing of omp's agent setup comes along
         self.assertTrue(calls[0]["args"][calls[0]["args"].index("--system-prompt") + 1].startswith("You are a careful assistant"))
         self.assertIn("@\u200b/etc/hostname", calls[0]["prompt"])   # omp must not attach local files
+        self.assertIn("never report it", __import__("batch_queue").AT_NOTE)   # and the model is told it is ours
         self.assertNotEqual(calls[0]["cwd"], os.getcwd())
         skips = json.load(open(os.path.join(self.tmp, "jobs", "cloud-skip.json")))
         self.assertIn("nvidia/gone-model", skips)
