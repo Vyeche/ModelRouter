@@ -28,5 +28,9 @@
       "opencode": ["opencode/opencode/deepseek-v4.1-flash-free"]
     }
   },
+  "providers": [
+    {"id": "lm-studio", "name": "LM Studio", "base_url": "http://192.168.1.50:1234/v1", "models": ["qwen2.5-7b-instruct"], "on": true}
+  ],
+  "_providers": "Usually set up on the dashboard's Settings page (Providers), which writes this list. An OpenAI-style server: base_url ends in /v1; api_key is optional. An address on this PC, the home network or Tailscale is local; any other must be https and only gets jobs that allow the cloud.",
   "_cloud": "Cloud models for jobs sent with cloud_ok; none are set up unless you list them here. models: per task (or default), tried in order, run through omp, which keeps your API keys (set them up in omp first). backups: tried after those when turned on under Limits on the dashboard. codex/default uses your own signed-in Codex CLI (codex login), inside a bubblewrap box (bwrap must be installed); codex/<model> picks a model. opencode/<provider>/<model> runs OpenCode in a bubblewrap box on its own private server, with read-only tools that see only an empty folder and no sign-in (its free models need none). Each CLI keeps its own sign-in; ModelRouter never sees it."
 }
