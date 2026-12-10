@@ -64,7 +64,7 @@ def tool_submit(args):
                     cloud_ok=bool(args.get("cloud_ok")), description=args.get("description"),
                     continue_from=args.get("continue_from") or None, task=args.get("task") or None,
                     tools=args.get("tools") or None, model=args.get("model") or None,
-                    difficulty=args.get("difficulty") or None)
+                    difficulty=args.get("difficulty") or None, combine=bool(args.get("combine")))
     if job["status"] not in bq.OPEN:
         return bq.describe(job)
     task = f" Guessed task: {job['task']} ({job.get('why')})." if job.get("task") else ""
@@ -74,6 +74,10 @@ def tool_submit(args):
     chain = (f" It continues job {job['continue_from']} (step {job.get('step')}): that job's handoff note and answer "
              f"go before your prompt." + (" It named no files, so it gets that job's files again." if job.get("files_inherited") else "")
              if job.get("continue_from") else "")
+    if job.get("combine") == "check":
+        chain = (f" It is a combined job: job {job['other_than']} writes a first draft, then a different model checks "
+                 f"it against the task and writes the final answer. Collect only this one. Mark both when you have "
+                 f"checked the result, so the queue learns whether combining helps.")
     room = bq.provider_room(job) if bq.provider_job_ok(job) else ""
     return (f"Queued as job {job['id']}, waiting for {job.get('waiting_for')}.{task}{chain} Keep working; collect it "
             f"with result (job_id {job['id']})." + (" " + room if room else ""))
@@ -134,6 +138,12 @@ TOOLS = [
                                          "batch dashboard so you can see what each job does.")},
          "yesno": {"type": "boolean", "description": "Answer yes/no plus one short line."},
          "think": {"type": "boolean", "description": "Turn thinking on (slower; for harder jobs)."},
+         "combine": {"type": "boolean",
+                     "description": "Two models instead of one: one writes a first draft, then a different model "
+                                    "checks it against the task and writes the final answer. Slower and uses two "
+                                    "jobs of your limit; for hard jobs where one model's answer is not enough. Each "
+                                    "step goes only where the job would be allowed anyway (the cloud only with "
+                                    "cloud_ok). Not with tools, yesno or model."},
          "difficulty": {"type": "string", "enum": list(mr.DIFFICULTIES),
                         "description": "How hard the job is, when you know better than the queue's guess: easy = "
                                        "rewording, a short list, a quick fact; hard = an audit, a root-cause hunt, "

@@ -2211,6 +2211,40 @@ class StatsLedger(unittest.TestCase):
         self.assertEqual(bq.stats_line({"id": "a" * 12, "prompt": "Reword this: hello there.", "task": "chat"})["difficulty"], "easy")
         self.assertIsNone(bq.stats_line({"id": "a" * 12})["difficulty"])
 
+    def test_a_combined_job_is_a_draft_and_a_check_by_a_different_model(self):
+        import batch_queue as bq, mcp_server
+        check = bq.submit("Explain how the backup rotation works.", who="combo", description="Explain rotation",
+                          cloud_ok=True, combine=True)
+        draft = bq.load(check["other_than"])
+        self.assertEqual((check["combine"], draft["combine"], draft["combine_check"]), ("check", "draft", check["id"]))
+        self.assertEqual((check["continue_from"], check["prompt"], check["cloud_ok"]), (draft["id"], bq.COMBINE_ASK, True))
+        self.assertTrue(draft["description"].startswith("First draft: "))
+        self.assertEqual(check["description"], "Explain rotation")
+        self.assertIn("this is the first draft", bq.describe(draft))
+        self.assertIn(f"job {draft['id']} wrote a first draft", bq.describe(check))
+        self.assertEqual((bq.stats_line(draft)["combine"], bq.stats_line(check)["combine"]), ("draft", "check"))
+        for bad in ({"tools": "web"}, {"yesno": True}, {"model": "iq3s"}):
+            with self.assertRaises(ValueError):
+                bq.submit("x", who="combo", description="d", combine=True, **bad)
+        # a draft that can't be queued comes back as it is, with no second job
+        before = len(bq.all_jobs())
+        lone = bq.submit("Explain how the backup rotation works.", who="combo", description="d", combine=True)
+        self.assertEqual((lone["status"], lone.get("combine"), len(bq.all_jobs())), ("failed", None, before + 1))
+        # the checking step never goes to the model that wrote the draft, until ten minutes pass with no other
+        now = time.time()
+        bq.update(draft["id"], status="done", finished=now, ran_on={"server": "strata", "model": "Big-Model"}, answer="a")
+        self.assertTrue(bq.same_as_draft(check, "strata", "big-model", now))
+        self.assertFalse(bq.same_as_draft(check, "strata", "other", now))
+        self.assertFalse(bq.same_as_draft(check, "ollama", "big-model", now))
+        self.assertFalse(bq.same_as_draft(check, "strata", "big-model", now + bq.COMBINE_WAIT_S + 1))
+        self.assertFalse(bq.same_as_draft(draft, "strata", "big-model", now))
+        self.assertFalse(bq.same_as_draft(dict(check, other_than="0" * 12), "strata", "big-model", now))
+        r = mcp_server.call_tool("submit", {"prompt": "Explain the plan.", "description": "d", "cloud_ok": True, "combine": True})
+        self.assertIn("It is a combined job", r["content"][0]["text"])
+        for j in bq.all_jobs():
+            if j.get("who") in ("combo",) and j.get("status") in bq.OPEN:
+                bq.cancel(j["id"])
+
     def test_a_job_from_an_older_connector_gets_its_level_when_it_runs(self):
         import batch_queue as bq, secrets
         j = {"id": secrets.token_hex(6), "who": "t", "prompt": "Reword this: hello there.", "files": [], "images": [],

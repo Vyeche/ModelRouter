@@ -222,6 +222,12 @@ Lab scores say how a model did on tests. The queue also keeps how it did on your
   at first), the same rule covers this PC: when the model loaded here has 5 or more marks averaging under 4 for
   one kind of job at one level, such jobs that already have `cloud_ok` go to the cloud at once. It uses more of
   the cloud allowance. Jobs without `cloud_ok`, with images or tools, or with a named model are never moved.
+- **Two models on one job.** `combine` in `submit` (`--combine` in the terminal) makes two jobs: one model writes a
+  first draft, then a different model checks it against the task and writes the final answer. You collect the
+  second job. Each step goes only where the job would be allowed anyway (the cloud only with `cloud_ok`), and each
+  counts against the limits. If no other model is free within 10 minutes, the same model checks its own draft.
+  It is slower, so it is for hard jobs, and only when asked: not with tools, yes/no jobs or a named model. Mark
+  both jobs so the numbers can show whether combining helps.
 - **Marks steer the helper lanes.** A helper model (the Ollama box, a spare server) whose marks for one kind of
   job average under 4 of 10, over at least 5 jobs in the last 30 days, stops getting that kind of job while another
   model can take it. A job that has waited 15 minutes may go to it anyway. A notice says when that starts, and `field-stats` shows it as `held_back`. Marks never make
