@@ -345,13 +345,70 @@ def runnable_here(job, state, policy, fallback=False):  # noqa: D401
     return None
 
 
-def ollama_settings(policy):
+CLOUD_MAX = 5                 # the most cloud jobs at once the dashboard offers
+SETTINGS_DEFAULTS = {"cloud_parallel": CLOUD_PARALLEL, "pc": True, "ollama": True}
+
+
+def _settings_path():
+    return os.path.join(jobs_dir(), "settings.json")      # not a job: all_jobs() reads only <id>.json
+
+
+def queue_settings():
+    """How many jobs each lane may run at once, as set on the dashboard: cloud_parallel (0-CLOUD_MAX; 0 = never
+    the cloud), pc (this PC's lane, Strata and Lemonade, on or off) and ollama (the Ollama box's lane). A value
+    that is missing or odd falls back to its default."""
+    s = dict(SETTINGS_DEFAULTS)
+    try:
+        with open(_settings_path()) as f:
+            saved = json.load(f)
+    except (OSError, ValueError):
+        saved = {}
+    if not isinstance(saved, dict):
+        saved = {}
+    c = saved.get("cloud_parallel")
+    if isinstance(c, int) and not isinstance(c, bool) and 0 <= c <= CLOUD_MAX:
+        s["cloud_parallel"] = c
+    for k in ("pc", "ollama"):
+        if isinstance(saved.get(k), bool):
+            s[k] = saved[k]
+    return s
+
+
+def set_queue_settings(**changes):
+    """Change some of queue_settings() and save them. Raises ValueError for an unknown name or a bad value.
+    Jobs already running finish; the new limits apply to the next job each lane starts."""
+    with open(os.path.join(jobs_dir(), "settings.lock"), "a") as lk:
+        fcntl.flock(lk, fcntl.LOCK_EX)              # two changes at once (two tabs): neither one is lost
+        return _change_settings(changes)
+
+
+def _change_settings(changes):
+    s = queue_settings()
+    for k, v in changes.items():
+        if k == "cloud_parallel":
+            if isinstance(v, bool) or not isinstance(v, int) or not 0 <= v <= CLOUD_MAX:
+                raise ValueError(f"cloud jobs at once must be a whole number from 0 to {CLOUD_MAX}")
+        elif k in ("pc", "ollama"):
+            if not isinstance(v, bool):
+                raise ValueError(f"{k} must be on or off")
+        else:
+            raise ValueError(f"unknown setting: {k}")
+        s[k] = v
+    fd, tmp = tempfile.mkstemp(dir=jobs_dir(), suffix=".tmp")
+    with os.fdopen(fd, "w") as f:
+        json.dump(s, f)
+    os.replace(tmp, _settings_path())
+    return s
+
+
+def ollama_settings(policy, qs=None):
     o = dict(policy.get("ollama") or {})
     o.setdefault("url", mr.OLLAMA)
     o.setdefault("enabled", False)
     if os.environ.get("MODEL_ROUTER_OLLAMA") == "off":     # the tests set this: never send to the real Ollama box
         o["enabled"] = False
     o["paused"] = os.path.exists(os.path.join(os.path.dirname(jobs_dir()), "ollama-paused"))
+    o["off"] = not (qs or queue_settings())["ollama"]   # turned off on the dashboard
     return o
 
 
@@ -375,7 +432,8 @@ def cloud_models(task, policy):
     return list(c.get(task or "default") or c.get("default") or DEFAULT_CLOUD)
 
 
-def waiting_for(job, policy):
+def waiting_for(job, policy, qs=None):
+    qs = qs or queue_settings()
     fits = job.get("fits")
     if job.get("tools"):
         what = "Strata (any model: tools jobs run only there)"
@@ -397,8 +455,11 @@ def waiting_for(job, policy):
             parts.append(("or " if strata else "") + f"{len(lemon)} Lemonade model" + ("s" if len(lemon) > 1 else "")
                          + " (only while Strata has no model)")
         what = " ".join(parts)
+    if not qs["pc"]:
+        what += " (this PC is turned off in the queue's settings)"
     if job.get("cloud_ok") and not job.get("images"):
-        what += f"; NVIDIA after {CLOUD_AFTER_S // 60} min"
+        what += (f"; NVIDIA after {CLOUD_AFTER_S // 60} min" if qs["cloud_parallel"]
+                 else "; the cloud is turned off in the queue's settings")
     return what
 
 
@@ -549,6 +610,7 @@ def dispatch():
     - this PC (Strata or Lemonade): one job at a time, through strata-gate (the PC's GPU is shared with other callers);
     - the Ollama box: one job at a time, beside the PC lane (its own GPU, so no gate: strata-gate guards the PC only);
     - the cloud (cloud_ok only): up to CLOUD_PARALLEL at once.
+    The dashboard's settings (queue_settings) can turn each lane off and set the cloud's number.
     Exits when nothing waits or runs."""
     lock = _lock("dispatcher.lock")
     if lock is None:
@@ -559,6 +621,7 @@ def dispatch():
         cleanup()
         finish_dead_turn()
         policy = _policy()
+        qs = queue_settings()
         jobs = all_jobs()
         waiting = sorted((j for j in jobs if j.get("status") == "waiting"), key=order_of)
         if local is not None and local.poll() is not None:
@@ -573,17 +636,18 @@ def dispatch():
             for j in jobs)
         state = mr.live_state(timeout=3) if waiting else {}
         now = time.time()
-        osets = ollama_settings(policy)
+        osets = ollama_settings(policy, qs)
         busy_nas = nas is not None or any(j.get("status") == "running" and (j.get("ran_on") or {}).get("server") == "ollama"
                                           for j in jobs)
-        nas_loaded = mr.ollama_loaded() if (waiting and not busy_nas and osets["enabled"] and not osets["paused"]) else None
+        nas_loaded = mr.ollama_loaded() if (waiting and not busy_nas and osets["enabled"] and not osets["paused"]
+                                            and not osets["off"]) else None
         try:
             gate_busy = bool(gate().status().get("gate"))
         except Exception:
             gate_busy = True
         idle_since = None if (busy_local or gate_busy) else (idle_since or now)
         t = turn_settings(policy)
-        if not busy_local and waiting:
+        if qs["pc"] and not busy_local and waiting:
             plan = lemonade_plan(jobs, state, policy, now, idle_for=now - idle_since if idle_since else 0)
             if plan:
                 local = subprocess.Popen([sys.executable, "-I", os.path.realpath(__file__), "_lemonade_turn", plan["model"]],
@@ -612,7 +676,7 @@ def dispatch():
                 return True
             if gate_busy and to_nas():       # someone else has Strata: don't queue behind them if the Ollama box can do it
                 continue
-            if not busy_local and job.get("not_before", 0) <= now:
+            if qs["pc"] and not busy_local and job.get("not_before", 0) <= now:
                 # A job that prefers Lemonade runs on Strata unless a Lemonade turn is planned (lemonade_plan).
                 # Hold a Lemonade-preferring job up to collect_s for a batch to form, but only while a turn could
                 # happen at all (Strata has the model and no turn is on its way out); otherwise run it now.
@@ -627,12 +691,12 @@ def dispatch():
                     continue
             if to_nas():
                 continue
-            if job.get("cloud_ok") and not job.get("images") and not job.get("tools") and len(cloud) < CLOUD_PARALLEL \
+            if job.get("cloud_ok") and not job.get("images") and not job.get("tools") and len(cloud) < qs["cloud_parallel"] \
                     and job.get("cloud_not_before", 0) <= now and (
                     job.get("fits") == {} or now - job.get("created", now) >= CLOUD_AFTER_S):
                 cloud.append(_spawn(job["id"], "nvidia"))
                 continue
-            wf = waiting_for(job, policy)
+            wf = waiting_for(job, policy, qs)
             if wf != job.get("waiting_for"):
                 update(job["id"], waiting_for=wf)
         time.sleep(POLL_S)

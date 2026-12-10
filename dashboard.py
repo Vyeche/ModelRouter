@@ -239,7 +239,7 @@ def nas_state(policy):
         return None
     if time.time() - _nas["t"] > 15:
         _nas.update(t=time.time(), v=mr.ollama_loaded(timeout=2))
-    return {"loaded": _nas["v"], "paused": o.get("paused"),
+    return {"loaded": _nas["v"], "paused": o.get("paused"), "off": o.get("off"),
             "fits": [n for n in (_nas["v"] or []) if mr.loaded_key(n, policy)]}
 
 
@@ -303,6 +303,7 @@ def state():
         "lemonade_turn": bq.last_turn() if hasattr(bq, "last_turn") else {},
         "turn_rule": bq.turn_settings(policy) if hasattr(bq, "turn_settings") else None,
         "nas": nas_state(policy),
+        "settings": bq.queue_settings(), "cloud_max": bq.CLOUD_MAX,
         "loaded_key": mr.loaded_key(st.get("model_id"), policy),
         "strata": strata_detail() if st.get("server") in (None, "strata") else None,
         "detail": st.get("detail"),
@@ -401,12 +402,16 @@ class Handler(BaseHTTPRequestHandler):
                                            "HttpOnly; SameSite=Strict")
             time.sleep(1.5)   # slow down guessing
             return self._send(401, LOGIN.replace("{msg}", '<p class="err">That token is not right.</p>'), "text/html")
-        if self.path not in ("/api/cancel", "/api/job") or self.headers.get("X-Batch-Dashboard") != "1" \
+        if self.path not in ("/api/cancel", "/api/job", "/api/settings") or self.headers.get("X-Batch-Dashboard") != "1" \
                 or not self._authed():
             return self._send(403, '{"error": "refused"}')
         try:
             n = min(int(self.headers.get("Content-Length") or 0), 1000)
             body = json.loads(self.rfile.read(n) or b"{}")
+            if self.path == "/api/settings":
+                if not isinstance(body, dict) or not body:
+                    raise ValueError("nothing to change")
+                return self._send(200, json.dumps(bq.set_queue_settings(**body)))
             job_id = str(body.get("id") or "")
             action = "cancel" if self.path == "/api/cancel" else str(body.get("action") or "")
             if action == "cancel":
@@ -684,6 +689,15 @@ pre { margin: 0; padding: 12px 14px; background: var(--bg); border: 1px solid va
 .empty code { white-space: nowrap; }
 .empty code, .side code { font-family: var(--mono); font-size: .8rem; background: var(--panel-2); padding: 1px 6px; border-radius: 5px; color: var(--text); }
 
+.limits { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px 12px; align-items: center; font-size: .86rem; }
+.limits label { color: var(--text); }
+.limits .faint-note { color: var(--muted); font-size: .78rem; margin-left: 4px; }
+.limits select { font: inherit; font-size: .84rem; color: var(--text); background: var(--panel-2); border: 1px solid var(--line-2);
+  border-radius: 7px; padding: 4px 8px; min-width: 9.5em; cursor: pointer; }
+.limits select:hover:not(:disabled) { border-color: var(--accent); }
+.limits select:disabled { opacity: .5; cursor: progress; }
+.limits select.off { color: var(--muted); }
+.lim-note { margin: 10px 0 0; }
 aside { display: grid; grid-template-columns: minmax(0, 1fr); gap: 24px; position: sticky; top: 76px; min-width: 0; }
 .box { border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); padding: 14px 16px; }
 .box h2 { margin-bottom: 8px; }
@@ -886,6 +900,17 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
   </section>
   <aside>
     <div class="box">
+      <h2>Limits <button class="info" type="button" data-tip="How many jobs each place may run at the same time. A change applies to the next job a place starts; jobs already running finish." aria-label="About Limits: How many jobs each place may run at the same time. A change applies to the next job a place starts; jobs already running finish."><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M8 7.2v4M8 4.9v.1"/></svg></button></h2>
+      <div class="limits">
+        <label for="lim-cloud">Cloud</label><select id="lim-cloud" data-k="cloud_parallel"></select>
+        <label for="lim-pc">This PC <span class="faint-note">Strata, Lemonade</span></label>
+        <select id="lim-pc" data-k="pc"><option value="1">1 at a time</option><option value="0">Off</option></select>
+        <label for="lim-ollama" id="lim-ollama-l" hidden>Ollama box</label>
+        <select id="lim-ollama" data-k="ollama" hidden><option value="1">1 at a time</option><option value="0">Off</option></select>
+      </div>
+      <p class="side lim-note" id="lim-note" hidden></p>
+    </div>
+    <div class="box">
       <h2>Strata activity <button class="info" type="button" data-tip="Every turn on Strata, from any caller. Strata answers one at a time, so this shows who had it and who waited." aria-label="About Strata activity: Every turn on Strata, from any caller. Strata answers one at a time, so this shows who had it and who waited."><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M8 7.2v4M8 4.9v.1"/></svg></button></h2>
       <p class="side" style="margin-bottom:10px">Everything that used Strata: batch jobs, AI Git Bot reviews, other relay
         clients and model switches. Strata answers one at a time; the rest wait their turn.</p>
@@ -1025,6 +1050,7 @@ function renderServers() {
     cls += " on"; state = (st && st.state) || "up";
   }
   if (strataOn && st && st.queued) extra.push(st.queued + " queued");
+  if (data.settings && !data.settings.pc) extra.push("queue off");
   if (state !== lastStrataState) { if (lastStrataState !== null) $("sr").textContent = "Strata: " + state; lastStrataState = state; }
   box.append(el("div", {class: cls,
       title: "Strata: the shared local model server on this PC (one model, one answer at a time). " +
@@ -1037,15 +1063,17 @@ function renderServers() {
     "Lemonade", lemonOn ? el("b", {text: data.model_id}) : el("span", {class: "c", text: LEMON_STATE[data.lemonade] || "no model loaded"})));
   const nas = data.nas;
   if (nas) {
-    const name = (nas.loaded || [])[0], on = !!name && !nas.paused;
+    const name = (nas.loaded || [])[0], on = !!name && !nas.paused && !nas.off;
     box.append(el("div", {class: "srv lemon" + (on ? " on" : ""),
         title: "The Ollama box (its own GPU), beside Strata. The queue sends it jobs that the model it already has loaded " +
           "does well (AI Model Lab's scores), one at a time, and never asks it for another model." +
           (nas.paused ? " Paused: ollama-paused is set, so no jobs go there." : "") +
+          (nas.off ? " Turned off under Limits, so no jobs go there." : "") +
           (name && !(nas.fits || []).length ? " The loaded model has no lab scores, so only jobs with an unclear task go there." : "")},
       el("span", {class: "dot"}), "Ollama",
       nas.loaded == null ? el("span", {class: "c", text: "not answering"}) :
         nas.paused ? el("span", {class: "c", text: "paused"}) :
+        nas.off ? el("span", {class: "c", text: "off"}) :
         name ? el("b", {text: name}) : el("span", {class: "c", text: "no model loaded"})));
   }
   if (data.model_id && !data.loaded_key)
@@ -1437,7 +1465,46 @@ function renderGate() {
   }
 }
 
+function renderLimits() {
+  const s = data.settings;
+  if (!s) return;
+  const cloud = $("lim-cloud");
+  if (cloud.options.length !== data.cloud_max + 1) {
+    cloud.replaceChildren();
+    for (let n = 0; n <= data.cloud_max; n++)
+      cloud.append(el("option", {value: String(n), text: n === 0 ? "Off" : n === 1 ? "1 at a time" : n + " at once"}));
+  }
+  const want = {cloud_parallel: String(s.cloud_parallel), pc: s.pc ? "1" : "0", ollama: s.ollama ? "1" : "0"};
+  for (const sel of document.querySelectorAll(".limits select")) {
+    if (sel === document.activeElement || sel.disabled) continue;    // don't move a control someone is using
+    sel.value = want[sel.dataset.k];
+    sel.classList.toggle("off", sel.value === "0");
+  }
+  $("lim-ollama").hidden = $("lim-ollama-l").hidden = !data.nas;
+  const ollamaOn = !!data.nas && s.ollama;
+  let note = "";
+  if (!s.pc && !s.cloud_parallel && !ollamaOn) note = "Everything is off: new jobs wait until you turn something back on (up to 12 hours).";
+  else if (!s.pc) note = "This PC is off: jobs go to " + (ollamaOn ? "the Ollama box" : "") + (ollamaOn && s.cloud_parallel ? " or " : "") +
+    (s.cloud_parallel ? "the cloud (only jobs that allow it)" : "") + ", or wait until you turn it back on.";
+  else if (!s.cloud_parallel) note = "The cloud is off: jobs that allow it wait for a local model instead.";
+  $("lim-note").textContent = note; $("lim-note").hidden = !note;
+}
+for (const sel of document.querySelectorAll(".limits select")) sel.addEventListener("change", async () => {
+  const k = sel.dataset.k, v = k === "cloud_parallel" ? Number(sel.value) : sel.value === "1";
+  sel.disabled = true;
+  try {
+    const r = await fetch("/api/settings", {method: "POST", headers: {"Content-Type": "application/json", "X-Batch-Dashboard": "1"},
+      body: JSON.stringify({[k]: v})});
+    if (r.status === 401 || r.status === 403) { location.href = "/login"; return; }
+    if (!r.ok) throw new Error((await r.json()).error || r.status);
+    data.settings = await r.json();
+    $("sr").textContent = "Saved: " + sel.labels[0].firstChild.textContent.trim() + " " + sel.selectedOptions[0].text;
+  } catch (e) { actionError("Couldn't change the limit: " + e.message); }
+  sel.disabled = false;
+  renderLimits(); refresh();
+});
 function renderSide() {
+  renderLimits();
   renderGate();
   const anyWaiting = Object.keys(data.per_model).length > 0;
   $("rule").textContent = anyWaiting ? data.batch_rule || "" : "";
