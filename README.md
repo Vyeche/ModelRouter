@@ -420,6 +420,10 @@ The GIF and both screenshots use demo data.
     half of max_tokens long that stops mid-sentence is marked "may be cut off", in `result` and in its handoff
     note.
   - Cloud jobs show the provider that answered (NVIDIA, OpenRouter, Codex, OpenCode), and so does the Stats page.
+- **Search the list:** the Search box under the tabs finds jobs by model, where they ran, kind of job, caller,
+  description, id, or words in the prompt and answer. Every word typed must be in the job. **Model type** (This
+  PC, Ollama box, Added server, Cloud), **Model** and **Kind** narrow it further, so you can see what one model
+  did. The choice is kept in the page address, so it can be bookmarked.
 - **Filter the list:** "From" and "Status" under the tabs show one caller's jobs, or only failed ones. The tab
   counts follow the filter, and the address keeps it (for example `#all&who=AIModelLab&status=failed`).
 - **When jobs finish:** while the tab is in the background its title counts jobs that finish, for example
