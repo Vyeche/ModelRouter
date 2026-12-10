@@ -2005,7 +2005,7 @@ class Dashboard(unittest.TestCase):
 
     def test_lane_limits_saved_checked_and_changed_from_the_page(self):
         import batch_queue as bq
-        D = {"cloud_parallel": 2, "pc": True, "ollama": True, "codex": False, "opencode": False, "cloud_wait": 300, "chains": {}, "models": [], "local": {}, "cloud_after": bq.CLOUD_AFTER_S, "cloud_spread": True, "cloud_rounds": 3, "cloud_spill": 3, "cloud_ctx": {}, "local_only": False, "spare": False}
+        D = {"cloud_parallel": 2, "pc": True, "ollama": True, "codex": False, "opencode": False, "cloud_wait": 300, "chains": {}, "models": [], "local": {}, "cloud_after": bq.CLOUD_AFTER_S, "cloud_spread": True, "cloud_rounds": 3, "cloud_spill": 3, "cloud_ctx": {}, "local_only": False, "spare": False, "learn": True}
         self.assertEqual(bq.queue_settings(), D)   # defaults
         with open(os.path.join(bq.jobs_dir(), "settings.json"), "w") as f:
             f.write('{"cloud_parallel": 99, "pc": "no", "ollama": false}')       # odd values fall back
@@ -2136,6 +2136,47 @@ class StatsLedger(unittest.TestCase):
         self.assertEqual({(r["model"], r["task"]): r["rating_avg"] for r in d["rows"]}[("m1", "code")], round(16 / 3, 2))
         # A mark outlives the job file: cleanup keeps it in the ledger.
         self.assertEqual(bq.stats_line(bq.load(b))["rating"], 6)
+
+    def test_poor_marks_hold_a_helper_model_back_only_when_the_job_has_another_way(self):
+        import batch_queue as bq
+        now = time.time()
+        rec = lambda server, model, task, mark, age=0: {"server": server, "model": model, "task": task, "rating": mark,
+                                                        "finished": now - age, "status": "done"}
+        recs = ([rec("ollama", "small", "chat", m) for m in (2, 3, 3, 4, 2)]                 # 5 marks, average 2.8
+                + [rec("ollama", "small", "code", m) for m in (9, 8, 9, 9, 10)]              # good at code
+                + [rec("provider", "phone", "chat", m) for m in (1, 2, 3, 2)]                # only 4 marks: not yet
+                + [rec("provider", "old", "chat", 1, age=40 * 86400) for _ in range(6)]      # too long ago
+                + [rec("strata", "big", "chat", 1) for _ in range(6)]                        # the main lane
+                + [{"model": 5}, "junk", rec("ollama", "small", "chat", True)])
+        weak = bq.weak_models(recs, now)
+        self.assertEqual(weak, {("ollama", "small", "chat"): (2.8, 5), ("strata", "big", "chat"): (1.0, 6)})
+        qs = dict(bq.queue_settings(), pc=True)
+        pol = {"models": {}}
+        chat = {"task": "chat", "fits": {"lemonade-x": False}, "fallback": {"iq3s": False}, "created": now - 60}
+        self.assertTrue(bq.held_back(weak, "ollama", "small", chat, qs, pol))                # Strata can still do it
+        self.assertFalse(bq.held_back(weak, "ollama", "small", dict(chat, task="code"), qs, pol))   # marked well there
+        self.assertFalse(bq.held_back(weak, "ollama", "small", {"task": "chat", "fits": {}}, qs, pol))  # its only way
+        self.assertFalse(bq.held_back(weak, "ollama", "small", chat, dict(qs, pc=False), pol))      # this PC is off
+        self.assertFalse(bq.held_back(weak, "ollama", "small", chat, dict(qs, learn=False), pol))   # switched off
+        self.assertFalse(bq.held_back(weak, "ollama", "small", dict(chat, override={"where": "provider"}), qs, pol))
+        self.assertFalse(bq.held_back({}, "ollama", "small", chat, qs, pol))
+        late = dict(chat, created=now - bq.HELD_BACK_S - 5)
+        self.assertFalse(bq.held_back(weak, "ollama", "small", late, qs, pol))               # it waited long enough
+        n = [x for x in bq.notices() if x.get("kind") == "marks"]
+        self.assertEqual((len(n), n[0]["model"], n[0]["count"]), (1, "ollama/small", 1))     # said once, not every tick
+        self.assertIn("average mark 2.8 of 10 from 5 chat jobs", n[0]["detail"])
+        bq.dismiss_notice(n[0]["id"]) if hasattr(bq, "dismiss_notice") else None
+        self.assertTrue(bq.held_back(weak, "ollama", "small", chat, qs, pol))
+        self.assertEqual(len([x for x in bq.notices() if x.get("kind") == "marks"]), 1)     # never said twice
+        # An added server is skipped the same way, and the stats row says so; the main lane is never held back.
+        p = {"id": "lm", "name": "LM", "on": True, "kind": "local", "models": ["small"], "base_url": "http://192.168.1.50:1/v1"}
+        job = dict(chat, status="waiting", created=now - 120)
+        weak[("provider", "small", "chat")] = (2.0, 5)
+        self.assertEqual(bq.provider_for(job, [p], set(), now, False), ("lm", "small"))
+        self.assertIsNone(bq.provider_for(job, [p], set(), now, False,
+                                          skip=lambda m: bq.held_back(weak, "provider", m, job, qs, pol)))
+        rows = {(r["server"], r["task"]): r["held_back"] for r in bq.field_stats(recs, policy=pol)["rows"]}
+        self.assertEqual((rows[("ollama", "chat")], rows[("ollama", "code")], rows[("strata", "chat")]), (True, False, False))
 
     def test_stats_survive_bad_lines_and_clock_skew(self):
         import batch_queue as bq
