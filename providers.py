@@ -290,13 +290,15 @@ class NotNow(Exception):
 CHAT_MAX_BYTES = 4 << 20
 
 
-def chat(p, model, messages, max_tokens, timeout=900):
+def chat(p, model, messages, max_tokens, timeout=900, think=None):
     """One OpenAI-style chat call to a saved provider: POST <base>/chat/completions with its key as a bearer token,
     temperature 0.2. Returns the reply as a dict. Never a redirect, never a proxy for a local address, at most 4 MB
     read, and errors never quote the reply (it could echo the key or the prompt).
     NotNow when it can't answer now (refused, timed out, HTTP 5xx); RuntimeError for anything else."""
     kind = kind_of(p["base_url"])          # ValueError for an address that can't be used
     body = {"model": model, "messages": messages, "temperature": 0.2, "max_tokens": int(max_tokens), "stream": False}
+    if think is False and kind == "local":
+        body["chat_template_kwargs"] = {"enable_thinking": False}   # thinking off where the server's template allows it
     req = urllib.request.Request(p["base_url"].rstrip("/") + "/chat/completions", data=json.dumps(body).encode(),
                                  headers={"Content-Type": "application/json", "Accept": "application/json"})
     if p.get("api_key"):

@@ -638,7 +638,8 @@ class BatchUnits(unittest.TestCase):
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 seen.append((self.path, self.headers.get("Authorization"), body))
                 text = body["messages"][0]["content"]
-                data = json.dumps({"choices": [{"message": {"content": f"<think>x</think>lm:{body['model']}:{text[:12]}"},
+                said = "<think>x</think>" if reply.get("empty") else f"<think>x</think>lm:{body['model']}:{text[:12]}"
+                data = json.dumps({"choices": [{"message": {"content": said},
                                                 "finish_reason": reply["finish_reason"]}]}).encode()
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
@@ -686,9 +687,27 @@ class BatchUnits(unittest.TestCase):
         self.assertEqual(len(seen), 1)
         self.assertEqual(seen[0][:2], ("/v1/chat/completions", "Bearer fake-key-5"))
         self.assertEqual((seen[0][2]["model"], seen[0][2]["temperature"]), ("qwen-7b", 0.2))
+        self.assertEqual(seen[0][2]["chat_template_kwargs"], {"enable_thinking": False})   # the job didn't ask to think
         self.assertFalse(os.path.exists(log) and open(log).read().strip())    # omp was never started
         self.assertIn("LM Studio (an added server)", bq.describe(j))
         self.assertEqual(bq.stats_line(j)["provider"], "LM Studio")
+        # Its model thinks until the budget runs out and says nothing: the job goes back to the other local
+        # models (no cloud allowed here), not failed, and never to an added server again.
+        reply["empty"] = True
+        self.job(prompt="Think hard", task="code", think=True, max_tokens=3000, fits={"iq3s": True})
+        bq._run("a" * 12, "provider", f"{pid}/qwen-7b", False)
+        j = bq.load("a" * 12)
+        reply["empty"] = False
+        self.assertEqual((j["status"], j["provider_skipped"], j["fits"]), ("waiting", True, {"iq3s": True}))
+        self.assertIn("handed back to the other local models", j["last_retry"])
+        self.assertNotIn("chat_template_kwargs", seen[-1][2])                          # thinking was asked for
+        self.assertFalse(bq.provider_job_ok(j))
+        self.job(prompt="Think hard", task="code", think=True, max_tokens=3000, fits={})   # nothing local fits:
+        reply["empty"] = True
+        bq._run("a" * 12, "provider", f"{pid}/qwen-7b", False)
+        reply["empty"] = False
+        self.assertEqual(bq.load("a" * 12)["status"], "failed")                       # says so, never waits forever
+        del seen[1:]                                             # the checks below count sends from here
         # Spare servers switched off after the job was handed over: never sent, back to waiting.
         bq.set_queue_settings(spare=False)
         self.job(prompt="Say hi", task="code")
