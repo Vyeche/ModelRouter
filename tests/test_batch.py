@@ -1355,6 +1355,22 @@ class Dashboard(unittest.TestCase):
                 bq.undo_setting(h[2]["id"])                              # changed again since
             with self.assertRaises(ValueError):
                 bq.undo_setting("nope")
+            bq.set_queue_settings(cloud_parallel=1)
+            old_kc = bq.known_cloud_models
+            bq.known_cloud_models = lambda policy, qs=None: ["nvidia/vendor/a", "nvidia/vendor/b"]
+            try:
+                chain = [{"model": "nvidia/vendor/a", "on": True, "wait": None}]
+                bq.set_queue_settings(chains={"code": chain})
+                bq.set_queue_settings(chains={"code": [dict(chain[0], model="nvidia/vendor/b")]})
+                bq.known_cloud_models = lambda policy, qs=None: ["nvidia/vendor/b"]      # model a was removed
+                with self.assertRaises(ValueError) as e:
+                    bq.undo_setting(bq.settings_history()[0]["id"])                    # would bring a back
+                self.assertIn("can't put it back", str(e.exception))
+                bq.known_cloud_models = lambda policy, qs=None: ["nvidia/vendor/a", "nvidia/vendor/b"]
+                bq.undo_setting(bq.settings_history()[0]["id"])
+                self.assertEqual(bq.queue_settings()["chains"]["code"][0]["model"], "nvidia/vendor/a")
+            finally:
+                bq.known_cloud_models = old_kc
             for i in range(25):
                 bq.set_queue_settings(cloud_parallel=i % 2 + 1)
             self.assertEqual(len(bq.settings_history()), bq.HISTORY_MAX)

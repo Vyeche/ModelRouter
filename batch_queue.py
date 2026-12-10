@@ -644,10 +644,17 @@ def undo_setting(entry_id):
         s = queue_settings()
         if e.get("key") not in SETTINGS_DEFAULTS:
             raise ValueError("that setting no longer exists")
-        if s.get(e["key"]) != e.get("after"):
+        cur, before = s.get(e["key"]), e.get("before")
+        if cur != e.get("after"):
             raise ValueError("that setting has changed again since: set it on the page instead")
-        s[e["key"]] = e.get("before")
-        _save_settings(s)
+        if isinstance(cur, dict) or isinstance(before, dict):
+            # chains, local and cloud_ctx merge per entry: name every entry, null for the ones to drop
+            b, c = before if isinstance(before, dict) else {}, cur if isinstance(cur, dict) else {}
+            before = {k: b.get(k) for k in set(b) | set(c)}
+        try:
+            _change_settings({e["key"]: before})     # the same checks as a change on the page
+        except ValueError as err:
+            raise ValueError(f"can't put it back: {err}") from None
         record_setting("Undo: " + e["what"], "queue", e["key"], e.get("after"), e.get("before"), undo_of=e["id"])
     return queue_settings()
 

@@ -156,9 +156,8 @@ def undo_change(entry_id):
         bq.notify("changed", e["what"], "Undone on the Settings page")
         return {"ok": True}
     if e.get("kind") == "address" and e.get("undoable") and e.get("key") in prov.BUILTIN_KEYS:
-        if (_builtin_url(e["key"]) or None) != e.get("after"):
-            raise ValueError("that address has changed again since: set it on the page instead")
-        prov.set_builtin_url(e["key"], e.get("before") or "")
+        # checked and written under config.json's own lock, so a change made meanwhile is never overwritten
+        prov.set_builtin_url(e["key"], e.get("before") or "", only_if=e.get("after"))
         bq.record_setting("Undo: " + e["what"], "address", e["key"], e.get("after"), e.get("before"), undo_of=e["id"])
         bq.notify("changed", e["what"], "Undone on the Settings page")
         return {"ok": True}
