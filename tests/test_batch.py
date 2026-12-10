@@ -1225,6 +1225,17 @@ class Dashboard(unittest.TestCase):
             mr.CONFIG = old
             bq.set_queue_settings(chains={"default": None})
 
+    def test_a_reply_that_only_announces_the_work_is_not_an_answer(self):
+        import batch_queue as bq
+        job = {"yesno": False}
+        self.assertTrue(bq.announce_only("I'll implement the settings history with undo feature. Let me analyze the "
+                                         "code and make the necessary changes across multiple files.", job))
+        self.assertTrue(bq.announce_only("Sure! Let me look at the code first.", job))
+        self.assertFalse(bq.announce_only("I'll keep it short: use a set.\n```python\nseen = set()\n```", job))
+        self.assertFalse(bq.announce_only("I'll " + "explain this properly. " * 30, job))       # long: a real answer
+        self.assertFalse(bq.announce_only("Use a set: it is O(1) per lookup.", job))
+        self.assertFalse(bq.announce_only("I'll say yes: it fits.", {"yesno": True}))
+
     def test_long_local_line_spills_to_the_cloud(self):
         import batch_queue as bq
         qs = {"cloud_spill": 2}
