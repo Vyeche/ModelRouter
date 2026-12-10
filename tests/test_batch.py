@@ -1192,6 +1192,41 @@ class Dashboard(unittest.TestCase):
             mr.CONFIG = old
             bq.set_queue_settings(chains={"default": None})
 
+    def test_local_chain_narrows_and_orders_but_never_adds(self):
+        import batch_queue as bq, model_router as mr
+        policy = {"models": {"a": {"server": "strata"}, "b": {"server": "lemonade"}, "c": {"server": "ollama"}},
+                  "denylist": []}
+        lab = {"rows": [{"id": "a", "model": "a", "humaneval": 160}, {"id": "b", "model": "b", "humaneval": 150},
+                        {"id": "c", "model": "c", "humaneval": 140}]}
+        old = (mr.model_key, mr.is_denied)
+        mr.model_key, mr.is_denied = (lambda r: r["id"]), (lambda r, p: False)
+        try:
+            self.assertEqual(bq.local_models(policy, lab), {"a": "strata", "b": "lemonade", "c": "ollama"})
+            qs = dict(bq.queue_settings(), local={"code": [{"model": "c", "on": True}, {"model": "a", "on": False}]})
+            chain = bq.local_chain("code", policy, qs, lab)
+            self.assertEqual([(e["model"], e["on"]) for e in chain], [("c", True), ("a", False), ("b", True)])
+            job = {"task": "code", "fits": {"a": False, "b": True, "c": False}, "fallback": {"a": False}}
+            v = bq.local_view(job, policy, qs, lab)
+            self.assertEqual(list(v["fits"]), ["c", "b"])           # a is off; the rest in the chain's order
+            self.assertEqual(v["fallback"], {})
+            self.assertEqual(v["local_off"], ["a"])
+            self.assertEqual(job["fits"], {"a": False, "b": True, "c": False})      # the job itself is unchanged
+            st = {"server": "strata", "model_id": "a"}
+            old_lk = mr.loaded_key
+            mr.loaded_key = lambda m, p: m
+            try:
+                self.assertIsNone(bq.runnable_here(dict(v, fits=None), st, policy))  # any-model job: a is still off
+            finally:
+                mr.loaded_key = old_lk
+            all_off = bq.local_view({"task": "code", "fits": {"a": False}}, policy, qs, lab)
+            self.assertTrue(all_off["local_all_off"])
+            self.assertIn("switched off", bq.waiting_for(all_off, policy, qs))
+            for t in ("review", "code"):
+                job2 = {"task": t, "tools": t == "code", "fits": {"a": False}}
+                self.assertIs(bq.local_view(job2, policy, qs, lab), job2)     # reviews and tools jobs untouched
+        finally:
+            mr.model_key, mr.is_denied = old
+
     def test_added_models_recommended_order_and_this_pc(self):
         import batch_queue as bq, model_router as mr, dashboard
         old = mr.CONFIG
@@ -1226,7 +1261,7 @@ class Dashboard(unittest.TestCase):
 
     def test_lane_limits_saved_checked_and_changed_from_the_page(self):
         import batch_queue as bq
-        D = {"cloud_parallel": 2, "pc": True, "ollama": True, "codex": False, "opencode": False, "cloud_wait": 300, "chains": {}, "models": []}
+        D = {"cloud_parallel": 2, "pc": True, "ollama": True, "codex": False, "opencode": False, "cloud_wait": 300, "chains": {}, "models": [], "local": {}}
         self.assertEqual(bq.queue_settings(), D)   # defaults
         with open(os.path.join(bq.jobs_dir(), "settings.json"), "w") as f:
             f.write('{"cloud_parallel": 99, "pc": "no", "ollama": false}')       # odd values fall back

@@ -286,6 +286,22 @@ def pc_stats():
     return out
 
 
+def local_chains(policy):
+    """Each job type's local chain for the Settings page, with the server and the lab's score label per model."""
+    try:
+        lab = mr.load_json(mr.LAB)
+    except (OSError, ValueError):
+        lab = {"rows": []}
+    known, qs, out = bq.local_models(policy, lab), bq.queue_settings(), {}
+    for t in bq.LOCAL_TASKS:
+        labels = {}
+        if t != "default":
+            labels = {k: sc[2] for k, (r, sc) in mr.candidates(lab, policy, t)}
+        out[t] = [dict(e, server=known.get(e["model"]), score=labels.get(e["model"]))
+                  for e in bq.local_chain(t, policy, qs, lab)]
+    return out
+
+
 def state():
     policy = bq._policy()            # with the cloud models from config.json
     st = mr.live_state(timeout=2)
@@ -343,6 +359,8 @@ def state():
         "detail": st.get("detail"),
         "gate": gate_state(),
         "per_model": per_model,
+        "local_chains": local_chains(policy),
+        "local_own": sorted((bq.queue_settings().get("local") or {}).keys()),
         "cloud_skips": bq.cloud_skips(),
         "docs_url": docs_url(),
         "cloud_order": bq.cloud_models(None, policy),
@@ -871,6 +889,8 @@ pre .nh.first { margin-top: 0; }
 .step-rm { justify-self: start; font-size: .76rem; }
 .bar.warn .fill { background: var(--accent); }
 .bar.bad .fill { background: var(--bad); }
+.step-label { font-size: .82rem; color: var(--text); overflow-wrap: anywhere; }
+.lflow .step { width: 210px; }
 .step-rec { font-size: .74rem; color: var(--faint); }
 .rec { margin-top: 14px; border: 1px solid rgba(230,126,0,.45); border-radius: 10px; background: var(--accent-soft); padding: 12px 14px; display: grid; gap: 8px; }
 .rec[hidden] { display: none; }
@@ -1123,8 +1143,16 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
 </div>
 <main id="v-settings" class="single" hidden>
   <div class="st-head"><div><h2 class="page">Settings</h2>
-    <p class="side">Which cloud models a job may use, and in what order. Only jobs whose sender allowed the cloud go
-      there; local models are still picked from the lab scores. Saved on this machine, never in the repo.</p></div></div>
+    <p class="side">Which models a job may use, and in what order. Local models come first; only jobs whose sender
+      allowed the cloud go on to the cloud chain. Saved on this machine, never in the repo.</p></div></div>
+  <section class="box set-sec">
+    <div class="box-head"><h3 class="h">Local models</h3>
+      <div class="range" role="group" aria-label="Job type for local models" id="local-tasks"></div></div>
+    <p class="side" id="local-sub"></p>
+    <ol class="flow lflow" id="lflow" aria-label="Local models in order of preference"></ol>
+    <div class="set-foot"><button class="btn" type="button" id="local-reset" data-k="local-reset">Use AI Model Lab's order</button>
+      <span class="side" id="local-note" role="status"></span></div>
+  </section>
   <section class="box set-sec">
     <h3 class="h">Backups</h3>
     <p class="side">Cloud tools that run in a locked box on this PC, with your own sign-in. Off means they're skipped in
@@ -1942,7 +1970,67 @@ function setStep(i, change, what) {
   Object.assign(c[i], change); chainDraft = c; renderFlow();
   saveSettings({chains: {[chainTask]: c}}, what);
 }
+const SERVER_NAME = {strata: "Strata", lemonade: "Lemonade", ollama: "Ollama box"};
+let localTask = "default", localDraft = null, ldragFrom = null;
+function saveLocal(c, what) {
+  localDraft = c; renderLocal();
+  saveSettings({local: {[localTask]: c.map(e => ({model: e.model, on: e.on}))}}, what).then(() => { if (!chainBusy) { localDraft = null; renderLocal(); } });
+}
+function moveLocal(from, to) {
+  const c = (localDraft || data.local_chains[localTask]).map(e => ({...e}));
+  if (to < 0 || to >= c.length || from === to) return;
+  const [e] = c.splice(from, 1); c.splice(to, 0, e);
+  saveLocal(c, TASK_NAME[localTask] + " local order");
+}
+function renderLocal() {
+  const tabs = $("local-tasks"); tabs.replaceChildren();
+  for (const t of Object.keys(TASK_NAME).filter(t => t !== "review")) tabs.append(el("button", {type: "button", "data-k": "ltask:" + t, text: TASK_NAME[t],
+    "aria-pressed": String(t === localTask), onclick: () => { localTask = t; localDraft = null; renderLocal(); }}));
+  const own = (data.local_own || []).includes(localTask);
+  $("local-sub").textContent = (localTask === "default" ? "Every local model AI Model Lab has tested. Used by job types without their own list. " :
+    (own ? "" : "Same switches as Default until you change something here. ") + "The models AI Model Lab passes for " + TASK_NAME[localTask].toLowerCase() + " jobs. ") +
+    "Switch a model off to keep these jobs away from it. The order is a preference, not a fallback: a job runs on whichever allowed model is loaded, and the order picks which Lemonade model a batch loads. Reviews never run locally.";
+  $("local-reset").hidden = !(data.local_own || []).includes(localTask);
+  const flow = $("lflow"), c = localDraft || (data.local_chains || {})[localTask] || [];
+  flow.replaceChildren();
+  if (!c.length) flow.append(el("li", {class: "node", text: "AI Model Lab has no local model scores for this job type."}));
+  c.forEach((e, i) => {
+    const name = e.model, loaded = e.model === data.loaded_key;
+    if (i) flow.append(el("li", {class: "conn" + (e.on ? "" : " skip"), "aria-hidden": "true"}, el("span", {text: "or"})));
+    const card = el("li", {class: "step s-" + (e.on ? "on" : "off"), draggable: "true", title: name},
+      el("div", {class: "step-top"}, el("span", {class: "grip", "aria-hidden": "true"}),
+        el("span", {class: "prov", text: SERVER_NAME[e.server] || e.server || "local"}), el("span", {class: "n", text: String(i + 1)})),
+      el("div", {class: "mono step-label", text: name}),
+      el("div", {class: "step-rec", text: (e.score ? e.score + " (AI Model Lab)" : "") + (loaded ? (e.score ? " · " : "") + "loaded now" : "")}),
+      el("div", {class: "step-ctl"},
+        el("label", {class: "sw"}, el("input", {type: "checkbox", "data-k": "lon:" + name, checked: e.on ? "" : null, "aria-label": "Allow " + name,
+          onchange: (ev) => { const d = c.map(x => ({...x})); d[i].on = ev.target.checked; saveLocal(d, name + (ev.target.checked ? " on" : " off")); }}),
+          el("span", {text: e.on ? "On" : "Off"})),
+        el("span", {class: "moves"},
+          el("button", {class: "btn step-mv", type: "button", "aria-label": "Prefer " + name + " more", disabled: i ? null : "", onclick: () => moveLocal(i, i - 1), text: "←"}),
+          el("button", {class: "btn step-mv", type: "button", "aria-label": "Prefer " + name + " less", disabled: i < c.length - 1 ? null : "", onclick: () => moveLocal(i, i + 1), text: "→"}))));
+    card.addEventListener("dragstart", (ev) => { ldragFrom = i; card.classList.add("dragging"); ev.dataTransfer.effectAllowed = "move"; ev.dataTransfer.setData("text/plain", name); });
+    card.addEventListener("dragend", () => { ldragFrom = null; for (const n of flow.querySelectorAll(".step")) n.classList.remove("dragging", "drop-before", "drop-after"); });
+    card.addEventListener("dragover", (ev) => {
+      if (ldragFrom === null) return;
+      ev.preventDefault();
+      const r = card.getBoundingClientRect(), vertical = getComputedStyle(flow).flexDirection === "column";
+      const after = vertical ? ev.clientY > r.top + r.height / 2 : ev.clientX > r.left + r.width / 2;
+      card.classList.toggle("drop-after", after); card.classList.toggle("drop-before", !after);
+    });
+    card.addEventListener("dragleave", () => card.classList.remove("drop-before", "drop-after"));
+    card.addEventListener("drop", (ev) => {
+      ev.preventDefault();
+      const after = card.classList.contains("drop-after"), from = ldragFrom;
+      let to = i + (after ? 1 : 0); if (from < to) to--;
+      ldragFrom = null; moveLocal(from, to);
+    });
+    flow.append(card);
+  });
+}
+$("local-reset").addEventListener("click", () => saveSettings({local: {[localTask]: null}}, TASK_NAME[localTask] + " back to AI Model Lab's order"));
 function renderSettings() {
+  if (!chainBusy) renderLocal();
   const be = $("set-backends"); be.replaceChildren();
   for (const k of ["codex", "opencode"]) {
     const ready = !!(data.backends || {})[k], on = !!data.settings[k];
