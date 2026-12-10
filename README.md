@@ -215,7 +215,7 @@ Lab scores say how a model did on tests. The queue also keeps how it did on your
   whether the answer is correct; local models are too weak for that. A fail is shown with the result. With
   **Redo failed answers** on (Limits; off at first), a failed draft goes back to the queue for a stronger model:
   this PC first, the cloud only if the job has `cloud_ok`. If none takes it within 10 minutes the first draft is
-  kept and says so. No verdict (no strata-gate, Strata busy for 20 s) means the answer stands. A failed look is
+  kept and says so; the same if the redo itself fails. No verdict (no strata-gate, Strata busy for 20 s) means the answer stands. A failed look is
   not a mark; `field-stats` counts looks per model (`looks`) so marks can show how good the look itself is.
 - **Marks per level.** Marks are also counted per difficulty level, so a helper that is fine at easy chat jobs
   but poor at hard ones is held back only from the hard ones. With **Past this PC on poor marks** on (Limits; off
@@ -226,7 +226,7 @@ Lab scores say how a model did on tests. The queue also keeps how it did on your
   first draft, then a different model checks it against the task and writes the final answer. You collect the
   second job. Each step goes only where the job would be allowed anyway (the cloud only with `cloud_ok`), and each
   counts against the limits. If no other model is free within 10 minutes, the same model checks its own draft.
-  It is slower, so it is for hard jobs, and only when asked: not with tools, yes/no jobs or a named model. Mark
+  It is slower, so it is for hard jobs, and only when asked: not with tools, images, yes/no jobs or a named model. Mark
   both jobs so the numbers can show whether combining helps.
 - **Marks steer the helper lanes.** A helper model (the Ollama box, a spare server) whose marks for one kind of
   job average under 4 of 10, over at least 5 jobs in the last 30 days, stops getting that kind of job while another

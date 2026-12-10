@@ -2159,6 +2159,13 @@ class StatsLedger(unittest.TestCase):
             self.assertIn(bq.DRAFT_KEPT_NOTE, kept["ran_on"]["notes"])
             line = bq.stats_line(kept)
             self.assertEqual((line["look"], line["draft_kept"], line["server"]), ("fail", True, "ollama"))
+            # The redo itself fails (no such lane here): the sender still gets the first draft, not a failed job.
+            again = mk()
+            bq.update(again["id"], draft={"answer": "The first draft.", "ran_on": dict(ran), "at": time.time()}, helpers_off=True)
+            bq._run(again["id"], "nowhere", "m", False)
+            lost = bq.load(again["id"])
+            self.assertEqual((lost["status"], lost["answer"], lost["error"]), ("done", "The first draft.", None))
+            self.assertIn(bq.DRAFT_REDO_FAILED_NOTE, lost["ran_on"]["notes"])
             redo = dict(back, status="done", ran_on={"server": "strata", "model": "big"}, answer="A better answer.")
             self.assertIn("a first draft by small didn't pass", bq.look_lines(redo)[0])
             rl = bq.stats_line(redo)
@@ -2224,7 +2231,7 @@ class StatsLedger(unittest.TestCase):
         self.assertIn("this is the first draft", bq.describe(draft))
         self.assertIn(f"job {draft['id']} wrote a first draft", bq.describe(check))
         self.assertEqual((bq.stats_line(draft)["combine"], bq.stats_line(check)["combine"]), ("draft", "check"))
-        for bad in ({"tools": "web"}, {"yesno": True}, {"model": "iq3s"}):
+        for bad in ({"tools": "web"}, {"yesno": True}, {"model": "iq3s"}, {"images": [__file__]}):
             with self.assertRaises(ValueError):
                 bq.submit("x", who="combo", description="d", combine=True, **bad)
         # a draft that can't be queued comes back as it is, with no second job

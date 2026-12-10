@@ -143,7 +143,7 @@ TOOLS = [
                                     "checks it against the task and writes the final answer. Slower and uses two "
                                     "jobs of your limit; for hard jobs where one model's answer is not enough. Each "
                                     "step goes only where the job would be allowed anyway (the cloud only with "
-                                    "cloud_ok). Not with tools, yesno or model."},
+                                    "cloud_ok). Not with tools, yesno, images or model."},
          "difficulty": {"type": "string", "enum": list(mr.DIFFICULTIES),
                         "description": "How hard the job is, when you know better than the queue's guess: easy = "
                                        "rewording, a short list, a quick fact; hard = an audit, a root-cause hunt, "
