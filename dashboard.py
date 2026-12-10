@@ -477,7 +477,7 @@ def state():
         "per_model": per_model,
         "local_chains": local_chains(policy),
         "local_own": sorted((bq.queue_settings().get("local") or {}).keys()),
-        "cloud_skips": bq.cloud_skips(),
+        "cloud_skips": bq.cloud_skips(), "cloud_skip_why": bq.cloud_skip_reasons(),
         "docs_url": docs_url(),
         "cloud_order": bq.cloud_models(None, policy),
         "backends": {k: bq.backend_ready(k) for k in bq.BACKENDS},
@@ -599,6 +599,8 @@ class Handler(BaseHTTPRequestHandler):
             if self.path == "/api/settings":
                 if not isinstance(body, dict) or not body:
                     raise ValueError("nothing to change")
+                if body.get("action") == "unskip":
+                    return self._send(200, json.dumps(bq.unskip_cloud(str(body.get("model") or ""))))
                 return self._send(200, json.dumps(bq.set_queue_settings(**body)))
             job_id = str(body.get("id") or "")
             action = "cancel" if self.path == "/api/cancel" else str(body.get("action") or "")
@@ -2222,12 +2224,22 @@ function saveSettings(body, what) {
   });
   return saveLine;
 }
+const SKIP_WHY = {"rate limit": "a rate limit", "needs signing in": "it asked to sign in again", "gone": "it said the model is gone"};
+async function unskip(model) {
+  try {
+    const r = await fetch("/api/settings", {method: "POST", headers: {"Content-Type": "application/json", "X-Batch-Dashboard": "1"},
+      body: JSON.stringify({action: "unskip", model})});
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.status);
+    await refresh();
+  } catch (e) { actionError("Couldn't put " + model.split("/").pop() + " back: " + e.message); }
+}
 function stepState(e) {
   const k = e.model.split("/")[0], b = k === "codex" || k === "opencode" ? k : null, skips = data.cloud_skips || {};
   if (!e.on) return ["off", "Switched off in this chain"];
   if (b && !(data.backends || {})[b]) return ["warn", "Not installed here (or bubblewrap is missing)"];
   if (b && !data.settings[b]) return ["warn", BACKEND_NAME[b] + " is switched off under Backups"];
-  if (e.model in skips) return ["warn", "Sitting out after a failure, back in " + until(skips[e.model])];
+  if (e.model in skips) return ["warn", "Sitting out after " + (SKIP_WHY[(data.cloud_skip_why || {})[e.model]] || "a failure")
+    + ", back in " + until(skips[e.model]) + " (at " + new Date(skips[e.model] * 1000).toLocaleTimeString([], {hour: "numeric", minute: "2-digit"}) + ")"];
   return ["on", b ? "Text only: jobs with images skip it" : ""];
 }
 function moveStep(from, to) {
@@ -2522,6 +2534,8 @@ function renderFlow() {
       (data.settings.models || []).includes(e.model) ? el("button", {class: "link step-rm", type: "button", "data-k": "rm:" + e.model,
           text: "Remove this model", onclick: () => removeModel(e.model)}) : null,
       why ? el("div", {class: "step-why", text: why}) : null,
+      e.model in (data.cloud_skips || {}) ? el("button", {class: "link", type: "button", "data-k": "unskip:" + e.model,
+          text: "Try again now", "aria-label": "Try " + name + " again now", onclick: () => unskip(e.model)}) : null,
       el("div", {class: "step-rec", text: recordText(e.model)}),
       el("div", {class: "step-ctl"},
         el("label", {class: "sw"}, el("input", {type: "checkbox", "data-k": "on:" + e.model, checked: e.on ? "" : null,

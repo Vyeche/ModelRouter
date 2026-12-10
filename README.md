@@ -242,6 +242,8 @@ The GIF and both screenshots use demo data.
   jobs already running finish. With this PC off, jobs go to the Ollama box or the cloud (only jobs that allow it),
   or wait until it's back on. Saved in `~/.local/state/model-router/batch/settings.json`. Under it, the cloud
   models in the order they are tried (full names), and a line for any model sitting out after a failure.
+  On the Settings page, a model's card in the cloud chain says why it sits out (a rate limit, it asked to sign in
+  again, or the model is gone) and until when, with a "Try again now" button that puts it back at once.
 - **Cloud models are yours to set up:** none are in the repo. List them in `config.json`'s `"cloud"` (see
   `config.example.json`): `models` per task, run through omp with your own API keys, and `backups` for Codex and
   OpenCode (Codex signed in with `codex login`; OpenCode's free models need no sign-in). ModelRouter never sees a key

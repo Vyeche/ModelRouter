@@ -274,6 +274,7 @@ class BatchE2E(unittest.TestCase):
         self.assertNotEqual(calls[0]["cwd"], os.getcwd())
         skips = json.load(open(os.path.join(self.tmp, "jobs", "cloud-skip.json")))
         self.assertIn("nvidia/gone-model", skips)
+        self.assertEqual(skips["nvidia/gone-model"]["why"], "gone")      # the reason is kept for the Settings page
         self.assertIn("waiting", self.result(lj, 0))   # never sent to the cloud
         self.cli("cancel", lj)
 
@@ -1252,6 +1253,29 @@ class Dashboard(unittest.TestCase):
         self.assertFalse(bq.announce_only("I'll " + "explain this properly. " * 30, job))       # long: a real answer
         self.assertFalse(bq.announce_only("Use a set: it is O(1) per lookup.", job))
         self.assertFalse(bq.announce_only("I'll say yes: it fits.", {"yesno": True}))
+
+    def test_skipped_cloud_models_keep_their_reason_and_can_be_put_back(self):
+        import batch_queue as bq
+        old = os.environ.get("MODEL_ROUTER_BATCH_DIR")
+        os.environ["MODEL_ROUTER_BATCH_DIR"] = tempfile.mkdtemp()
+        try:
+            soon = time.time() + 600
+            with open(bq._skips_path(), "w") as f:                    # the old file format still reads
+                json.dump({"nvidia/vendor/old": soon, "nvidia/vendor/past": time.time() - 5}, f)
+            self.assertEqual(bq.cloud_skips(), {"nvidia/vendor/old": soon})
+            bq.skip_cloud("nvidia/vendor/busy", 60, bq._skip_why("429 Too Many Requests"))
+            self.assertEqual(bq.cloud_skip_reasons(), {"nvidia/vendor/old": None, "nvidia/vendor/busy": "rate limit"})
+            self.assertEqual([bq._skip_why(e) for e in ("401 x", "404 x", "410 x", "500 x")],
+                             ["needs signing in", "gone", "gone", None])
+            bq.unskip_cloud("nvidia/vendor/busy")
+            self.assertEqual(list(bq.cloud_skips()), ["nvidia/vendor/old"])
+            with self.assertRaises(ValueError):
+                bq.unskip_cloud("nvidia/vendor/busy")                    # not sitting out any more
+        finally:
+            if old is None:
+                os.environ.pop("MODEL_ROUTER_BATCH_DIR", None)
+            else:
+                os.environ["MODEL_ROUTER_BATCH_DIR"] = old
 
     def test_long_local_line_spills_to_the_cloud(self):
         import batch_queue as bq

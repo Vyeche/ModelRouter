@@ -1421,24 +1421,59 @@ def _skips_path():
     return os.path.join(jobs_dir(), "cloud-skip.json")
 
 
-def cloud_skips():
-    """{model: skip_until} for cloud models that answered 404/410 (gone) or 429 (rate limit)."""
+def _skip_entries():
+    """{model: {"until": ts, "why": reason}} for skips still in force. Reads the old {model: until} file too."""
     try:
         with open(_skips_path()) as f:
             d = json.load(f)
     except (OSError, ValueError):
         return {}
-    now = time.time()
-    return {k: v for k, v in d.items() if v > now}
+    out, now = {}, time.time()
+    for k, v in (d.items() if isinstance(d, dict) else ()):
+        e = v if isinstance(v, dict) else {"until": v, "why": None}
+        if isinstance(e.get("until"), (int, float)) and not isinstance(e["until"], bool) and e["until"] > now:
+            out[k] = {"until": e["until"], "why": e.get("why") if isinstance(e.get("why"), str) else None}
+    return out
 
 
-def skip_cloud(model, seconds):
-    d = cloud_skips()
-    d[model] = time.time() + seconds
-    fd, tmp = tempfile.mkstemp(dir=jobs_dir(), suffix=".tmp")
-    with os.fdopen(fd, "w") as f:
-        json.dump(d, f)
-    os.replace(tmp, _skips_path())
+def cloud_skips():
+    """{model: skip_until} for cloud models that answered 404/410 (gone), 401 (needs signing in) or 429 (rate limit)."""
+    return {k: e["until"] for k, e in _skip_entries().items()}
+
+
+def cloud_skip_reasons():
+    """{model: "rate limit" | "needs signing in" | "gone" | None} for the skips in force, for the Settings page."""
+    return {k: e["why"] for k, e in _skip_entries().items()}
+
+
+def _change_skips(change):
+    """Read, change and write cloud-skip.json under a lock, so two jobs (or a job and the page) keep each other's."""
+    with open(_skips_path() + ".lock", "a") as lk:
+        fcntl.flock(lk, fcntl.LOCK_EX)
+        d = _skip_entries()
+        change(d)
+        fd, tmp = tempfile.mkstemp(dir=jobs_dir(), suffix=".tmp")
+        with os.fdopen(fd, "w") as f:
+            json.dump(d, f)
+        os.replace(tmp, _skips_path())
+
+
+def skip_cloud(model, seconds, why=None):
+    _change_skips(lambda d: d.__setitem__(model, {"until": time.time() + seconds, "why": why}))
+
+
+def unskip_cloud(model):
+    """The Settings page's "Try again now": the model takes jobs again at once."""
+    if model not in _skip_entries():
+        raise ValueError("that model isn't sitting out")
+    _change_skips(lambda d: d.pop(model, None))
+    return {"ok": True}
+
+
+def _skip_why(err):
+    """The reason a model sits out, in plain words, from the same error _skip_for reads."""
+    m = re.match(r"\s*(\d{3})\b", err or "")
+    return {404: "gone", 410: "gone", 401: "needs signing in", 429: "rate limit"}.get(int(m.group(1)) if m else 0)
 
 
 def _skip_for(err):
@@ -1936,7 +1971,7 @@ def run_cloud(job):
                 notes.append(f"{model}: the job is too long for it; trying the next model")
                 continue
             if _skip_for(why):
-                skip_cloud(model, _skip_for(why))
+                skip_cloud(model, _skip_for(why), _skip_why(why))
             _notice_for(model, why)
             notes.append(f"{model}: {(why or (err or '').strip()[-200:] or 'empty answer')[:160]}")
         raise CloudBusy("; ".join(notes))
