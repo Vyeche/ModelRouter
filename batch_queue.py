@@ -1541,7 +1541,8 @@ def submit(prompt, who, think=False, yesno=False, files=(), images=(), max_token
             cancel(draft["id"])            # the second step couldn't be queued (the sender's job limit): no half job
             raise
         update(draft["id"], combine_check=check["id"])
-        return check
+        # the checking step has the draft's level; it is the sender's word only if the sender gave one
+        return update(check["id"], difficulty_by=draft.get("difficulty_by"), difficulty_why=draft.get("difficulty_why"))
     prompt = str(prompt or "").strip()
     difficulty = (str(difficulty).strip().lower() or None) if difficulty else None
     if difficulty and difficulty not in mr.DIFFICULTIES:
