@@ -295,6 +295,7 @@ def state():
                             "refused": c.get("refused"), "error": c.get("error"), "chars": c.get("chars")}
                            for c in (j.get("tool_calls") or [])[:20]],
             "external": bool(j.get("external")),
+            "cloud_live": j.get("cloud_live") if j.get("status") == "running" else None,
         })
     return {
         "now": time.time(),
@@ -1123,8 +1124,22 @@ function button(label, id, action, opts) {
   if (opts.icon) b.innerHTML = SVG[opts.icon]; else b.textContent = label;
   return b;
 }
+function cloudProgress(j) {
+  // What the cloud call is doing: which model (and which try), thinking or writing, and time left before it gives up.
+  const c = j.cloud_live;
+  if (!c) return el("div", {class: "live", text: "Cloud: starting"});
+  const el_ = Math.max(0, serverNow() - c.started), left = Math.max(0, c.timeout - el_);
+  const name = c.model.split("/").pop(), n = (x) => Number(x).toLocaleString();
+  const what = c.phase === "thinking" ? "thinking" : c.phase === "writing" ? "writing the answer" : "waiting for the first words";
+  const size = c.tokens ? " · " + n(c.tokens) + " tokens" : c.chars ? " · " + n(c.chars) + " characters" : "";
+  return el("div", {class: "live", title: c.model + (c.of > 1 ? " (models are tried in order; the next one takes over if this one fails)" : "")},
+    "Cloud: " + name + (c.of > 1 ? " (try " + c.try + " of " + c.of + ")" : "") + ", " + what + size + " · " +
+      secs(el_) + " so far, gives up in " + secs(left),
+    el("div", {class: "track"}, el("div", {class: "fill", style: "width:" + Math.min(100, 100 * el_ / c.timeout) + "%"})));
+}
 function progress(j) {
   const st = data.strata;
+  if (j.status === "running" && j.ran_on && j.ran_on.server === "nvidia") return cloudProgress(j);
   if (j.status !== "running" || !j.ran_on || j.ran_on.server !== "strata") return null;
   // Strata's numbers belong to whoever holds the turn: say so when this job is only in line.
   const g = data.gate;

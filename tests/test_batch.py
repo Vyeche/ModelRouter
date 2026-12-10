@@ -139,6 +139,7 @@ if "gone" in model:
 else:
     msg = {"role": "assistant", "content": [{"type": "thinking", "thinking": "hm"}, {"type": "text", "text": "cloud says hi"}],
            "provider": prov, "model": mid, "stopReason": "stop"}
+print(json.dumps({"type": "message_update", "message": {"role": "assistant", "content": [{"type": "thinking", "thinking": "h"}]}}))
 print(json.dumps({"type": "message_end", "message": msg}))
 '''
 
@@ -261,6 +262,8 @@ class BatchE2E(unittest.TestCase):
         self.assertIn("cloud says hi", out)
         self.assertIn("nvidia/good-model", out)
         self.assertIn("nvidia/gone-model", out)
+        live = json.load(open(os.path.join(self.tmp, "jobs", cj2 + ".json")))["cloud_live"]   # what the page showed
+        self.assertEqual((live["model"], live["try"]), ("nvidia/good-model", 2))      # the gone one was try 1
         calls = [json.loads(line) for line in open(self.omp_log)]
         self.assertEqual([c["model"] for c in calls[:2]], ["nvidia/gone-model", "nvidia/good-model"])
         self.assertIn("--no-tools", calls[0]["args"])
@@ -1036,6 +1039,22 @@ class Dashboard(unittest.TestCase):
         state = json.loads(self.req("GET", "/api/state", headers=jar)[3])
         self.assertIn("waiting_count", state)
 
+
+    def test_cloud_call_streams_events_and_stops_at_the_timeout(self):
+        import batch_queue as bq
+        seen = []
+        out, err, timed_out = bq._stream_omp([sys.executable, "-c", "import sys; print(sys.stdin.read().upper()); print('{\"type\": \"x\"}')"],
+                                             "hi", self.tmp, seen.append)
+        self.assertEqual((out.splitlines()[0], seen, timed_out), ("HI", [{"type": "x"}], False))
+        old = bq.CLOUD_TIMEOUT
+        bq.CLOUD_TIMEOUT = 1
+        try:
+            t = time.time()
+            _, _, timed_out = bq._stream_omp([sys.executable, "-c", "import time; time.sleep(30)"], "", self.tmp, seen.append)
+        finally:
+            bq.CLOUD_TIMEOUT = old
+        self.assertTrue(timed_out)
+        self.assertLess(time.time() - t, 10)
 
     def test_lane_limits_saved_checked_and_changed_from_the_page(self):
         import batch_queue as bq
