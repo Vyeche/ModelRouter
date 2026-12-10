@@ -329,7 +329,8 @@ def nas_state(policy):
     if time.time() - _nas["t"] > 15:
         _nas.update(t=time.time(), v=mr.ollama_loaded(timeout=2))
     return {"loaded": _nas["v"], "paused": o.get("paused"), "off": o.get("off"),
-            "fits": [n for n in (_nas["v"] or []) if mr.loaded_key(n, policy)]}
+            "fits": [n for n in (_nas["v"] or []) if mr.loaded_key(n, policy)],
+            "keys": [k for k in (mr.loaded_key(n, policy) for n in (_nas["v"] or [])) if k]}   # lab keys loaded now
 
 
 def docs_url():
@@ -1631,21 +1632,31 @@ function button(label, id, action, opts) {
   return b;
 }
 // ---------------------------------------------------------------- per-job model override
+function localStatus(e) {      // [rank, tag] for the picker: can it run now?
+  if (e.model === data.loaded_key || ((data.nas || {}).keys || []).includes(e.model)) return [0, "loaded now"];
+  return e.server === "lemonade" ? [1, "Lemonade turn"] : [2, "not loaded"];
+}
 const modelPick = {};      // job id -> {model, cloud}: what's chosen in an open job, kept across the 4 s refresh
 function modelChoice(j) {
   const open = OPEN.has(j.status), cur = (j.override || {}).model || "";
   const p = modelPick[j.id] || (modelPick[j.id] = {model: cur, cloud: false});
-  const locals = ((data.local_chains || {}).default || []).filter(e => !(j.task === "review") && (!j.tools_job || e.server === "strata"));
+  // Loaded models first (they can run now), then Lemonade ones (a Lemonade turn loads them), then the rest.
+  const locals = ((data.local_chains || {}).default || []).filter(e => !(j.task === "review") && (!j.tools_job || e.server === "strata"))
+    .map((e, i) => ({e, i, s: localStatus(e)})).sort((a, b) => a.s[0] - b.s[0] || a.i - b.i).map(x => Object.assign({}, x.e, {tag: x.s[1]}));
   const clouds = (j.tools_job || j.has_images) ? [] : (data.cloud_known || []);
   const isCloud = (m) => clouds.includes(m);
   const sel = el("select", {"data-k": "model:" + j.id, "aria-label": "Model for this job's next try",
       onchange: (ev) => { p.model = ev.target.value; render(true); }},
     el("option", {value: "", text: "Automatic (lab picks and the chains)", selected: !p.model ? "" : null}),
     locals.length ? el("optgroup", {label: "Local (runs when it's loaded)"},
-      ...locals.map(e => el("option", {value: e.model, text: e.model + " · " + (SERVER_NAME[e.server] || e.server), selected: p.model === e.model ? "" : null}))) : null,
+      ...locals.map(e => el("option", {value: e.model, text: e.model + " · " + (SERVER_NAME[e.server] || e.server) + " · " + e.tag,
+        selected: p.model === e.model ? "" : null}))) : null,
     clouds.length ? el("optgroup", {label: "Cloud (that model first, then the chain)"},
       ...clouds.map(m => el("option", {value: m, text: m.split("/").pop() + " · " + (PROVIDER[m.split("/")[0]] || m.split("/")[0]), selected: p.model === m ? "" : null}))) : null);
-  const needCloud = isCloud(p.model) && !j.cloud_ok;
+  const needCloud = isCloud(p.model) && !j.cloud_ok, picked = locals.find(e => e.model === p.model);
+  const waitNote = picked && picked.tag !== "loaded now" && p.model !== cur ? el("p", {class: "note",
+    text: picked.server === "lemonade" ? "Not loaded now: the job waits for a Lemonade turn to load it."
+      : "Not loaded now: the job waits until that model is loaded (the queue never swaps models)."}) : null;
   const go = el("button", {class: "btn primary", type: "button", "data-k": "model-go:" + j.id,
       disabled: (p.model === cur && open) || (needCloud && !p.cloud) ? "" : null,
       text: open ? (j.status === "running" ? "Use for the next try" : "Use this model") : "Run again with it",
@@ -1665,6 +1676,7 @@ function modelChoice(j) {
   return el("div", {class: "override", onclick: (e) => e.stopPropagation()},
     el("h3", {text: open ? "Model for the next try" : "Run again on a model you choose"}),
     el("div", {class: "ov-row"}, sel, go),
+    waitNote,
     needCloud ? el("label", {class: "ov-cloud"}, el("input", {type: "checkbox", "data-k": "allow-cloud:" + j.id, checked: p.cloud ? "" : null,
         onchange: (ev) => { p.cloud = ev.target.checked; render(true); }}),
       el("span", {}, el("b", {text: "Allow the cloud for this job. "}), "Its sender didn't; this sends the prompt and files off this PC.")) : null,

@@ -314,7 +314,8 @@ The GIF and both screenshots use demo data.
   jobs; it shows the job's description only. Browsers don't allow notifications on the plain-http tailnet address.
 - **Model for one job:** open a job to choose the model its next try uses, local or cloud, or "Automatic". A local
   model still runs only once it is loaded (never a swap). A cloud model goes first, then the rest of the chain. If
-  the sender didn't allow the cloud, you have to tick "Allow the cloud" first. A finished job runs again with the
+  the sender didn't allow the cloud, you have to tick "Allow the cloud" first. Local models are marked "loaded now",
+  "Lemonade turn" or "not loaded", loaded ones first. A finished job runs again with the
   model you pick. Reviews never run locally; tools jobs stay on Strata; jobs with images never go to the cloud.
 - **Notices:** a history of problems, with what to do: cloud models that need signing in, hit a usage or rate
   limit, or time out, and jobs that failed. A sign-in or limit problem also pops up an alert on the page. The queue skips that model meanwhile
