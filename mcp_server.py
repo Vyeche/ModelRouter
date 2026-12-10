@@ -22,6 +22,7 @@ Settings: MODEL_ROUTER_WHO (name shown in the queue; default: the folder the cli
 settings batch_queue.py and model_router.py read.
 """
 import argparse
+import contextlib
 import json
 import time
 import os
@@ -248,6 +249,37 @@ def log_call(name, args, error=None):
         pass
 
 
+_HERE = os.path.dirname(os.path.abspath(__file__))
+STALE_NOTE = ("\n\n[Model Router was updated after this chat connected, so these tools still run the older code: new "
+              "tools and fixes are missing. Reconnect the model-router connector (Claude Code: /mcp) to get them. "
+              "Until then `model-router batch ...` in a terminal runs the new code.]")
+STALE_EVERY_S = 600
+
+
+def _code_times():
+    """When each of the queue's own source files last changed. A connector lives as long as its chat, and Python
+    keeps the code it loaded at the start: an update on disk never reaches it."""
+    out = {}
+    for n in ("mcp_server.py", "batch_queue.py", "model_router.py", "providers.py", "tool_bridge.py"):
+        with contextlib.suppress(OSError):
+            out[n] = os.stat(os.path.join(_HERE, n)).st_mtime
+    return out
+
+
+_loaded = _code_times()
+_stale_said = [0.0]
+
+
+def stale_note(name, now=None):
+    """STALE_NOTE when the code on disk is newer than what this connector loaded: with every submit (where an old
+    rule does harm), otherwise at most every STALE_EVERY_S. Empty when nothing changed."""
+    now = now or time.time()
+    if _code_times() == _loaded or (name != "submit" and now - _stale_said[0] < STALE_EVERY_S):
+        return ""
+    _stale_said[0] = now
+    return STALE_NOTE
+
+
 def call_tool(name, args):
     args = unwrap(args)
     for spec in TOOLS:
@@ -262,7 +294,7 @@ def call_tool(name, args):
                 return {"content": [{"type": "text", "text": f"Error: {msg}"}], "isError": True}
             log_call(name, args)
             try:
-                return {"content": [{"type": "text", "text": spec["fn"](args or {})}], "isError": False}
+                return {"content": [{"type": "text", "text": spec["fn"](args or {}) + stale_note(name)}], "isError": False}
             except Exception as e:  # report to the model, don't crash the server
                 return {"content": [{"type": "text", "text": f"Error: {e}"}], "isError": True}
     return {"content": [{"type": "text", "text": f"Error: unknown tool {name}"}], "isError": True}

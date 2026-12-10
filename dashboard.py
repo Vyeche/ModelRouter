@@ -296,8 +296,35 @@ def stats_for(recs, now):
             "by_who": _mix(rs, lambda r: (r.get("who") or "?").replace(" (batch)", "")),
             "by_server": _mix(done, _where_ran),
             "buckets": _buckets(rs, now, span, out["since"]),
+            "marks": _marks_in(rs, len(done)),
         }
     return out
+
+
+def _marks_in(rs, done):
+    """The chats' marks among these jobs, for the Stats page: how many, the average, how they split into good,
+    mixed and poor, the reasons given, and the most-marked models by kind of job."""
+    rated = [r for r in rs if isinstance(r.get("rating"), int) and not isinstance(r.get("rating"), bool)
+             and 1 <= r["rating"] <= 10]
+    reasons, groups = {}, {}
+    for r in rated:
+        for w in (r["rating_reason"].split(",") if isinstance(r.get("rating_reason"), str) else ()):
+            if w in bq.RATING_REASONS:
+                reasons[w] = reasons.get(w, 0) + 1
+        if isinstance(r.get("model"), str):
+            key = ("cloud" if r.get("server") == "nvidia" else r.get("server"), r["model"],
+                   r.get("task") if isinstance(r.get("task"), str) else None)
+            groups.setdefault(key, []).append(r["rating"])
+    models = [{"server": k[0], "model": k[1], "task": k[2], "rated": len(v), "avg": round(sum(v) / len(v), 1)}
+              for k, v in groups.items()]
+    models.sort(key=lambda m: (-m["rated"], str(m["model"])))
+    return {"rated": len(rated), "done": done,
+            "avg": round(sum(r["rating"] for r in rated) / len(rated), 1) if rated else None,
+            "bands": [["Good (8 to 10)", sum(r["rating"] >= 8 for r in rated)],
+                      ["Mixed (5 to 7)", sum(5 <= r["rating"] <= 7 for r in rated)],
+                      ["Poor (1 to 4)", sum(r["rating"] <= 4 for r in rated)]],
+            "reasons": sorted(([k, n] for k, n in reasons.items()), key=lambda kv: -kv[1]),
+            "models": models[:12], "more": max(0, len(models) - 12)}
 
 
 def _clean(r):
@@ -464,6 +491,23 @@ def local_chains(policy):
     return out
 
 
+_marks = [0.0, []]
+
+
+def marks():
+    """What the chats' marks say, for the page: one line per model and kind of job that has any, most-marked
+    first. Worked out at most every 30 s (it reads the whole ledger)."""
+    if time.time() - _marks[0] > 30:
+        rows = []
+        with contextlib.suppress(Exception):
+            rows = [{"server": r["server"], "model": r["model"], "task": r["task"], "rated": r["rated"],
+                     "avg": r["rating_avg"], "held_back": bool(r.get("held_back"))}
+                    for r in bq.field_stats()["rows"] if r.get("rated")]
+        rows.sort(key=lambda r: (-r["rated"], str(r["model"])))
+        _marks[:] = [time.time(), rows]
+    return _marks[1]
+
+
 def state():
     policy = bq._policy()            # with the cloud models from config.json
     st = mr.live_state(timeout=2)
@@ -542,6 +586,7 @@ def state():
         "chain_own": sorted(t for t in bq.CHAIN_TASKS if t in (policy.get("cloud") or {}) or t in bq.queue_settings()["chains"]),
         "cloud_waits": list(bq.CLOUD_WAITS), "cloud_ctxs": list(bq.CLOUD_CTXS), "cloud_learned": bq.cloud_context(),
         "notices": bq.notices()[:50],
+        "marks": marks(),
         "batch_rule": policy.get("batch_rule", ""),
         "jobs": out_jobs,
         "waiting_count": len(waiting),
@@ -988,6 +1033,19 @@ aside { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; align-c
 .fill { height: 100%; background: var(--wait); border-radius: 3px; transition: width .25s ease-out; }
 .loaded .fill { background: var(--accent); }
 .tag { font-size: .72rem; color: var(--accent-text); margin-left: 6px; font-family: var(--sans); }
+.tag.kind { color: var(--muted); }
+.mark { min-width: 0; }
+.st-marks { margin-top: 16px; }
+.mk-grid { margin-top: 12px; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px 32px; }
+.mk-grid > div { min-width: 0; }
+#mk-more { margin-top: 10px; }
+h4.mk-h { margin: 0 0 8px; font-size: .84rem; font-weight: 600; color: var(--muted); }
+@media (max-width: 760px) { .mk-grid { grid-template-columns: minmax(0, 1fr); } }
+.mark .who { display: flex; align-items: baseline; min-width: 0; flex: 1 1 auto; }
+.mark .c { flex: none; }
+.mark .who .mono { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; overflow-wrap: normal; }
+.mark .tag { flex: none; white-space: nowrap; }
+.mark .held { margin-top: 5px; font-size: .78rem; color: var(--bad-text); }
 .side { font-size: .84rem; color: var(--muted); margin: 0; }
 .list { margin: 0; padding: 0; list-style: none; display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; font-size: .82rem; }
 .list li { display: flex; justify-content: space-between; gap: 8px; }
@@ -1049,6 +1107,7 @@ pre .nh.first { margin-top: 0; }
 .empty .last .link { color: var(--muted); text-decoration-color: var(--line-2); }
 .nbadge { display: inline-block; min-width: 18px; margin-left: 6px; padding: 0 5px; border-radius: 9px; background: var(--accent);
   color: var(--on-accent); font-size: .72rem; font-weight: 700; line-height: 18px; text-align: center; font-variant-numeric: tabular-nums; }
+.qbadge { background: var(--wait-soft); color: var(--wait); }   /* jobs in hand: calmer than a new notice */
 [hidden] { display: none !important; }   /* hidden always wins over a display rule (grid, flex) */
 .set-sec { margin-top: 16px; }
 .hist { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 6px; }
@@ -1345,7 +1404,7 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
 <header class="top"><div class="top-in">
   <a class="brand" href="#" aria-label="Model Router: home"><img src="/favicon.svg" width="26" height="26" alt=""><h1>Model Router</h1></a>
   <nav class="views" aria-label="Views">
-    <a href="#" data-view="queue">Queue</a><a href="#stats" data-view="stats">Stats</a><a href="#notices" data-view="notices">Notices<span class="nbadge" id="nbadge" hidden></span></a><a href="#settings" data-view="settings">Settings</a><a href="#help" data-view="help">Help</a>
+    <a href="#" data-view="queue">Queue<span class="nbadge qbadge" id="qbadge" hidden></span></a><a href="#stats" data-view="stats">Stats</a><a href="#notices" data-view="notices">Notices<span class="nbadge" id="nbadge" hidden></span></a><a href="#settings" data-view="settings">Settings</a><a href="#help" data-view="help">Help</a>
   </nav>
   <button class="lonly" id="local-only" type="button" aria-pressed="false" hidden
     data-tip="Privacy switch. While it's on, nothing goes to the cloud, whatever a job allows: jobs run on this PC and the home network only, and jobs that need the cloud (code reviews, jobs no local model fits) wait until it's off. A cloud call already under way finishes (its prompt has already gone); the job stops before trying another model."><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3" y="7" width="10" height="7" rx="1.5"/><path class="shackle" d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/></svg><span id="local-only-t">Local only</span></button>
@@ -1406,6 +1465,11 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
         <ol class="list cloud-list" id="cloud"></ol>
       </details>
     </div>
+    <div class="box" id="marks-box" hidden>
+      <h2>Marks <button class="info" type="button" data-tip="The average mark chats gave each model's answers, from 1 (useless) to 10 (used as it was), by kind of job. A helper model held back from a kind of job has averaged under 4 over at least 5 marks; Learn from marks under Limits turns that off." aria-label="About Marks: The average mark chats gave each model's answers, from 1 (useless) to 10 (used as it was), by kind of job. A helper model held back from a kind of job has averaged under 4 over at least 5 marks; Learn from marks under Limits turns that off."><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M8 7.2v4M8 4.9v.1"/></svg></button></h2>
+      <div class="bars" id="marks-bars"></div>
+      <p class="side" id="marks-more" hidden></p>
+    </div>
   </aside>
 </main>
 <main id="v-stats" class="single" hidden>
@@ -1421,6 +1485,15 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
     <section class="box"><h3 class="h">By caller</h3><div id="mix-who"></div>
       <h3 class="h" style="margin-top:18px">Where done jobs ran</h3><div id="mix-srv"></div></section>
   </div>
+  <section class="box st-marks" id="st-marks">
+    <div class="box-head"><h3 class="h">Marks</h3><p class="side" id="mk-sub"></p></div>
+    <div class="st-grid mk-grid" id="mk-grid">
+      <div><h4 class="h mk-h">How answers were marked</h4><div id="mix-band"></div>
+        <h4 class="h mk-h" style="margin-top:18px">Reasons given</h4><div id="mix-why"></div></div>
+      <div><h4 class="h mk-h">By model and kind of job</h4><div class="bars" id="mk-models"></div>
+        <p class="side" id="mk-more" hidden></p></div>
+    </div>
+  </section>
   <p class="foot" id="st-foot"></p>
 </main>
 <main id="v-notices" class="single" hidden>
@@ -2360,6 +2433,18 @@ function renderPC() {
     el("div", {class: "bar-top"}, el("span", {text: k}), el("span", {class: "c", text: v})),
     el("div", {class: "track"}, el("div", {class: "fill", style: "width:" + Math.max(1, Math.min(100, pct)).toFixed(1) + "%"})))));
 }
+function markRow(m, held) {
+  // one model on one kind of job: its average mark as a bar, used by the Queue's Marks card and the Stats page
+  const parts = String(m.model).split("/"), last = parts[parts.length - 1];
+  const name = last.length <= 8 && parts.length > 1 ? parts.slice(-2).join("/") : last;   // "codex/default", not "default"
+  const kind = m.task || "general", sure = m.rated >= 3;       // one or two marks don't colour the bar
+  return el("div", {class: "bar mark " + (held || (sure && m.avg < 4) ? "bad" : sure && m.avg < 6 ? "warn" : "")},
+    el("div", {class: "bar-top"},
+      el("span", {class: "who"}, el("span", {class: "mono", text: name, title: m.model}), el("span", {class: "tag kind", text: kind})),
+      el("span", {class: "c", text: Number(m.avg).toFixed(1) + " · " + m.rated + (m.rated === 1 ? " mark" : " marks")})),
+    el("div", {class: "track"}, el("div", {class: "fill", style: "width:" + Math.max(1, Math.min(100, m.avg * 10)).toFixed(0) + "%"})),
+    held ? el("div", {class: "held", text: "Held back from " + kind + " jobs while another model can take them"}) : null);
+}
 function renderSide() {
   renderLimits();
   renderGate();
@@ -2369,6 +2454,11 @@ function renderSide() {
   const wtip = "Waiting jobs that need a model other than the loaded one. " + (data.batch_rule ? data.batch_rule + " " : "") +
     "The queue switches only for its own batched Lemonade turn; for another Strata model, a chat can switch with strata-pilot's switch_model.";
   $("wpm-info").dataset.tip = wtip; $("wpm-info").setAttribute("aria-label", "About Waiting per model: " + wtip);
+  const mk = data.marks || [];
+  $("marks-box").hidden = !mk.length;
+  $("marks-bars").replaceChildren(...mk.slice(0, 8).map(m => markRow(m, m.held_back)));
+  $("marks-more").textContent = mk.length > 8 ? (mk.length - 8) + " more: model-router batch field-stats" : "";
+  $("marks-more").hidden = mk.length <= 8;
   const bars = $("bars"); bars.replaceChildren();
   const entries = Object.entries(data.per_model).sort((a, b) => b[1] - a[1]);
   const max = Math.max(1, ...entries.map(e => e[1]));
@@ -2446,7 +2536,7 @@ function renderAll(force) {
   else if (view === "notices") renderNotices();
   else if (view === "settings") renderSettings();
   else renderHelp();
-  renderNoticeBadge(); renderPop();
+  renderNoticeBadge(); renderQueueBadge(); renderPop();
 }
 
 // ---------------------------------------------------------------- settings
@@ -2929,6 +3019,12 @@ async function postNotices(body) {
   refresh();
 }
 const openNotices = () => (data.notices || []).filter(n => !n.dismissed);
+function renderQueueBadge() {
+  // every job waiting or running, whatever the Queue view's filters show
+  const n = data.jobs.filter(j => OPEN.has(j.status)).length, b = $("qbadge");
+  b.hidden = !n; b.textContent = n > 99 ? "99+" : n;
+  b.title = n + (n === 1 ? " job" : " jobs") + " waiting or running";
+}
 let lastUnseen = null;
 function renderNoticeBadge() {
   const unseen = openNotices().filter(n => !n.seen).length, b = $("nbadge");
@@ -3047,7 +3143,9 @@ function renderStats() {
     mini("Refused", "Jobs turned away by policy, such as code reviews, which local models do badly.", String(w.refused || 0)),
     mini("Needed a retry", "Share of done or failed jobs that needed more than one attempt.", pct(w.retried), tone(w.retried, 1, .2, true)),
     mini("Chain follow-ups", "Jobs submitted with continue_from, carrying on from an earlier job's handoff note.", String(w.chains || 0)),
-    mini("Callers", "Different chats and tools that sent jobs.", String(w.callers || 0)));
+    mini("Callers", "Different chats and tools that sent jobs.", String(w.callers || 0)),
+    mini("Average mark", "The average of the marks chats gave checked answers, from 1 (useless) to 10 (used as it was). See Marks below.",
+         w.marks && w.marks.rated ? Number(w.marks.avg).toFixed(1) + " of 10" : "none yet", w.marks && w.marks.rated >= 3 ? tone(w.marks.avg, 4, 6) : ""));
   // activity chart
   const tot = rows.map(r => r[0] + r[1] + r[2]), top = Math.max(1, ...tot);
   const nice = top <= 4 ? 4 : Math.ceil(top / 4) * 4;
@@ -3078,6 +3176,21 @@ function renderStats() {
   const SERVER = {strata: "Strata", lemonade: "Lemonade", ollama: "Ollama box", nvidia: "NVIDIA", openrouter: "OpenRouter",
     codex: "Codex", opencode: "OpenCode", cloud: "Cloud"};
   mix(w.by_who || [], $("mix-who")); mix((w.by_server || []).map(([k, n]) => [SERVER[k] || k, n]), $("mix-srv"));
+  // marks: what the chats that sent the jobs said about the answers
+  const M = w.marks || {rated: 0, bands: [], reasons: [], models: []};
+  $("mk-sub").textContent = M.rated ? M.rated + " of " + (M.done || 0) + " done jobs marked · average " + Number(M.avg).toFixed(1) + " of 10"
+    : "No answers marked in this range. A chat marks an answer with the rate tool once it has checked it.";
+  $("mk-grid").hidden = !M.rated;
+  if (M.rated) {
+    const WHY = {correct: "Correct", partly: "Partly right", wrong: "Wrong", made_things_up: "Made things up", missed_the_point: "Missed the point",
+      false_finding: "False finding", empty: "Empty", cut_off: "Cut off", too_slow: "Too slow", not_verified: "Not verified"};
+    mix(M.bands.filter(x => x[1]), $("mix-band"));
+    if (M.reasons.length) mix(M.reasons.map(([k, n]) => [WHY[k] || k, n]), $("mix-why"));
+    else $("mix-why").replaceChildren(el("p", {class: "side", text: "No reasons were given."}));
+    const held = (m) => (data.marks || []).some(x => x.held_back && x.server === m.server && x.model === m.model && x.task === m.task);
+    $("mk-models").replaceChildren(...M.models.map(m => markRow(m, held(m))));
+    $("mk-more").textContent = M.more ? M.more + " more: model-router batch field-stats" : ""; $("mk-more").hidden = !M.more;
+  }
   $("st-foot").textContent = "Counts come from a ledger that keeps only numbers (never prompts or answers), plus the jobs still on this page. " +
     "Token counts are estimates (answer characters ÷ 4). Work handed off is real model time, not a measured saving against another way of working.";
 }
