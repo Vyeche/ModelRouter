@@ -1799,6 +1799,29 @@ def run_cloud(job):
         shutil.rmtree(workdir, ignore_errors=True)
 
 
+def cloud_round_failed(job_id, job, e):
+    """The whole cloud chain failed for this job. Try again later, up to Settings' cloud retries; then a job only the
+    cloud can do stops, saying why, so whoever sent it can do the work itself, and one a local model fits keeps
+    waiting for that model, without the cloud."""
+    skips = cloud_skips()
+    pause = max(600, min((min(skips.values()) - time.time()) if skips else 600, 6 * 3600))
+    rounds = load(job_id).get("cloud_rounds", 0) + 1
+    limit = queue_settings()["cloud_rounds"]
+    if not limit or rounds < limit:
+        update(job_id, status="waiting", pid=None, ran_on=None, cloud_not_before=time.time() + pause,
+               cloud_rounds=rounds, last_retry=f"cloud unavailable ({str(e)[:240]})")
+        return "again"
+    why = f"the cloud chain failed {rounds} time" + ("s" if rounds > 1 else "") + f" ({str(e)[:300]})"
+    if job.get("fits") == {} or job.get("task") == "review":
+        update(job_id, status="failed", pid=None, finished=time.time(), cloud_rounds=rounds,
+               error=f"Stopped: {why}. No answer came back; do the work yourself, or submit it again later.")
+        notify("failed", "cloud", f"job {job_id}: stopped after {rounds} cloud tries")
+        return "stopped"
+    update(job_id, status="waiting", pid=None, ran_on=None, cloud_rounds=rounds, cloud_given_up=True,
+           last_retry=f"{why}; now waiting for a local model only")
+    return "local only"
+
+
 def _run(job_id, where, model_id, think, inside_turn=None):
     """One job in its own process (so cancel can stop just it), or inside a Lemonade turn's process."""
     job = load(job_id)
@@ -1832,25 +1855,7 @@ def _run(job_id, where, model_id, think, inside_turn=None):
             update(job_id, handoff=note, handoff_pending=False)
         return 0
     except CloudBusy as e:
-        # The cloud is busy or gone for now; a local model may still take it. Try the cloud again later.
-        skips = cloud_skips()
-        pause = max(600, min((min(skips.values()) - time.time()) if skips else 600, 6 * 3600))
-        rounds = load(job_id).get("cloud_rounds", 0) + 1
-        limit = queue_settings()["cloud_rounds"]
-        if limit and rounds >= limit:
-            # Settings' cloud retries used up. A job only the cloud can do stops, saying why, so whoever sent it
-            # can do the work itself; one a local model fits keeps waiting for that model, without the cloud.
-            why = f"the cloud chain failed {rounds} time" + ("s" if rounds > 1 else "") + f" ({str(e)[:300]})"
-            if not job.get("fits") and job.get("fits") is not None or job.get("task") == "review":
-                update(job_id, status="failed", pid=None, finished=time.time(), cloud_rounds=rounds,
-                       error=f"Stopped: {why}. No answer came back; do the work yourself, or submit it again later.")
-                notify("failed", "cloud", f"job {job_id}: stopped after {rounds} cloud tries")
-            else:
-                update(job_id, status="waiting", pid=None, ran_on=None, cloud_rounds=rounds, cloud_given_up=True,
-                       last_retry=f"{why}; now waiting for a local model only")
-        else:
-            update(job_id, status="waiting", pid=None, ran_on=None, cloud_not_before=time.time() + pause,
-                   cloud_rounds=rounds, last_retry=f"cloud unavailable ({str(e)[:240]})")
+        cloud_round_failed(job_id, job, e)
     except Retry as e:
         # Not now: back to waiting, with a growing pause. Only MAX_WAIT_S ends the wait.
         n = load(job_id).get("retries", 0) + 1

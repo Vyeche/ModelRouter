@@ -1217,6 +1217,24 @@ class Dashboard(unittest.TestCase):
             for bad in (7, True, "300"):
                 with self.assertRaises(ValueError):
                     bq.set_queue_settings(cloud_after=bad)
+            # cloud retries: again until the limit, then stop (cloud only) or wait for a local model only
+            bq.set_queue_settings(cloud_rounds=2)
+            bq.save({"id": "ffffffffffff", "status": "running", "fits": {}, "task": "code", "created": 1})
+            self.assertEqual(bq.cloud_round_failed("ffffffffffff", {"fits": {}}, bq.CloudBusy("all timed out")), "again")
+            self.assertEqual(bq.cloud_round_failed("ffffffffffff", {"fits": {}}, bq.CloudBusy("all timed out")), "stopped")
+            j = bq.load("ffffffffffff")
+            self.assertEqual(j["status"], "failed")
+            self.assertIn("do the work yourself", bq.describe(j))
+            bq.save({"id": "999999999999", "status": "running", "fits": {"a": False}, "cloud_rounds": 1, "created": 1})
+            self.assertEqual(bq.cloud_round_failed("999999999999", {"fits": {"a": False}}, bq.CloudBusy("x")), "local only")
+            self.assertTrue(bq.load("999999999999")["cloud_given_up"])
+            # a cancelled job says who stopped it
+            bq.save({"id": "888888888888", "status": "waiting", "created": time.time(), "who": "tester"})
+            out = bq.describe(bq.cancel("888888888888", by="the person watching the queue (on the dashboard)"))
+            self.assertIn("cancelled by the person watching the queue", out)
+            self.assertIn("do the work yourself", out)
+            bq.save({"id": "777777777777", "status": "waiting", "created": time.time(), "who": "tester"})
+            self.assertIn("cancelled by its sender", bq.describe(bq.cancel("777777777777")))
         finally:
             if old is None:
                 os.environ.pop("MODEL_ROUTER_BATCH_DIR", None)
