@@ -329,7 +329,8 @@ def nas_state(policy):
     if time.time() - _nas["t"] > 15:
         _nas.update(t=time.time(), v=mr.ollama_loaded(timeout=2))
     return {"loaded": _nas["v"], "paused": o.get("paused"), "off": o.get("off"),
-            "fits": [n for n in (_nas["v"] or []) if mr.loaded_key(n, policy)]}
+            "fits": [n for n in (_nas["v"] or []) if mr.loaded_key(n, policy)],
+            "keys": [k for k in (mr.loaded_key(n, policy) for n in (_nas["v"] or [])) if k]}   # lab keys loaded now
 
 
 def docs_url():
@@ -787,6 +788,11 @@ h2 { margin: 0 0 10px; font-size: .95rem; font-weight: 600; color: var(--text); 
 .tab { background: none; border: 0; padding: 8px 12px 10px; color: var(--muted); cursor: pointer; font-size: .9rem;
   border-bottom: 2px solid transparent; margin-bottom: -1px; transition: color .15s ease-out, border-color .15s ease-out; }
 .tab:hover { color: var(--text); }
+.filters { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; margin: -4px 0 12px; font-size: .82rem; }
+.filters:empty { display: none; }
+.filter { display: inline-flex; gap: 6px; align-items: center; }
+.filter select { font: inherit; color: var(--text); background: var(--panel-2); border: 1px solid var(--line-2);
+  border-radius: 8px; padding: 4px 8px; max-width: 220px; }
 .tab[aria-selected="true"] { color: var(--text); border-bottom-color: var(--accent); }
 .tab .n { margin-left: 6px; font-size: .78rem; color: var(--faint); font-variant-numeric: tabular-nums; }
 
@@ -1247,6 +1253,7 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
     <p class="today" id="today"></p>
     <section class="box lemon-ready" id="lemon-ready" hidden aria-live="polite"></section>
     <div class="tabs" role="tablist" id="tabs"></div>
+    <div class="filters" id="filters"></div>
     <div class="jobs" id="jobs" role="tabpanel"><div class="empty">Loading jobs…</div></div>
   </section>
   <aside>
@@ -1428,6 +1435,8 @@ model-router batch result &lt;job id&gt;</pre>
         <kbd>Esc</kbd> back to the queue.</p></section>
   </div>
   <section class="box faq"><h3 class="h">Questions</h3><div id="faq"></div></section>
+  <p class="foot notify" id="notify-wrap" hidden><label><input id="notify-failed" type="checkbox">
+    Tell me when a job fails (a browser notification with its description only)</label></p>
   <p class="foot" id="docs-foot" hidden>Full documentation: the <a id="docs-link" href="#">ModelRouter wiki</a>.</p>
 </main>
 <div id="tip" role="tooltip" hidden></div>
@@ -1435,6 +1444,7 @@ model-router batch result &lt;job id&gt;</pre>
 "use strict";
 const $ = (id) => document.getElementById(id);
 const OPEN = new Set(["waiting", "running"]);
+let filt = {who: "", status: ""};          // the queue list's filter, kept in the hash: #all&who=X&status=failed
 let tipFor = null, view = "queue", data = null, tab = "active", openIds = new Set(), lastOk = 0, timer = null;
 
 function el(tag, attrs, ...kids) {
@@ -1563,8 +1573,8 @@ function cloudChip() {
 new ResizeObserver(([e]) => document.documentElement.style.setProperty("--head-h", Math.round(e.borderBoxSize[0].blockSize) + "px"))
   .observe(document.querySelector(".top"));
 function counts() {
-  const c = {active: 0, finished: 0, all: data.jobs.length};
-  for (const j of data.jobs) OPEN.has(j.status) ? c.active++ : c.finished++;
+  const c = {active: 0, finished: 0, all: 0};
+  for (const j of data.jobs) if (filtered(j)) { c.all++; OPEN.has(j.status) ? c.active++ : c.finished++; }
   return c;
 }
 function renderTabs() {
@@ -1580,7 +1590,23 @@ function renderTabs() {
         e.preventDefault(); tab = next; render(true); $("tab-" + next).focus();
       }}, label, el("span", {class: "n", text: c[k]})));
   $("jobs").setAttribute("aria-labelledby", "tab-" + tab);
+  renderFilters();
 }
+function renderFilters() {
+  const box = $("filters");
+  if (box.contains(document.activeElement) && document.activeElement.tagName === "SELECT") return;   // a list is open
+  const whos = [...new Set(data.jobs.map(j => shortWho(j.who)).filter(Boolean).concat(filt.who ? [filt.who] : []))].sort();
+  const statuses = FILTER_STATUS.filter(st => st === filt.status || data.jobs.some(j => j.status === st));
+  const pick = (k, label, all, items, name) => el("label", {class: "filter"}, el("span", {class: "k", text: label}),
+    el("select", {"data-k": "filter:" + k, "aria-label": "Show jobs " + name, onchange: (e) => setFilter(k, e.target.value)},
+      el("option", {value: "", text: all, selected: !filt[k] ? "" : null}),
+      ...items.map(v => el("option", {value: v, text: v, selected: filt[k] === v ? "" : null}))));
+  box.replaceChildren(pick("who", "From", "every caller", whos, "from one caller"),
+    pick("status", "Status", "any", statuses, "with one status"),
+    filt.who || filt.status ? el("button", {class: "link", type: "button", "data-k": "filter:clear", text: "Clear filter",
+      onclick: () => { filt = {who: "", status: ""}; render(true); }}) : null);
+}
+const filtered = (j) => (!filt.who || shortWho(j.who) === filt.who) && (!filt.status || j.status === filt.status);
 
 const VERB = {cancel: "cancel", top: "move", up: "move", down: "move", bottom: "move", retry: "run again"};
 async function act(id, action, btn) {
@@ -1606,21 +1632,31 @@ function button(label, id, action, opts) {
   return b;
 }
 // ---------------------------------------------------------------- per-job model override
+function localStatus(e) {      // [rank, tag] for the picker: can it run now?
+  if (e.model === data.loaded_key || ((data.nas || {}).keys || []).includes(e.model)) return [0, "loaded now"];
+  return e.server === "lemonade" ? [1, "Lemonade turn"] : [2, "not loaded"];
+}
 const modelPick = {};      // job id -> {model, cloud}: what's chosen in an open job, kept across the 4 s refresh
 function modelChoice(j) {
   const open = OPEN.has(j.status), cur = (j.override || {}).model || "";
   const p = modelPick[j.id] || (modelPick[j.id] = {model: cur, cloud: false});
-  const locals = ((data.local_chains || {}).default || []).filter(e => !(j.task === "review") && (!j.tools_job || e.server === "strata"));
+  // Loaded models first (they can run now), then Lemonade ones (a Lemonade turn loads them), then the rest.
+  const locals = ((data.local_chains || {}).default || []).filter(e => !(j.task === "review") && (!j.tools_job || e.server === "strata"))
+    .map((e, i) => ({e, i, s: localStatus(e)})).sort((a, b) => a.s[0] - b.s[0] || a.i - b.i).map(x => Object.assign({}, x.e, {tag: x.s[1]}));
   const clouds = (j.tools_job || j.has_images) ? [] : (data.cloud_known || []);
   const isCloud = (m) => clouds.includes(m);
   const sel = el("select", {"data-k": "model:" + j.id, "aria-label": "Model for this job's next try",
       onchange: (ev) => { p.model = ev.target.value; render(true); }},
     el("option", {value: "", text: "Automatic (lab picks and the chains)", selected: !p.model ? "" : null}),
     locals.length ? el("optgroup", {label: "Local (runs when it's loaded)"},
-      ...locals.map(e => el("option", {value: e.model, text: e.model + " · " + (SERVER_NAME[e.server] || e.server), selected: p.model === e.model ? "" : null}))) : null,
+      ...locals.map(e => el("option", {value: e.model, text: e.model + " · " + (SERVER_NAME[e.server] || e.server) + " · " + e.tag,
+        selected: p.model === e.model ? "" : null}))) : null,
     clouds.length ? el("optgroup", {label: "Cloud (that model first, then the chain)"},
       ...clouds.map(m => el("option", {value: m, text: m.split("/").pop() + " · " + (PROVIDER[m.split("/")[0]] || m.split("/")[0]), selected: p.model === m ? "" : null}))) : null);
-  const needCloud = isCloud(p.model) && !j.cloud_ok;
+  const needCloud = isCloud(p.model) && !j.cloud_ok, picked = locals.find(e => e.model === p.model);
+  const waitNote = picked && picked.tag !== "loaded now" && p.model !== cur ? el("p", {class: "note",
+    text: picked.server === "lemonade" ? "Not loaded now: the job waits for a Lemonade turn to load it."
+      : "Not loaded now: the job waits until that model is loaded (the queue never swaps models)."}) : null;
   const go = el("button", {class: "btn primary", type: "button", "data-k": "model-go:" + j.id,
       disabled: (p.model === cur && open) || (needCloud && !p.cloud) ? "" : null,
       text: open ? (j.status === "running" ? "Use for the next try" : "Use this model") : "Run again with it",
@@ -1640,6 +1676,7 @@ function modelChoice(j) {
   return el("div", {class: "override", onclick: (e) => e.stopPropagation()},
     el("h3", {text: open ? "Model for the next try" : "Run again on a model you choose"}),
     el("div", {class: "ov-row"}, sel, go),
+    waitNote,
     needCloud ? el("label", {class: "ov-cloud"}, el("input", {type: "checkbox", "data-k": "allow-cloud:" + j.id, checked: p.cloud ? "" : null,
         onchange: (ev) => { p.cloud = ev.target.checked; render(true); }}),
       el("span", {}, el("b", {text: "Allow the cloud for this job. "}), "Its sender didn't; this sends the prompt and files off this PC.")) : null,
@@ -1912,7 +1949,14 @@ function renderJobs(force) {
 }
 function fillJobs(box) {
   box.replaceChildren();
-  const list = data.jobs.filter(j => tab === "all" || (tab === "active") === OPEN.has(j.status));
+  const list = data.jobs.filter(j => (tab === "all" || (tab === "active") === OPEN.has(j.status)) && filtered(j));
+  if (!list.length && (filt.who || filt.status)) {
+    box.append(el("div", {class: "empty"}, "No jobs here match the filter (" +
+      [filt.who && "from " + filt.who, filt.status && filt.status].filter(Boolean).join(", ") + "). ",
+      el("button", {class: "link", type: "button", "data-k": "filter:clear-empty", text: "Clear filter",
+        onclick: () => { filt = {who: "", status: ""}; render(true); }})));
+    return;
+  }
   if (!list.length) {
     box.append(tab === "active"
       ? el("div", {class: "empty"}, "Nothing waiting or running. Jobs arrive from chats (the model-router ",
@@ -2121,10 +2165,19 @@ function showBanner() {
 function alertBanner(msg) { fetchMsg = msg; showBanner(); }
 function actionError(msg) { actMsg = msg; clearTimeout(actTimer); actTimer = setTimeout(() => { actMsg = ""; showBanner(); }, 10000); showBanner(); }
 function fromHash() {
-  const h = location.hash.slice(1);
+  const [h, q] = location.hash.slice(1).split(/&(.*)/s), p = new URLSearchParams(q || "");
   if (h === "stats" || h === "help" || h === "notices" || h === "settings") view = h;
-  else { view = "queue"; tab = (h === "finished" || h === "all") ? h : "active"; }
+  else { view = "queue"; tab = (h === "finished" || h === "all") ? h : "active";
+    filt = {who: (p.get("who") || "").slice(0, 80), status: FILTER_STATUS.includes(p.get("status")) ? p.get("status") : ""}; }
 }
+const FILTER_STATUS = ["waiting", "running", "done", "failed", "cancelled", "expired", "refused"];
+function filterHash() {
+  const p = new URLSearchParams();
+  if (filt.who) p.set("who", filt.who);
+  if (filt.status) p.set("status", filt.status);
+  return p.toString();
+}
+function setFilter(k, v) { filt[k] = v; render(true); }
 function render(force) {
   const act = document.activeElement, focusKey = act && act !== document.body && act.dataset ? act.dataset.k : null;
   renderAll(force);
@@ -2134,7 +2187,8 @@ function render(force) {
   }
 }
 function renderAll(force) {
-  const hash = view !== "queue" ? view : tab === "active" ? "" : tab;
+  const fh = view === "queue" ? filterHash() : "";
+  const hash = view !== "queue" ? view : (tab === "active" && !fh ? "" : tab + (fh ? "&" + fh : ""));
   if (location.hash.slice(1) !== hash) history.replaceState(null, "", hash ? "#" + hash : location.pathname + location.search);
   for (const v of ["queue", "stats", "help", "notices", "settings"]) $("v-" + v).hidden = view !== v;
   for (const a of document.querySelectorAll(".views a"))
@@ -2748,6 +2802,42 @@ document.addEventListener("keydown", (e) => {
   if (view === "stats" && "123".includes(e.key) && e.key) setRange(RANGES[+e.key - 1][0]);
 });
 
+// ---------------------------------------------------------------- a note when a job finishes (#70)
+// While the tab is hidden, its title counts jobs that finish: "(3 · 1 failed) Batch Queue". Optionally a browser
+// notification for failed jobs (off by default; only where the browser allows it: localhost or https). It carries the
+// job's description and status, never its prompt or answer.
+const BASE_TITLE = document.title, FINISHED = new Set(["done", "failed", "cancelled", "expired"]);
+let lastStatus = null, hiddenDone = 0, hiddenFailed = 0, notifyFailed = false;
+function updateTitle() {
+  document.title = document.hidden && hiddenDone ? "(" + hiddenDone + (hiddenFailed ? " · " + hiddenFailed + " failed" : "") + ") " + BASE_TITLE : BASE_TITLE;
+}
+function noteFinished(jobs) {
+  const first = lastStatus === null, next = new Map();
+  for (const j of jobs) {
+    const prev = first ? undefined : lastStatus.get(j.id);
+    if (prev !== undefined && !FINISHED.has(prev) && FINISHED.has(j.status)) {
+      if (document.hidden) { hiddenDone++; if (j.status === "failed") hiddenFailed++; }
+      if (j.status === "failed" && notifyFailed && Notification.permission === "granted")
+        try { new Notification("Job failed", {body: String(j.description || "").slice(0, 160), tag: "job-" + j.id, silent: true}); } catch (e) {}
+    }
+    next.set(j.id, j.status);
+  }
+  lastStatus = next; updateTitle();
+}
+function initFinishNotes() {
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) { hiddenDone = hiddenFailed = 0; } updateTitle(); });
+  if (typeof Notification === "undefined" || !window.isSecureContext) return;      // e.g. the tailnet address (plain http)
+  const box = $("notify-failed");
+  $("notify-wrap").hidden = false;
+  try { notifyFailed = localStorage.getItem("bq.notifyFailed") === "1" && Notification.permission === "granted"; } catch (e) {}
+  box.checked = notifyFailed;
+  box.addEventListener("change", async () => {
+    let on = box.checked;
+    if (on && Notification.permission !== "granted") on = (await Notification.requestPermission().catch(() => "denied")) === "granted";
+    notifyFailed = box.checked = on;
+    try { localStorage.setItem("bq.notifyFailed", on ? "1" : "0"); } catch (e) {}
+  });
+}
 async function refresh() {
   try {
     const r = await fetch("/api/state", {cache: "no-store"});
@@ -2757,6 +2847,7 @@ async function refresh() {
     data = d; lastOk = Date.now(); alertBanner("");
     $("docs-foot").hidden = !d.docs_url; if (d.docs_url) $("docs-link").href = d.docs_url;
     const ids = new Set(d.jobs.map(j => j.id)); for (const id of openIds) if (!ids.has(id)) openIds.delete(id);
+    noteFinished(d.jobs);
     render();
   } catch (e) {
     alertBanner("Can't read the queue: " + e.message + ". Is the dashboard still running?");
@@ -2777,7 +2868,7 @@ function tick() {
 function schedule() { clearInterval(timer); timer = setInterval(() => { if (!document.hidden) refresh(); else tick(); }, 4000); }
 document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
 setInterval(tick, 1000);
-refresh(); schedule();
+initFinishNotes(); refresh(); schedule();
 </script>
 </body>
 </html>

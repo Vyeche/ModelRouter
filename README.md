@@ -307,9 +307,15 @@ The GIF and both screenshots use demo data.
     `result`. A local one goes to the cloud when that's allowed (the part is kept meanwhile). Strata's replies come
     through strata-gate, which doesn't say yet whether they were cut off.
   - Cloud jobs show the provider that answered (NVIDIA, OpenRouter, Codex, OpenCode), and so does the Stats page.
+- **Filter the list:** "From" and "Status" under the tabs show one caller's jobs, or only failed ones. The tab
+  counts follow the filter, and the address keeps it (for example `#all&who=AIModelLab&status=failed`).
+- **When jobs finish:** while the tab is in the background its title counts jobs that finish, for example
+  "(3 · 1 failed) Batch Queue". On this PC (localhost) a box at the bottom turns on a browser notification for failed
+  jobs; it shows the job's description only. Browsers don't allow notifications on the plain-http tailnet address.
 - **Model for one job:** open a job to choose the model its next try uses, local or cloud, or "Automatic". A local
   model still runs only once it is loaded (never a swap). A cloud model goes first, then the rest of the chain. If
-  the sender didn't allow the cloud, you have to tick "Allow the cloud" first. A finished job runs again with the
+  the sender didn't allow the cloud, you have to tick "Allow the cloud" first. Local models are marked "loaded now",
+  "Lemonade turn" or "not loaded", loaded ones first. A finished job runs again with the
   model you pick. Reviews never run locally; tools jobs stay on Strata; jobs with images never go to the cloud.
 - **Notices:** a history of problems, with what to do: cloud models that need signing in, hit a usage or rate
   limit, or time out, and jobs that failed. A sign-in or limit problem also pops up an alert on the page. The queue skips that model meanwhile
