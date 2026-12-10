@@ -296,7 +296,7 @@ class BatchE2E(unittest.TestCase):
 
         # 9. The MCP server lists its tools and answers queue.
         p = subprocess.run([sys.executable, "-I", MCP, "--list-tools"], capture_output=True, text=True, env=self.env)
-        self.assertEqual([l.split()[0] for l in p.stdout.splitlines()], ["advise", "submit", "result", "queue", "cancel"])
+        self.assertEqual([l.split()[0] for l in p.stdout.splitlines()], ["advise", "submit", "result", "rate", "queue", "cancel"])
         sys.path.insert(0, ROOT)
         import mcp_server
         for odd in ([], "x", 1):                               # not a JSON-RPC object: an error reply, not a crash
@@ -2074,6 +2074,63 @@ class StatsLedger(unittest.TestCase):
         self.assertEqual(w["local"], 0.5)
         self.assertEqual(w["handed_off"], 8)
         self.assertEqual(dashboard.stats()["day"]["total"], 0)   # three days old: not in the last 24 h
+
+    def test_marks_are_counted_per_model_and_task_and_never_carry_text(self):
+        import batch_queue as bq
+        now = time.time()
+
+        def job(i, st="done", model="m1", server="strata", task="code", **kw):
+            j = dict({"id": "%012x" % (0xabd000 + i), "who": "PRIVATE CALLER", "status": st, "prompt": "SECRET PROMPT",
+                      "answer": "SECRET ANSWER", "description": "SECRET LINE", "task": task, "created": now - 60,
+                      "started": now - 50, "finished": now - 10 * i, "tries": 0,
+                      "ran_on": {"server": server, "model": model, "name": "PRIVATE PHONE"}}, **kw)
+            with open(os.path.join(self.tmp, j["id"] + ".json"), "w") as f:
+                json.dump(j, f)
+            return j["id"]
+        a, b, c = job(1), job(2), job(3, st="failed")
+        p = job(4, model="phone-model", server="provider", task="chat", prov_live={"tok_s": 21.5})
+        w = job(5, st="waiting")
+        for bad in (0, 11, True, "9", 7.5):
+            with self.assertRaises(ValueError):
+                bq.rate(a, bad, "tester")
+        with self.assertRaises(ValueError):
+            bq.rate(a, 5, "tester", "some free text about the answer")       # fixed reasons only
+        with self.assertRaises(ValueError):
+            bq.rate(w, 5, "tester")                                          # not finished
+        with self.assertRaises(ValueError):
+            bq.rate("0" * 12, 5, "tester")                                   # no such job
+        self.assertIn("mark it: rate", bq.describe(bq.load(a)))              # the sender is asked for a mark
+        bq.rate(a, 3, "tester")
+        bq.rate(a, 9, "tester", "correct")                                   # the latest mark replaces the first
+        bq.rate(b, 4, "tester", "made_things_up")
+        bq.rate(c, 1, "tester", "empty")
+        bq.rate(p, 8, "tester")
+        self.assertNotIn("mark it: rate", bq.describe(bq.load(a)))
+        fs = bq.field_stats(policy={"models": {"k1": {"health_ids": ["M1"]}}})
+        text = json.dumps(fs)
+        for private in ("SECRET", "PRIVATE", "tester", a):
+            self.assertNotIn(private, text)
+        rows = {(r["server"], r["model"], r["task"]): r for r in fs["rows"]}
+        m1 = rows[("strata", "m1", "code")]
+        self.assertEqual((m1["jobs"], m1["done"], m1["failed"], m1["rated"], m1["lab_key"]), (3, 2, 1, 3, "k1"))
+        self.assertEqual((m1["rating_avg"], m1["ratings"]), (round(14 / 3, 2), {"1": 1, "4": 1, "9": 1}))
+        self.assertEqual(m1["reasons"], {"correct": 1, "made_things_up": 1, "empty": 1})
+        ph = rows[("provider", "phone-model", "chat")]
+        self.assertEqual((ph["rated"], ph["rating_avg"], ph["median_tok_s"], ph["lab_key"]), (1, 8.0, 21.5, None))
+        self.assertEqual(fs["schema"], 1)
+        # The connection is off unless a path is set; with one, the file is written whole.
+        self.assertIsNone(bq.write_field_stats())
+        out = os.path.join(self.tmp, "sub", "field.json")
+        os.environ["MODEL_ROUTER_FIELD_STATS"] = out
+        try:
+            self.assertEqual(bq.write_field_stats(), out)
+            bq.rate(b, 6, "tester")                                          # a new mark rewrites it at once
+        finally:
+            del os.environ["MODEL_ROUTER_FIELD_STATS"]
+        d = json.load(open(out))
+        self.assertEqual({(r["model"], r["task"]): r["rating_avg"] for r in d["rows"]}[("m1", "code")], round(16 / 3, 2))
+        # A mark outlives the job file: cleanup keeps it in the ledger.
+        self.assertEqual(bq.stats_line(bq.load(b))["rating"], 6)
 
     def test_stats_survive_bad_lines_and_clock_skew(self):
         import batch_queue as bq

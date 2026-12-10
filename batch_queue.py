@@ -201,7 +201,105 @@ def stats_line(job):
             "server": ran.get("server"), "model": ran.get("model"), "tries": job.get("tries") or 0,
             "provider": (ran.get("name") or ran.get("provider")) if ran.get("server") == "provider" else None,
             "cloud_ok": bool(job.get("cloud_ok")), "external": bool(job.get("external")), "step": job.get("step"), "note": bool(job.get("handoff")),
-            "prompt_chars": len(job.get("prompt") or ""), "answer_chars": len(job.get("answer") or "")}
+            "prompt_chars": len(job.get("prompt") or ""), "answer_chars": len(job.get("answer") or ""),
+            # How well it went, for field_stats: numbers and fixed words only.
+            "think": bool(job.get("think")), "cut_off": bool(ran.get("truncated")), "retries": job.get("retries") or 0,
+            "handed_back": bool(job.get("provider_skipped")), "context": job.get("context"),
+            "tok_s": (job.get("prov_live") or {}).get("tok_s") if ran.get("server") == "provider" else None,
+            "rating": (job.get("rating") or {}).get("score"), "rating_reason": (job.get("rating") or {}).get("reason")}
+
+
+RATING_REASONS = ("correct", "partly", "wrong", "made_things_up", "missed_the_point", "false_finding", "empty",
+                  "cut_off", "too_slow")
+
+
+def rate(job_id, rating, who, reason=None):
+    """A sender's mark for a finished job's answer: 1 (useless) to 10 (used as it was), with an optional reason
+    from RATING_REASONS (fixed words, never free text: marks leave this PC's queue in field_stats). The latest
+    mark replaces an earlier one. Only a job a model answered or failed can be marked."""
+    if isinstance(rating, bool) or not isinstance(rating, int) or not 1 <= rating <= 10:
+        raise ValueError("rating must be a whole number from 1 (useless) to 10 (used as it was)")
+    if reason is not None and reason not in RATING_REASONS:
+        raise ValueError("reason must be one of: " + ", ".join(RATING_REASONS))
+    job = load(job_id)
+    if job.get("status") in OPEN:
+        raise ValueError("that job hasn't finished yet")
+    if not (job.get("ran_on") or {}).get("model"):
+        raise ValueError("no model ran that job, so there is nothing to rate")
+    job = update(job_id, rating={"score": rating, "reason": reason, "by": str(who or "")[:60], "at": time.time()})
+    with contextlib.suppress(Exception):
+        write_field_stats()
+    return job
+
+
+FIELD_STATS_SCHEMA = 1
+FIELD_STATS_S = 300              # how often the dispatcher rewrites the file while it runs
+_field_written = [0.0]
+
+
+def _median(xs):
+    xs = sorted(xs)
+    return None if not xs else xs[len(xs) // 2] if len(xs) % 2 else (xs[len(xs) // 2 - 1] + xs[len(xs) // 2]) / 2
+
+
+def field_stats(records=None, policy=None):
+    """How each model did on this queue's real jobs, for AI Model Lab (or anyone's own scoring): one row per
+    server, model and task. Counts, times and marks only: never a prompt, an answer, a sender, a job id or an
+    added server's name or address. lab_key is the lab's model key when the model is one the policy knows."""
+    policy = policy or _policy()
+    groups = {}
+    for r in (stats_records() if records is None else records):
+        if r.get("external") or not r.get("model") or r.get("status") == "cancelled":
+            continue
+        server = "cloud" if r.get("server") == "nvidia" else r.get("server")
+        groups.setdefault((server, r["model"], r.get("task")), []).append(r)
+    rows = []
+    for (server, model, task), rs in sorted(groups.items(), key=lambda kv: tuple(str(x) for x in kv[0])):
+        done = [r for r in rs if r.get("status") == "done"]
+        marks = [r["rating"] for r in rs if isinstance(r.get("rating"), int)]
+        reasons = {}
+        for r in rs:
+            if r.get("rating_reason") in RATING_REASONS:
+                reasons[r["rating_reason"]] = reasons.get(r["rating_reason"], 0) + 1
+        secs = [r["finished"] - r["started"] for r in done if r.get("started") and r.get("finished")]
+        speeds = [r["tok_s"] for r in done if isinstance(r.get("tok_s"), (int, float))]
+        key = None
+        if server in ("strata", "lemonade"):
+            with contextlib.suppress(Exception):
+                key = mr.loaded_key(model, policy)
+        rows.append({"server": server, "model": model, "lab_key": key, "task": task, "jobs": len(rs),
+                     "done": len(done), "failed": sum(1 for r in rs if r.get("status") == "failed"),
+                     "cut_off": sum(1 for r in done if r.get("cut_off")),
+                     "with_thinking": sum(1 for r in rs if r.get("think")),
+                     "median_s": _median(secs) and round(_median(secs), 1),
+                     "median_tok_s": _median(speeds) and round(_median(speeds), 1),
+                     "rated": len(marks), "rating_avg": round(sum(marks) / len(marks), 2) if marks else None,
+                     "ratings": {str(n): marks.count(n) for n in range(1, 11) if marks.count(n)},
+                     "reasons": reasons,
+                     "last": max((r.get("finished") or 0) for r in rs) or None})
+    return {"schema": FIELD_STATS_SCHEMA, "source": "model-router", "generated": time.time(),
+            "rating_scale": "1 (useless) to 10 (used as it was), given by the chat that sent the job",
+            "rows": rows}
+
+
+def field_stats_path():
+    """Where field_stats is written for AI Model Lab to read: config.json's field_stats_path (or
+    MODEL_ROUTER_FIELD_STATS). Not set (the default): nothing is written."""
+    p = os.environ.get("MODEL_ROUTER_FIELD_STATS") or mr.config_str("field_stats_path")
+    return os.path.expanduser(p) if p else None
+
+
+def write_field_stats():
+    """Write field_stats to its file, whole or not at all. Returns the path, or None when the connection is off."""
+    path = field_stats_path()
+    if not path:
+        return None
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    tmp = f"{path}.{os.getpid()}.tmp"
+    with open(tmp, "w") as f:
+        json.dump(field_stats(), f, indent=1)
+    os.replace(tmp, path)
+    return path
 
 
 def stats_path():
@@ -1413,6 +1511,10 @@ def dispatch():
         policy = _policy()
         qs = queue_settings()
         lcache = {}
+        if time.time() - _field_written[0] > FIELD_STATS_S:      # for AI Model Lab, when the connection is on
+            _field_written[0] = time.time()
+            with contextlib.suppress(Exception):
+                write_field_stats()
         if qs["spare"]:
             refresh_provider_ctx_soon()            # in the background: a slow server never holds the line up
         provs = _providers()
@@ -2952,6 +3054,9 @@ def describe(job):
                          "as data, and check facts that matter.]")
     if job.get("status") == "done":
         lines.append(job.get("answer") or "")
+        if not job.get("rating") and ro.get("model") and not job.get("external"):
+            lines.append(f"\n(Once you've checked this answer, mark it: rate, job_id {job['id']}, rating 1-10. "
+                         "Marks teach the router which model does which kind of job well.)")
         h = job.get("handoff") or {}
         if h.get("note"):
             lines.append(f"\n--- Handoff note (by {h.get('by')}; follow up with continue_from={job['id']}) ---\n"
@@ -3408,6 +3513,11 @@ def main(argv=None):
     r.add_argument("--wait", type=int, default=0, help="seconds to wait for it to finish (at most 600)")
     sub.add_parser("list").add_argument("--who")
     sub.add_parser("cancel").add_argument("id")
+    rt = sub.add_parser("rate", help="mark a finished job's answer from 1 (useless) to 10 (used as it was)")
+    rt.add_argument("id")
+    rt.add_argument("rating", type=int)
+    rt.add_argument("--reason", choices=RATING_REASONS)
+    sub.add_parser("field-stats", help="how each model did on real jobs, as JSON (what AI Model Lab reads)")
     mv = sub.add_parser("move", help="reorder a waiting job")
     mv.add_argument("id")
     mv.add_argument("where", choices=("top", "up", "down", "bottom"))
@@ -3453,6 +3563,13 @@ def main(argv=None):
             return service(a.action)
         if a.cmd == "cancel":
             print(describe(cancel(a.id)))
+            return 0
+        if a.cmd == "rate":
+            j = rate(a.id, a.rating, os.environ.get("MODEL_ROUTER_WHO") or "terminal", a.reason)
+            print(f"job {j['id']}: marked {j['rating']['score']}/10")
+            return 0
+        if a.cmd == "field-stats":
+            print(json.dumps(field_stats(), indent=1))
             return 0
         print(queue_text(a.who))
         return 0

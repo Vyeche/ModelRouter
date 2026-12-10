@@ -82,6 +82,13 @@ def tool_queue(args):
     return bq.queue_text(args.get("who"))
 
 
+def tool_rate(args):
+    j = bq.rate(str(args.get("job_id") or ""), args.get("rating"), who(), args.get("reason") or None)
+    ro = j.get("ran_on") or {}
+    return (f"job {j['id']}: marked {j['rating']['score']}/10 for {ro.get('model')} on a {j.get('task') or 'general'} "
+            "job. Thank you: marks show which model does which kind of job well.")
+
+
 def tool_cancel(args):
     return bq.describe(bq.cancel(str(args.get("job_id") or "")))
 
@@ -160,6 +167,19 @@ TOOLS = [
                           "description": "Seconds to wait for it to finish (default 0: just check)."}},
          "required": ["job_id"], "additionalProperties": False},
      "fn": tool_result},
+    {"name": "rate",
+     "description": "Mark how good a finished job's answer was, once you have checked it: 1 (useless) to 10 (used "
+                    "as it was). 8-10 = right and usable with little change; 5-7 = partly right, needed real "
+                    "fixing; 1-4 = wrong, made up, empty or beside the point. Please mark every job you collect: "
+                    "the marks are counted per model and kind of job (never with your prompt or the answer) so "
+                    "the router learns which model to send what.",
+     "inputSchema": {"type": "object", "properties": {
+         "job_id": JOB_ID,
+         "rating": {"type": "integer", "minimum": 1, "maximum": 10},
+         "reason": {"type": "string", "enum": list(bq.RATING_REASONS),
+                    "description": "Optional: the main reason for the mark."}},
+         "required": ["job_id", "rating"], "additionalProperties": False},
+     "fn": tool_rate},
     {"name": "queue",
      "description": "The batch jobs, what each is waiting for, how many wait per model (to judge a switch), and how big a job "
                     "each added server (LM Studio, a phone) can take right now: size jobs to fit before you submit.",
@@ -177,7 +197,7 @@ TOOLS = [
 INSTRUCTIONS = (
     "Model advice and a batch queue for side jobs. `advise` says which local model suits a task. `submit` hands a "
     "side job over and returns a job id at once; collect the answer later with `result`; `queue` lists jobs; "
-    "`cancel` stops one. A finished job carries a handoff note; pass its id as "
+    "`cancel` stops one; `rate` marks a checked answer 1-10 (please do, for every job). A finished job carries a handoff note; pass its id as "
     "`continue_from` in a new `submit` to have another model carry the work on. For a chain, submit the first "
     "job, wait for its id, then submit the follow-up: never both in one set of parallel calls. Jobs run on a suitable loaded local model; the only switch is the queue's own short, batched Lemonade turn. Set cloud_ok only when "
     "the prompt and files may leave this PC. Added servers have small context windows: `queue` and each `submit` "
