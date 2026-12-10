@@ -430,9 +430,27 @@ CLOUD_MAX = 5                 # the most cloud jobs at once the dashboard offers
 CLOUD_WAITS = (120, 180, 300, 600)  # how long the dashboard lets one cloud model think before trying the next
 SETTINGS_DEFAULTS = {"cloud_parallel": CLOUD_PARALLEL, "pc": True, "ollama": True, "codex": False, "opencode": False,
                      "cloud_wait": CLOUD_TIMEOUT, "chains": {}, "models": [], "local": {}, "cloud_after": CLOUD_AFTER_S,
-                     "cloud_spread": True, "cloud_rounds": 3}
+                     "cloud_spread": True, "cloud_rounds": 3, "cloud_spill": 3}
 CLOUD_ROUNDS = (0, 1, 2, 3, 5, 10)    # times the whole cloud chain is tried for one job; 0 = no limit
 CLOUD_AFTERS = (0, 60, 120, 300, 600, 900)     # how long a job that allows the cloud waits for a local model first
+CLOUD_SPILLS = (0, 2, 3, 5)    # a job may go to a free cloud slot sooner when this many are ahead of it for this PC; 0 = off
+
+
+def spill_ready(job, waiting, qs, now=None):
+    """A job that allows the cloud may skip the rest of its cloud_after wait when at least cloud_spill waiting jobs
+    ahead of it (waiting is in queue order) are also waiting for a local model: this PC runs one job at a time, so a
+    long line spills over to a free cloud slot. The usual rules (images, tools, cloud_given_up, cloud_not_before, a
+    free slot) are checked by the caller."""
+    need = qs.get("cloud_spill") or 0
+    if not need or not job.get("cloud_ok"):
+        return False
+    ahead = 0
+    for w in waiting:
+        if w.get("id") == job.get("id"):
+            return ahead >= need
+        if w.get("fits") != {} and not w.get("local_all_off"):     # waiting for a local model too
+            ahead += 1
+    return False
 MODEL_ID = re.compile(r"[a-z0-9][a-z0-9-]*/[A-Za-z0-9._:/@+-]{1,160}")   # provider/model, as omp, codex or opencode take it
 MODELS_MAX = 30               # cloud models added on the Settings page
 CLOUD_PROVIDERS = ("nvidia", "openrouter", "codex", "opencode")
@@ -489,6 +507,9 @@ def queue_settings():
     a = saved.get("cloud_after")
     if isinstance(a, int) and not isinstance(a, bool) and a in CLOUD_AFTERS:
         s["cloud_after"] = a
+    sp = saved.get("cloud_spill")
+    if isinstance(sp, int) and not isinstance(sp, bool) and sp in CLOUD_SPILLS:
+        s["cloud_spill"] = sp
     w = saved.get("cloud_wait")
     if isinstance(w, int) and not isinstance(w, bool) and w in CLOUD_WAITS:
         s["cloud_wait"] = w
@@ -564,6 +585,10 @@ def _change_settings(changes):
         elif k == "cloud_rounds":
             if isinstance(v, bool) or v not in CLOUD_ROUNDS:
                 raise ValueError("cloud retries must be one of " + ", ".join("no limit" if r == 0 else str(r) for r in CLOUD_ROUNDS))
+        elif k == "cloud_spill":
+            if isinstance(v, bool) or v not in CLOUD_SPILLS:
+                raise ValueError("going to the cloud sooner takes one of " + ", ".join(
+                    "never" if n == 0 else f"{n} jobs ahead" for n in CLOUD_SPILLS))
         elif k == "cloud_after":
             if isinstance(v, bool) or v not in CLOUD_AFTERS:
                 raise ValueError("the wait before the cloud must be one of " + ", ".join(
@@ -755,7 +780,8 @@ def waiting_for(job, policy, qs=None):
         what += " (this PC is turned off in the queue's settings)"
     if job.get("cloud_ok") and not job.get("images"):
         what += ("; no cloud model is set up (config.json \"cloud\")" if not cloud_models(job.get("task"), policy, qs, job)
-                 else ("; the cloud next" if not qs["cloud_after"] else f"; the cloud after {qs['cloud_after'] // 60} min")
+                 else ("; the cloud next" if not qs["cloud_after"] else f"; the cloud after {qs['cloud_after'] // 60} min"
+                       + (f", or sooner once {qs['cloud_spill']} jobs are ahead of it for this PC" if qs["cloud_spill"] else ""))
                  if qs["cloud_parallel"]
                  else "; the cloud is turned off in the queue's settings")
     return what
@@ -1000,7 +1026,8 @@ def dispatch():
             if job.get("cloud_ok") and not job.get("images") and not job.get("tools") and not job.get("cloud_given_up") \
                     and cloud_busy < qs["cloud_parallel"] \
                     and job.get("cloud_not_before", 0) <= now and (
-                    job.get("fits") == {} or job.get("local_all_off") or now - job.get("created", now) >= qs["cloud_after"]) \
+                    job.get("fits") == {} or job.get("local_all_off") or now - job.get("created", now) >= qs["cloud_after"]
+                    or spill_ready(job, waiting, qs, now)) \
                     and cloud_models(job.get("task"), policy, qs, job):
                 cloud.append(_spawn(job["id"], "nvidia"))
                 cloud_busy += 1

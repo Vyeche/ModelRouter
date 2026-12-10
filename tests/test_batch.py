@@ -1192,6 +1192,21 @@ class Dashboard(unittest.TestCase):
             mr.CONFIG = old
             bq.set_queue_settings(chains={"default": None})
 
+    def test_long_local_line_spills_to_the_cloud(self):
+        import batch_queue as bq
+        qs = {"cloud_spill": 2}
+        line = [{"id": "a", "fits": {"iq3s": True}}, {"id": "b", "fits": None},       # both wait for this PC
+                {"id": "c", "fits": {}},                                               # nothing local fits: not counted
+                {"id": "d", "fits": {"iq3s": True}, "cloud_ok": True},
+                {"id": "e", "fits": {"iq3s": True}, "cloud_ok": False}]
+        self.assertTrue(bq.spill_ready(line[3], line, qs))             # two ahead of it for this PC
+        self.assertFalse(bq.spill_ready(line[1] | {"cloud_ok": True}, line, qs))   # only one ahead
+        self.assertFalse(bq.spill_ready(line[4], line, qs))            # its sender didn't allow the cloud
+        self.assertFalse(bq.spill_ready(line[3], line, {"cloud_spill": 0}))        # turned off
+        self.assertFalse(bq.spill_ready(line[3], line, {"cloud_spill": 5}))
+        with self.assertRaises(ValueError):
+            bq._change_settings({"cloud_spill": 4})
+
     def test_cut_off_answers_are_marked_and_cloud_runs_name_their_provider(self):
         import batch_queue as bq
         import dashboard as db
@@ -1406,7 +1421,7 @@ class Dashboard(unittest.TestCase):
 
     def test_lane_limits_saved_checked_and_changed_from_the_page(self):
         import batch_queue as bq
-        D = {"cloud_parallel": 2, "pc": True, "ollama": True, "codex": False, "opencode": False, "cloud_wait": 300, "chains": {}, "models": [], "local": {}, "cloud_after": bq.CLOUD_AFTER_S, "cloud_spread": True, "cloud_rounds": 3}
+        D = {"cloud_parallel": 2, "pc": True, "ollama": True, "codex": False, "opencode": False, "cloud_wait": 300, "chains": {}, "models": [], "local": {}, "cloud_after": bq.CLOUD_AFTER_S, "cloud_spread": True, "cloud_rounds": 3, "cloud_spill": 3}
         self.assertEqual(bq.queue_settings(), D)   # defaults
         with open(os.path.join(bq.jobs_dir(), "settings.json"), "w") as f:
             f.write('{"cloud_parallel": 99, "pc": "no", "ollama": false}')       # odd values fall back
