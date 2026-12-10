@@ -136,7 +136,7 @@ The agent asks you for the machine-specific values; they stay in your config fil
   goes back to waiting (a local model may still take it) and tries the cloud again after 10 min to 6 h.
   An `@` in the prompt gets a zero-width space after it, because omp would otherwise attach `@/path` files.
   Images never go to the cloud.
-  OpenCode Zen's free models only work inside OpenCode's own editor, so they are not used.
+  OpenCode's free models can be a backup (below).
 - **Empty answers** count as failures with a clear message (thinking used the budget), not as done.
 - **Limits.** 6 unfinished jobs per caller. Finished jobs are kept 24 hours in
   `~/.local/state/model-router/batch/` (`MODEL_ROUTER_BATCH_DIR`). Jobs with a handoff note or in a chain are kept
@@ -241,15 +241,17 @@ The GIF and both screenshots use demo data.
   models in the order they are tried (full names), and a line for any model sitting out after a failure.
 - **Cloud models are yours to set up:** none are in the repo. List them in `config.json`'s `"cloud"` (see
   `config.example.json`): `models` per task, run through omp with your own API keys, and `backups` for Codex and
-  OpenCode, each signed in with its own CLI (`codex login`, `opencode auth login`). ModelRouter never sees a key or a
-  sign-in. With no cloud models set up, jobs that allow the cloud simply wait for a local model.
+  OpenCode (Codex signed in with `codex login`; OpenCode's free models need no sign-in). ModelRouter never sees a key
+  or a sign-in. With no cloud models set up, jobs that allow the cloud simply wait for a local model.
 - **Backup cloud models:** under Limits, **Codex** and **OpenCode** can be turned on (off by default; shown only
   when installed). They are tried after the NVIDIA list, for jobs that allow the cloud, text only:
   - Codex uses your own `codex` sign-in and runs inside a bubblewrap box (`bwrap` is required) that holds only the
     system's programs, an empty home with Codex's own folder, and an empty work folder. Codex always has a shell, so
     the box is what keeps your files from being sent.
-  - OpenCode runs through `opencode run` (its background service) as an agent with every tool off, using only free
-    models you list (pick ones whose provider doesn't keep or train on prompts).
+  - OpenCode runs in the same kind of box, on its own private server (`opencode run --standalone`), with no sign-in
+    and none of your OpenCode history. Its free models refuse an agent with every tool off, so it keeps only its
+    read-only tools (read, list, search), and its own rules refuse anything outside the box's empty work folder.
+    Use free models whose provider doesn't keep or train on prompts.
   - **Wait per cloud model** (2, 3, 5 or 10 minutes) is how long each cloud model gets before the next is tried.
 - **Notices:** a history of problems, with what to do: cloud models that need signing in, hit a usage or rate
   limit, or time out, and jobs that failed. A sign-in or limit problem also pops up an alert on the page. The queue skips that model meanwhile

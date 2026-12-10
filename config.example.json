@@ -28,5 +28,5 @@
       "opencode": ["opencode/opencode/deepseek-v4.1-flash-free"]
     }
   },
-  "_cloud": "Cloud models for jobs sent with cloud_ok; none are set up unless you list them here. models: per task (or default), tried in order, run through omp, which keeps your API keys (set them up in omp first). backups: tried after those when turned on under Limits on the dashboard. codex/default uses your own signed-in Codex CLI (codex login), inside a bubblewrap box (bwrap must be installed); codex/<model> picks a model. opencode/<provider>/<model> runs through your OpenCode (opencode auth login; its background service) with every tool off. Each CLI keeps its own sign-in; ModelRouter never sees it."
+  "_cloud": "Cloud models for jobs sent with cloud_ok; none are set up unless you list them here. models: per task (or default), tried in order, run through omp, which keeps your API keys (set them up in omp first). backups: tried after those when turned on under Limits on the dashboard. codex/default uses your own signed-in Codex CLI (codex login), inside a bubblewrap box (bwrap must be installed); codex/<model> picks a model. opencode/<provider>/<model> runs OpenCode in a bubblewrap box on its own private server, with read-only tools that see only an empty folder and no sign-in (its free models need none). Each CLI keeps its own sign-in; ModelRouter never sees it."
 }
