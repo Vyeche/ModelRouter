@@ -256,6 +256,11 @@ def weak_models(records=None, now=None):
             if len(v) >= MARKS_MIN and sum(v) / len(v) < MARKS_BELOW}
 
 
+WEAK_EVERY_S = 60
+_weak = [0.0, {}]         # when weak_models was last worked out for the dispatcher, and what it found
+_marks_said = set()       # helper models already given a notice by this process: no file read for them again
+
+
 def other_route(job, qs, policy):
     """Whether a waiting job can still run somewhere besides a helper lane (the Ollama box as a fallback, an added
     server): a model on this PC fits it, or the cloud may take it. Without one, a poorly marked helper still
@@ -277,6 +282,9 @@ def held_back(weak, server, model, job, qs, policy):
         return False
     if time.time() - (job.get("created") or 0) > HELD_BACK_S:
         return False                      # the better model never came (not loaded, busy): a weak answer beats none
+    if f"{server}/{model}" in _marks_said:
+        return True
+    _marks_said.add(f"{server}/{model}")
     if not any(n.get("kind") == "marks" and n.get("model") == f"{server}/{model}" for n in notices()):
         # once per model, dismissed or not: dismissing it must not bring it straight back
         notify("marks", f"{server}/{model}", f"average mark {hit[0]} of 10 from {hit[1]} {job.get('task') or 'general'} "
@@ -1580,8 +1588,10 @@ def dispatch():
             refresh_provider_ctx_soon()
         weak = {}
         if qs.get("learn"):
-            with contextlib.suppress(Exception):
-                weak = weak_models()            # in the background: a slow server never holds the line up
+            if time.time() - _weak[0] > WEAK_EVERY_S:      # marks change slowly: don't re-read the ledger each pass
+                with contextlib.suppress(Exception):
+                    _weak[:] = [time.time(), weak_models()]
+            weak = _weak[1]            # in the background: a slow server never holds the line up
         provs = _providers()
         jobs = [local_view(j, policy, qs, _cache=lcache, provs=provs) for j in all_jobs()]   # Settings: local order
         waiting = sorted((j for j in jobs if j.get("status") == "waiting"), key=order_of)
