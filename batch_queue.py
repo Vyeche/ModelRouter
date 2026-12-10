@@ -790,6 +790,7 @@ def runnable_on_ollama(job, loaded, policy, fallback=False):
 
 PROVIDER_AFTER_S = 60             # a job waits this long for a local start before an added server may take it
 PROVIDER_TASKS = (None, "chat", "code")   # what an added server takes: chat and code (and jobs of no clear task)
+PROVIDER_GONE_S = 600            # a job whose named added server is missing this long fails (not a config typo)
 PROVIDER_PREFIX = "prov-"         # a per-job model on an added server: prov-<provider id>/<model>
 
 
@@ -840,6 +841,25 @@ def provider_for(job, provs, running, now, pc_busy):
         if provider_ready(p) and free(p):
             return p["id"], p["models"][0]
     return None
+
+
+GONE = ("it asked for a model on an added server that has since been removed: run it again with another model")
+
+
+def provider_gone(job, picked, now):
+    """For a job that named a model on an added server (picked from provider_pick): the job fields to change, or {}.
+    The server missing: noted, then the job fails once it has been missing PROVIDER_GONE_S (a config.json with a
+    typo reads as empty too, so not at once; but not after 12 hours either). The server back: the note goes."""
+    if picked is None:
+        return {}
+    since = job.get("provider_gone_since")
+    if picked[0] is not None:
+        return {"provider_gone_since": None} if since else {}
+    if not since:
+        return {"provider_gone_since": now}
+    if now - since >= PROVIDER_GONE_S:
+        return {"status": "failed", "finished": now, "error": GONE}
+    return {}
 
 
 def provider_could_take(job, provs):
@@ -1283,7 +1303,13 @@ def dispatch():
                 prov_busy.add(pick[0])
                 busy_local = busy_local or pc
                 return True
-            if provider_pick(job, provs) is not None:
+            picked = provider_pick(job, provs)
+            gone = provider_gone(job, picked, now)
+            if gone:
+                update(job["id"], **gone)
+                if gone.get("status") == "failed":
+                    continue
+            if picked is not None:
                 # It named a model on an added server: that server only, never another lane.
                 if not to_provider():
                     wf = waiting_for(job, policy, qs, short, provs)

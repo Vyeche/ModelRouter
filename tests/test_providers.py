@@ -377,6 +377,21 @@ class ProviderLane(unittest.TestCase):
         self.assertNotIn("added server", bq.waiting_for(self.job(fits={}, task="review", cloud_ok=False), {"models": {}},
                                                         qs, provs=[self.LM]))
 
+    def test_a_job_whose_named_server_was_removed_fails_after_a_while(self):
+        import batch_queue as bq
+        job = {"override": {"where": "provider", "provider": "gone-box", "model": "prov-gone-box/m"}}
+        picked = bq.provider_pick(job, [])
+        self.assertEqual(picked, (None, None))
+        self.assertEqual(bq.provider_gone(job, picked, 1000), {"provider_gone_since": 1000})   # noted, not failed
+        job["provider_gone_since"] = 1000
+        self.assertEqual(bq.provider_gone(job, picked, 1000 + bq.PROVIDER_GONE_S - 1), {})      # maybe a typo
+        out = bq.provider_gone(job, picked, 1000 + bq.PROVIDER_GONE_S)
+        self.assertEqual(out["status"], "failed")
+        self.assertIn("removed", out["error"])
+        back = bq.provider_pick(job, [{"id": "gone-box", "name": "Box", "models": ["m"]}])
+        self.assertEqual(bq.provider_gone(job, back, 5000), {"provider_gone_since": None})     # it came back
+        self.assertEqual(bq.provider_gone({}, None, 5000), {})                                   # named nothing
+
     def test_local_only_does_not_block_added_servers(self):
         # Local only (the top bar's privacy switch) keeps jobs off the cloud; an added server is on this PC or the
         # home network, so it may still take them. provider_for takes no queue settings at all, and waiting_for
