@@ -1,0 +1,277 @@
+"""Model providers set up on the dashboard's Settings page, saved in config.json's "providers".
+
+A provider is an OpenAI-style server (LM Studio, a llama.cpp server, vLLM, an OpenRouter-style cloud API): a name,
+a base URL, an optional API key, and the models to use from it. Its address decides what it is, never a choice in a
+form:
+
+- local: http(s) to this PC, a home-network address or a Tailscale address (an IP, or localhost);
+- cloud: anything else, and then https only. A cloud provider only ever gets jobs whose sender allowed the cloud.
+
+Built-in servers are not providers here: Strata's address belongs to strata-gate (every Strata use goes through it)
+and Lemonade is started by the queue's own turn on this PC, so a provider at their address, or at the Ollama box's,
+is refused (it would be a second door around the gate, or make the Ollama box swap its model).
+
+API keys are write-only: public() never returns them, and error text never carries a server's reply. Standard
+library only.
+"""
+
+import contextlib
+import fcntl
+import ipaddress
+import json
+import os
+import re
+import tempfile
+import urllib.error
+import urllib.parse
+import urllib.request
+
+import model_router as mr
+
+MAX_PROVIDERS = 20
+MAX_MODELS = 50
+NAME = re.compile(r"[^\x00-\x1f<>]{1,40}")
+MODEL = re.compile(r"[A-Za-z0-9._:/@+-]{1,160}")
+KEY = re.compile(r"[\x21-\x7e]{1,400}")
+STRATA_PORTS = (8160, 8080)        # strata-gate and Strata's own port on this PC
+PRIVATE = [ipaddress.ip_network(n) for n in ("127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",
+                                              "100.64.0.0/10", "::1/128", "fc00::/7")]
+
+
+def _host_port(url):
+    u = urllib.parse.urlsplit(url)
+    port = u.port or (443 if u.scheme == "https" else 80)
+    return (u.hostname or "").lower(), port
+
+
+def kind_of(url):
+    """'local' or 'cloud' from the address alone; ValueError for one that can't be used."""
+    if not isinstance(url, str) or len(url) > 300:
+        raise ValueError("the base URL is too long")
+    u = urllib.parse.urlsplit(url.strip())
+    if u.scheme not in ("http", "https") or not u.hostname:
+        raise ValueError("the base URL starts with http:// or https://, then an address")
+    if u.username or u.password or u.query or u.fragment:
+        raise ValueError("put the API key in its own box, not in the base URL")
+    try:
+        u.port
+    except ValueError:
+        raise ValueError("the port must be a number from 1 to 65535") from None
+    host = u.hostname.lower()
+    if host == "localhost":
+        return "local"
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        ip = None
+    if ip is not None and any(ip in n for n in PRIVATE):
+        return "local"
+    if ip is not None and (ip.is_private or ip.is_link_local or ip.is_multicast or ip.is_unspecified or ip.is_reserved):
+        raise ValueError("that address can't be used")
+    if u.scheme != "https":
+        raise ValueError("a cloud provider needs https:// (only this PC, the home network and Tailscale may use http)")
+    return "cloud"
+
+
+def _builtin_clash(url):
+    """Why a provider at this address would stand in for a built-in server, else None."""
+    host, port = _host_port(url)
+    loop = host == "localhost" or (host.replace("[", "").replace("]", "") in ("::1",) or host.startswith("127."))
+    if loop and port in STRATA_PORTS:
+        return "that is Strata's address: Strata is used only through strata-gate"
+    for name, other in (("Lemonade", mr.LEMONADE), ("the Ollama box", mr.OLLAMA)):
+        oh, op = _host_port(other)
+        o_loop = oh == "localhost" or oh.startswith("127.")
+        if port == op and (host == oh or (loop and o_loop)):
+            return f"that is {name}'s address, already set up as a built-in server"
+    return None
+
+
+def _slug(name, taken):
+    base = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:20] or "provider"
+    s, n = base, 2
+    while s in taken or s in ("strata", "lemonade", "ollama", "nvidia", "openrouter", "codex", "opencode", "local"):
+        s, n = f"{base}-{n}", n + 1
+    return s
+
+
+def _clean(p):
+    """A saved provider as stored, or None if it's odd (config.json is edited by hand too)."""
+    if not isinstance(p, dict) or not isinstance(p.get("id"), str) or not isinstance(p.get("base_url"), str):
+        return None
+    try:
+        kind = kind_of(p["base_url"])
+    except ValueError:
+        return None
+    models = [m for m in p.get("models") or [] if isinstance(m, str) and MODEL.fullmatch(m)][:MAX_MODELS]
+    out = {"id": p["id"], "name": str(p.get("name") or p["id"])[:40], "base_url": p["base_url"].rstrip("/"),
+           "models": models, "on": p.get("on") is not False, "kind": kind}
+    if isinstance(p.get("api_key"), str) and p["api_key"]:
+        out["api_key"] = p["api_key"]
+    return out
+
+
+def providers():
+    """The providers in config.json, keys included: for the queue's own use only."""
+    mr.refresh_config()
+    ps = mr.CONFIG.get("providers")
+    return [c for c in (_clean(p) for p in (ps if isinstance(ps, list) else [])) if c][:MAX_PROVIDERS]
+
+
+def public(ps=None):
+    """Providers for the page: never the key, only whether one is saved."""
+    return [{k: v for k, v in dict(p, key_set=bool(p.get("api_key"))).items() if k != "api_key"}
+            for p in (providers() if ps is None else ps)]
+
+
+def _write_config(change):
+    """Read config.json, apply change(config), write it back atomically, owner-only (mode 600). Keeps every key it
+    doesn't own. Locked, so two saves at once don't lose one."""
+    path = mr.CONFIG_PATH
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    with open(path + ".lock", "a") as lk:
+        fcntl.flock(lk, fcntl.LOCK_EX)
+        try:
+            with open(path) as f:
+                text = f.read()
+            cfg = json.loads(text) if text.strip() else {}
+        except FileNotFoundError:
+            cfg = {}
+        except ValueError:
+            raise ValueError("config.json isn't valid JSON right now: fix it by hand first") from None
+        if not isinstance(cfg, dict):
+            raise ValueError("config.json must hold a JSON object")
+        out = change(cfg)
+        fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path) or ".", suffix=".tmp")
+        try:
+            os.fchmod(fd, 0o600)
+            with os.fdopen(fd, "w") as f:
+                json.dump(cfg, f, indent=2)
+                f.write("\n")
+            os.replace(tmp, path)
+        except BaseException:
+            with contextlib.suppress(OSError):
+                os.unlink(tmp)
+            raise
+    mr.refresh_config()
+    return out
+
+
+def save(p):
+    """Add (no id) or change (id) a provider from the page: {id?, name, base_url, api_key?, clear_key?, models, on}.
+    An empty api_key keeps the saved one. Returns (provider as public(), what changed, in words)."""
+    if not isinstance(p, dict):
+        raise ValueError("a provider must be an object")
+    name = str(p.get("name") or "").strip()
+    if not NAME.fullmatch(name):
+        raise ValueError("give the provider a name (up to 40 characters)")
+    url = str(p.get("base_url") or "").strip().rstrip("/")
+    kind = kind_of(url)
+    why = _builtin_clash(url)
+    if why:
+        raise ValueError(why)
+    models = p.get("models") or []
+    if not isinstance(models, list) or len(models) > MAX_MODELS or len(set(models)) != len(models) \
+            or not all(isinstance(m, str) and MODEL.fullmatch(m) for m in models):
+        raise ValueError(f"models are model ids (letters, digits and ._:/@+-), at most {MAX_MODELS}, each once")
+    key = p.get("api_key") or ""
+    if key and not (isinstance(key, str) and KEY.fullmatch(key)):
+        raise ValueError("the API key has characters that can't be in one")
+    on = p.get("on") is not False
+
+    def change(cfg):
+        lst = cfg.get("providers") if isinstance(cfg.get("providers"), list) else []
+        cfg["providers"] = lst
+        pid = p.get("id")
+        old = next((x for x in lst if isinstance(x, dict) and x.get("id") == pid), None) if pid else None
+        if pid and old is None:
+            raise ValueError("that provider is gone: reload the page")
+        if old is None and len(lst) >= MAX_PROVIDERS:
+            raise ValueError(f"at most {MAX_PROVIDERS} providers")
+        for x in lst:
+            if isinstance(x, dict) and x is not old and isinstance(x.get("base_url"), str) \
+                    and _host_port(x["base_url"]) == _host_port(url) and x.get("base_url", "").rstrip("/") == url:
+                raise ValueError(f"{x.get('name') or 'another provider'} already uses that base URL")
+        new = old if old is not None else {"id": _slug(name, {x.get("id") for x in lst if isinstance(x, dict)})}
+        moved = old is not None and old.get("base_url", "").rstrip("/") != url
+        new.update(name=name, base_url=url, models=list(models), on=on)
+        if key:
+            new["api_key"] = key
+        elif p.get("clear_key") or moved:
+            new.pop("api_key", None)          # a key never follows a provider to a new address
+        if old is None:
+            lst.append(new)
+        what = ("added" if old is None else "changed") + f" ({kind}, {urllib.parse.urlsplit(url).hostname})"
+        return new["id"], what
+    pid, what = _write_config(change)
+    return next(x for x in public() if x["id"] == pid), what
+
+
+def remove(pid):
+    def change(cfg):
+        lst = cfg.get("providers") if isinstance(cfg.get("providers"), list) else []
+        keep = [x for x in lst if not (isinstance(x, dict) and x.get("id") == pid)]
+        if len(keep) == len(lst):
+            raise ValueError("that provider is gone: reload the page")
+        name = next(x.get("name") for x in lst if isinstance(x, dict) and x.get("id") == pid)
+        cfg["providers"] = keep
+        return name or pid
+    return _write_config(change)
+
+
+def set_ollama_url(url):
+    """The Ollama box's address (config.json's ollama_url): this PC, the home network or Tailscale only."""
+    url = str(url or "").strip().rstrip("/")
+    if kind_of(url) != "local":
+        raise ValueError("the Ollama box must be on this PC, the home network or Tailscale")
+    host, port = _host_port(url)
+    if (host == "localhost" or host.startswith("127.")) and port in STRATA_PORTS:
+        raise ValueError("that is Strata's address")
+
+    def change(cfg):
+        cfg["ollama_url"] = url
+    _write_config(change)
+    return url
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *a, **k):
+        return None                       # a redirect could carry the key to another host
+
+
+def check(base_url, api_key=None, timeout=6):
+    """GET <base>/models: (ok, model ids, why). Same address rules as save; no redirects; at most 1 MB read. why
+    never quotes the server's reply (it could echo the key)."""
+    try:
+        kind_of(base_url)
+    except ValueError as e:
+        return False, [], str(e)
+    req = urllib.request.Request(base_url.rstrip("/") + "/models", headers={"Accept": "application/json"})
+    if api_key:
+        req.add_header("Authorization", "Bearer " + api_key)
+    try:
+        with urllib.request.build_opener(_NoRedirect).open(req, timeout=timeout) as r:
+            d = json.loads(r.read(1 << 20))
+    except urllib.error.HTTPError as e:
+        why = {401: "the API key was refused (401)", 403: "not allowed (403)", 404: "no /models here (404): check the base URL ends in /v1"}
+        return False, [], why.get(e.code, f"the server answered {e.code}")
+    except urllib.error.URLError as e:
+        r = getattr(e, "reason", None)
+        return False, [], ("connection refused: is it running?" if isinstance(r, ConnectionRefusedError)
+                           else "no answer in time" if "timed out" in str(r) else "can't reach it")
+    except (TimeoutError, OSError):
+        return False, [], "no answer in time"
+    except ValueError:
+        return False, [], "the answer wasn't JSON"
+    items = d.get("data") if isinstance(d, dict) else None
+    ids = [m.get("id") for m in items or [] if isinstance(m, dict) and isinstance(m.get("id"), str)
+           and MODEL.fullmatch(m["id"])][:200]
+    return True, ids, "" if ids else "it answered, but listed no models"
+
+
+def check_saved(pid, timeout=6):
+    p = next((x for x in providers() if x["id"] == pid), None)
+    if p is None:
+        return False, [], "that provider is gone"
+    return check(p["base_url"], p.get("api_key"), timeout)
+

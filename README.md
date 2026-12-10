@@ -259,6 +259,22 @@ The GIF and both screenshots use demo data.
   on a provider (NVIDIA, OpenRouter, Codex, OpenCode) that has no cloud job running, then follows the chain, so three
   jobs don't all wait on one provider. Every model in the chain is still tried. Turn it off to start every job at
   step 1.
+- **Cloud retries (Settings page, 3 by default):** how many times the whole cloud chain is tried for one job, 10
+  minutes apart. Then a job only the cloud can do stops, and whoever sent it is told why when it collects the result
+  ("do the work yourself, or submit it again later"); a job a local model fits keeps waiting for that model.
+- **Stopped jobs explain themselves:** a job cancelled on the dashboard, or by its sender, tells whoever collects it
+  that it was stopped and by whom, so the AI that sent it knows to do the work itself.
+- **Providers (Settings page):** the servers the queue can send jobs to. The built-in ones are listed with their
+  addresses: Strata (set by strata-gate, so it can't be changed here), Lemonade (started by the queue on this PC) and
+  the Ollama box (its address can be changed). **Add a provider** adds any OpenAI-style server (LM Studio, a
+  llama.cpp server, vLLM, or a cloud API): a name, its base URL (e.g. `http://192.168.1.50:1234/v1`), an optional
+  API key, and the models to use, typed in or picked after **Test** lists them. The address decides what it is: this
+  PC, the home network or Tailscale (an IP, or localhost) is local; any other address is cloud, must use https, and
+  only ever gets jobs whose sender allowed the cloud. A provider at Strata's, Lemonade's or the Ollama box's address
+  is refused. Saved in `config.json` (`"providers"`, owner-only, other keys kept); the key is never shown again or
+  sent to the page, and moving a provider to a new address drops its key. Each one is checked every minute
+  (Working / Check failed). Every change also goes to Notices. Sending jobs to added providers comes next; for now
+  they are set up and checked.
 - **Local models (Settings page):** for each job type (not Review: reviews never run locally), the local models
   AI Model Lab passes for it, on Strata, Lemonade and the Ollama box, with their score. Switch a model off to keep
   those jobs away from it; drag (or use the arrows) to set the preference. The order is a preference, not a fallback:
@@ -266,7 +282,8 @@ The GIF and both screenshots use demo data.
   turn), and the order picks which Lemonade model a turn loads. The page can only narrow the lab's picks, never add
   a model. If every model that fits a job is off, a job that allows the cloud goes there at once; otherwise it waits
   and says why. Tools jobs (Strata only) are not affected.
-- **This PC:** at the top of the side column, memory in use, swap (when used), CPU busy and load, and CPU and memory
+- **This PC:** below Strata activity, memory in use, swap (when used), graphics card memory (VRAM) and how busy the card is (AMD cards; ones under
+  4 GB, built into the CPU, are left out), CPU busy and load, and CPU and memory
   pressure (the share of the last 10 seconds in which programs waited; Linux only).
 - **Backup cloud models:** on the Settings page, **Codex** and **OpenCode** can be turned on (off by default; shown
   only when installed). They are tried after the NVIDIA list, for jobs that allow the cloud, text only:

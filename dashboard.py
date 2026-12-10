@@ -35,6 +35,7 @@ HERE = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, HERE)
 import batch_queue as bq  # noqa: E402
 import model_router as mr  # noqa: E402
+import providers as prov  # noqa: E402
 
 PORT = 8170
 COOKIE = "mr_dash"
@@ -91,6 +92,82 @@ def gate_state():
                      "seconds": q.get("seconds"), "reason": q.get("reason")} for q in s.get("gate") or []],
             "recent": [{k: str(r.get(k))[:160] if k in ("who", "reason", "cmd", "outcome") and r.get(k) is not None
                         else r.get(k) for k in keep} for r in recent]}
+
+
+_pstat = {}            # provider id -> {"ok", "why", "models", "when"}: the last check, kept in memory
+_pstat_lock = threading.Lock()
+PROVIDER_CHECK_S = 60
+
+
+def _check_provider(p):
+    ok, ids, why = prov.check(p["base_url"], p.get("api_key"), 5)
+    with _pstat_lock:
+        _pstat[p["id"]] = {"ok": ok, "why": why, "models": ids, "when": time.time()}
+
+
+def provider_list():
+    """Providers for the page (no keys), each with its last check; one older than a minute is checked again in the
+    background, so the 4-second refresh never waits on a slow server."""
+    now, out = time.time(), []
+    full = prov.providers()
+    for p in full:
+        with _pstat_lock:
+            st = _pstat.get(p["id"])
+            stale = not st or now - st["when"] > PROVIDER_CHECK_S
+            if stale:
+                _pstat[p["id"]] = dict(st or {"ok": None, "why": "checking", "models": []}, when=now)
+        if stale:
+            threading.Thread(target=_check_provider, args=(p,), daemon=True).start()
+    for p in prov.public(full):
+        st = _pstat.get(p["id"]) or {}
+        out.append(dict(p, status=st.get("ok"), why=st.get("why") or "", found=st.get("models") or []))
+    return out
+
+
+def builtin_servers():
+    """The built-in local servers and their addresses, for the Providers list."""
+    def host(u):
+        return urllib.parse.urlsplit(u).netloc
+    base = mr.strata_base()
+    return [{"id": "strata", "name": "Strata", "address": host(base) if base else "not answering",
+             "note": "Address set by strata-gate; every use goes through it", "edit": False},
+            {"id": "lemonade", "name": "Lemonade", "address": host(mr.LEMONADE),
+             "note": "On this PC; the queue starts it for its own batched turns", "edit": False},
+            {"id": "ollama", "name": "Ollama box", "address": host(mr.OLLAMA), "url": mr.OLLAMA,
+             "note": "Keeps one model loaded; the queue only uses that one", "edit": True}]
+
+
+def provider_action(body):
+    """POST /api/providers: {action: save|remove|test|ollama, ...}. Every change also goes to Notices."""
+    if not isinstance(body, dict):
+        raise ValueError("bad request")
+    a = body.get("action")
+    if a == "test":
+        if body.get("id") and not body.get("api_key") and not body.get("base_url"):
+            ok, ids, why = prov.check_saved(str(body["id"]))
+        else:
+            key = body.get("api_key") or None
+            if not key and body.get("id"):        # testing an edit: use the saved key, at the saved address only
+                saved = next((p for p in prov.providers() if p["id"] == body["id"]), None)
+                if saved and saved["base_url"] == str(body.get("base_url") or "").rstrip("/"):
+                    key = saved.get("api_key")
+            ok, ids, why = prov.check(str(body.get("base_url") or ""), key)
+        return {"ok": ok, "models": ids, "why": why}
+    if a == "save":
+        p, what = prov.save(body.get("provider"))
+        with _pstat_lock:
+            _pstat.pop(p["id"], None)
+        bq.notify("changed", p["name"], "Provider " + what + " on the Settings page")
+        return {"ok": True, "provider": p}
+    if a == "remove":
+        name = prov.remove(str(body.get("id") or ""))
+        bq.notify("changed", name, "Provider removed on the Settings page")
+        return {"ok": True}
+    if a == "ollama":
+        url = prov.set_ollama_url(body.get("url"))
+        bq.notify("changed", "Ollama box", f"Address changed to {urllib.parse.urlsplit(url).netloc} on the Settings page")
+        return {"ok": True}
+    raise ValueError("unknown action")
 
 
 def strata_detail():
@@ -257,6 +334,29 @@ def docs_url():
 _cpu_last = {"t": None}
 
 
+GPU_MIN_VRAM = 4 << 30       # smaller ones are graphics built into the CPU, sharing system memory
+
+
+def gpu_stats(root="/sys/class/drm"):
+    """Each graphics card's VRAM in use and how busy it is, from the kernel (AMD's amdgpu driver exposes these;
+    others show nothing). Cards under GPU_MIN_VRAM are left out."""
+    out = []
+    with contextlib.suppress(OSError):
+        for name in sorted(os.listdir(root)):
+            if not (name.startswith("card") and name[4:].isdigit()):
+                continue
+            dev = os.path.join(root, name, "device")
+            vals = {}
+            for k in ("mem_info_vram_used", "mem_info_vram_total", "gpu_busy_percent"):
+                with contextlib.suppress(OSError, ValueError):
+                    with open(os.path.join(dev, k)) as f:
+                        vals[k] = int(f.read().strip())
+            total = vals.get("mem_info_vram_total")
+            if total and total >= GPU_MIN_VRAM and "mem_info_vram_used" in vals:
+                out.append({"used": vals["mem_info_vram_used"], "total": total, "busy": vals.get("gpu_busy_percent")})
+    return out
+
+
 def pc_stats():
     """This PC's memory, CPU use and pressure (Linux /proc; anything missing is None). CPU use is measured between
     two calls (the page asks every 4 s). Pressure is the kernel's PSI 'some' avg10: the share of the last 10 s in
@@ -279,6 +379,7 @@ def pc_stats():
         if last and total > last[1]:
             out["cpu"] = round(100 * (1 - (idle - last[0]) / (total - last[1])), 1)
         _cpu_last["t"] = (idle, total)
+    out["gpus"] = gpu_stats()
     for k, path in (("cpu_pressure", "/proc/pressure/cpu"), ("mem_pressure", "/proc/pressure/memory")):
         with contextlib.suppress(OSError, ValueError, IndexError):
             with open(path) as f:
@@ -355,6 +456,8 @@ def state():
         "nas": nas_state(policy),
         "settings": bq.queue_settings(), "cloud_max": bq.CLOUD_MAX,
         "loaded_key": mr.loaded_key(st.get("model_id"), policy),
+        "providers": provider_list(),
+        "builtins": builtin_servers(),
         "strata": strata_detail() if st.get("server") in (None, "strata") else None,
         "detail": st.get("detail"),
         "gate": gate_state(),
@@ -465,11 +568,12 @@ class Handler(BaseHTTPRequestHandler):
                                            "HttpOnly; SameSite=Strict")
             time.sleep(1.5)   # slow down guessing
             return self._send(401, LOGIN.replace("{msg}", '<p class="err">That token is not right.</p>'), "text/html")
-        if self.path not in ("/api/cancel", "/api/job", "/api/settings", "/api/notices") or self.headers.get("X-Batch-Dashboard") != "1" \
+        if self.path not in ("/api/cancel", "/api/job", "/api/settings", "/api/notices", "/api/providers") or self.headers.get("X-Batch-Dashboard") != "1" \
                 or not self._authed():
             return self._send(403, '{"error": "refused"}')
         try:
-            n = min(int(self.headers.get("Content-Length") or 0), 20000 if self.path == "/api/settings" else 1000)
+            n = min(int(self.headers.get("Content-Length") or 0),
+                    20000 if self.path in ("/api/settings", "/api/providers") else 1000)
             body = json.loads(self.rfile.read(n) or b"{}")
             if self.path == "/api/notices":
                 ids = body.get("ids") if isinstance(body, dict) else None
@@ -477,6 +581,8 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError("ids must be a list")
                 bq.mark_notices(ids, dismiss=bool(body.get("dismiss")))
                 return self._send(200, '{"ok": true}')
+            if self.path == "/api/providers":
+                return self._send(200, json.dumps(provider_action(body)))
             if self.path == "/api/settings":
                 if not isinstance(body, dict) or not body:
                     raise ValueError("nothing to change")
@@ -891,6 +997,42 @@ pre .nh.first { margin-top: 0; }
 .step-rm { justify-self: start; font-size: .76rem; }
 .bar.warn .fill { background: var(--accent); }
 .bar.bad .fill { background: var(--bad); }
+.plist { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 8px; }
+.prow { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 12px; align-items: center; padding: 10px 12px;
+  border: 1px solid var(--line); border-radius: 10px; background: var(--panel-2); }
+.prow.off { opacity: .65; } .prow.empty { display: block; }
+.pmain { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: baseline; min-width: 0; }
+.pmain .side { flex-basis: 100%; font-size: .8rem; }
+.tag { font-size: .7rem; padding: 1px 7px; border-radius: 999px; border: 1px solid var(--line-2); color: var(--muted); }
+.paddr { font-size: .8rem; color: var(--muted); }
+.pright { display: flex; gap: 8px; align-items: center; }
+.pbadge { font-size: .74rem; padding: 2px 9px; border-radius: 999px; background: var(--line); color: var(--muted); }
+.pbadge.ok { background: rgba(80,180,110,.18); color: #8fd6a4; } .pbadge.bad { background: rgba(230,80,80,.2); color: #f19a9a; }
+.dlg { width: min(560px, calc(100vw - 32px)); max-height: calc(100vh - 48px); padding: 0; border: 1px solid var(--line-2);
+  border-radius: 14px; background: var(--panel); color: var(--text); }
+.dlg::backdrop { background: rgba(0,0,0,.55); }
+.dlg form { display: flex; flex-direction: column; max-height: calc(100vh - 50px); }
+.dlg-head { display: flex; justify-content: space-between; gap: 12px; padding: 18px 20px 6px; }
+.dlg-head h3 { margin: 0 0 2px; font-size: 1.05rem; }
+.icon-x { font-size: 1.1rem; line-height: 1; padding: 2px 9px; }
+.dlg-body { padding: 8px 20px; overflow: auto; display: grid; gap: 14px; }
+.fld { display: grid; gap: 6px; font-size: .86rem; } .fld .lbl { font-weight: 500; }
+.fld input[type=text], .fld input[type=password], .fld input[type=search] { width: 100%; min-width: 0; font: inherit; font-size: .86rem;
+  color: var(--text); background: var(--panel-2); border: 1px solid var(--line-2); border-radius: 8px; padding: 7px 9px; }
+.fld input:focus { border-color: var(--accent); outline: none; }
+.fld .row { display: flex; gap: 8px; } .fld .row > input, .keybox { flex: 1; min-width: 0; }
+.keybox { position: relative; display: flex; } .keybox input { padding-right: 62px; }
+.keybox .eye { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); font-size: .74rem; padding: 2px 8px; }
+.fld .link { justify-self: start; font-size: .78rem; }
+.mlist { list-style: none; margin: 0; padding: 4px; border: 1px solid var(--line); border-radius: 8px; max-height: 190px; overflow: auto; }
+.mlist li { padding: 4px 6px; } .mlist label { display: flex; gap: 8px; align-items: center; font-size: .82rem; cursor: pointer; }
+.mlist .mempty { padding: 14px; text-align: center; }
+.pd-msg { margin: 0; min-height: 1.2em; font-size: .82rem; }
+.bad-t { color: #f19a9a; } .ok-t { color: #8fd6a4; }
+.dlg-foot { display: flex; gap: 8px; align-items: center; padding: 12px 20px 18px; border-top: 1px solid var(--line); }
+.dlg-foot .grow { flex: 1; }
+.btn.danger { background: rgba(230,80,80,.85); border-color: transparent; color: #fff; }
+@media (max-width: 640px) { .prow { grid-template-columns: 1fr; } }
 .step-label { font-size: .82rem; color: var(--text); overflow-wrap: anywhere; }
 .lflow .step { width: 210px; }
 .spread { display: flex; gap: 10px; align-items: flex-start; margin: 12px 0 2px; font-size: .86rem; cursor: pointer; }
@@ -1102,7 +1244,7 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
       </details>
     </div>
     <div class="box pc" id="pc-box" hidden>
-      <h2>This PC <button class="info" type="button" data-tip="Memory in use, CPU busy, and pressure: the share of the last 10 seconds in which some program had to wait for the CPU or for memory. Pressure above a few percent means the PC is short of it, and local models slow down." aria-label="About This PC: memory in use, CPU busy, and pressure (time programs waited for CPU or memory in the last 10 seconds)."><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M8 7.2v4M8 4.9v.1"/></svg></button></h2>
+      <h2>This PC <button class="info" type="button" data-tip="Memory in use, graphics card memory (VRAM), CPU busy, and pressure: the share of the last 10 seconds in which some program had to wait for the CPU or for memory. Pressure above a few percent means the PC is short of it, and local models slow down." aria-label="About This PC: memory in use, VRAM, CPU busy, and pressure (time programs waited for CPU or memory in the last 10 seconds)."><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M8 7.2v4M8 4.9v.1"/></svg></button></h2>
       <div class="bars" id="pc-bars"></div>
     </div>
     <div class="box">
@@ -1157,6 +1299,41 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
   <div class="st-head"><div><h2 class="page">Settings</h2>
     <p class="side">Which models a job may use, and in what order. Local models come first; only jobs whose sender
       allowed the cloud go on to the cloud chain. Saved on this machine, never in the repo.</p></div></div>
+  <section class="box set-sec">
+    <div class="box-head"><h3 class="h">Providers</h3>
+      <button class="btn primary" type="button" id="prov-add" data-k="prov-add">+ Add a provider</button></div>
+    <p class="side">Servers the queue can send jobs to. Any OpenAI-style server works (LM Studio, llama.cpp, vLLM, or a
+      cloud API). One on this PC, the home network or Tailscale is local; any other address is cloud, needs https, and
+      only gets jobs whose sender allowed the cloud. Saved in config.json on this machine; keys never leave it.</p>
+    <ul class="plist" id="plist"></ul>
+  </section>
+  <dialog class="dlg" id="prov-dlg" aria-labelledby="pd-title">
+    <form method="dialog" id="pd-form" novalidate>
+      <div class="dlg-head"><div><h3 id="pd-title">Add a provider</h3><p class="side" id="pd-sub">Enter its address and choose which models to use.</p></div>
+        <button class="btn icon-x" type="button" id="pd-x" aria-label="Close">×</button></div>
+      <div class="dlg-body">
+        <label class="fld" id="pd-name-f">Display name<input id="pd-name" type="text" maxlength="40" autocomplete="off" placeholder="LM Studio"></label>
+        <div class="fld" id="pd-key-f"><label for="pd-key">API key <span class="side">optional</span></label>
+          <div class="row"><span class="keybox"><input id="pd-key" type="password" autocomplete="off" spellcheck="false" placeholder="Paste your API key">
+            <button class="btn eye" type="button" id="pd-eye" aria-label="Show the key" aria-pressed="false">Show</button></span></div>
+          <button class="link" type="button" id="pd-clear" hidden>Remove the saved key</button></div>
+        <div class="fld"><label for="pd-url">Base URL</label>
+          <div class="row"><input id="pd-url" class="mono" type="text" autocomplete="off" spellcheck="false" placeholder="http://192.168.1.50:1234/v1">
+            <button class="btn" type="button" id="pd-test">Test</button></div>
+          <span class="side" id="pd-kind"></span></div>
+        <div class="fld" id="pd-models-f"><span class="lbl">Models</span>
+          <div class="row"><input id="pd-mid" class="mono" type="text" autocomplete="off" spellcheck="false" placeholder="Model ID, e.g. qwen2.5-7b-instruct">
+            <button class="btn" type="button" id="pd-madd">Add</button></div>
+          <input id="pd-search" type="search" autocomplete="off" placeholder="Search available models…" aria-label="Search available models">
+          <ul class="mlist" id="pd-mlist"></ul></div>
+        <p class="pd-msg" id="pd-msg" role="status"></p>
+      </div>
+      <div class="dlg-foot"><button class="btn danger" type="button" id="pd-rm" hidden>Remove provider</button>
+        <span class="grow"></span>
+        <button class="btn" type="button" id="pd-cancel">Cancel</button>
+        <button class="btn primary" type="submit" id="pd-save">Save</button></div>
+    </form>
+  </dialog>
   <section class="box set-sec">
     <div class="box-head"><h3 class="h">Local models</h3>
       <div class="range" role="group" aria-label="Job type for local models" id="local-tasks"></div></div>
@@ -1817,6 +1994,10 @@ function renderPC() {
   rows.push(["Memory", gb(used) + " of " + gb(p.mem_total) + " GB", mp, mp > 90 ? "bad" : mp > 80 ? "warn" : ""]);
   if (p.swap_total) { const sp = 100 * (p.swap_total - p.swap_free) / p.swap_total;
     if (sp >= 1) rows.push(["Swap", gb(p.swap_total - p.swap_free) + " of " + gb(p.swap_total) + " GB", sp, sp > 50 ? "warn" : ""]); }
+  (p.gpus || []).forEach((g, i) => {
+    const vp = 100 * g.used / g.total, label = (p.gpus.length > 1 ? "GPU " + (i + 1) + " " : "") + "VRAM";
+    rows.push([label, gb(g.used) + " of " + gb(g.total) + " GB" + (g.busy != null ? " · " + g.busy + "% busy" : ""), vp, vp > 95 ? "bad" : vp > 88 ? "warn" : ""]);
+  });
   if (p.cpu != null) rows.push(["CPU", p.cpu.toFixed(0) + "% busy" + (p.load != null ? " · load " + p.load.toFixed(1) + " on " + p.cpus : ""), p.cpu, p.cpu > 90 ? "warn" : ""]);
   if (p.cpu_pressure != null) rows.push(["CPU pressure", p.cpu_pressure.toFixed(1) + "%", Math.min(100, p.cpu_pressure * 4), p.cpu_pressure > 10 ? "bad" : p.cpu_pressure > 2 ? "warn" : ""]);
   if (p.mem_pressure != null) rows.push(["Memory pressure", p.mem_pressure.toFixed(1) + "%", Math.min(100, p.mem_pressure * 4), p.mem_pressure > 10 ? "bad" : p.mem_pressure > 2 ? "warn" : ""]);
@@ -1991,6 +2172,111 @@ function setStep(i, change, what) {
   saveSettings({chains: {[chainTask]: c}}, what);
 }
 const SERVER_NAME = {strata: "Strata", lemonade: "Lemonade", ollama: "Ollama box"};
+// ---------------------------------------------------------------- providers
+const KIND_TEXT = {local: "Local: this PC, home network or Tailscale", cloud: "Cloud: only for jobs that allow the cloud"};
+function urlKind(u) {
+  let x; try { x = new URL(u); } catch (e) { return null; }
+  if (!/^https?:$/.test(x.protocol)) return null;
+  const h = x.hostname.replace(/^\[|\]$/g, "");
+  if (h === "localhost" || h === "::1" || /^127\./.test(h) || /^10\./.test(h) || /^192\.168\./.test(h) ||
+      /^172\.(1[6-9]|2\d|3[01])\./.test(h) || /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(h) || /^f[cd]/i.test(h)) return "local";
+  return x.protocol === "https:" ? "cloud" : "needs-https";
+}
+async function postProv(body) {
+  const r = await fetch("/api/providers", {method: "POST", headers: {"Content-Type": "application/json", "X-Batch-Dashboard": "1"}, body: JSON.stringify(body)});
+  if (r.status === 401 || r.status === 403) { location.href = "/login"; throw new Error("sign in again"); }
+  const d = await r.json();
+  if (!r.ok) throw new Error(d.error || r.status);
+  return d;
+}
+function renderProviders() {
+  const ul = $("plist"); ul.replaceChildren();
+  for (const b of data.builtins || []) ul.append(el("li", {class: "prow"},
+    el("div", {class: "pmain"}, el("b", {text: b.name}), el("span", {class: "tag", text: "built in"}),
+      el("span", {class: "side", text: b.note})),
+    el("span", {class: "mono paddr", text: b.address}),
+    b.edit ? el("button", {class: "btn", type: "button", "data-k": "pedit:" + b.id, text: "Change address", onclick: () => openProv(null, b)}) : el("span")));
+  for (const p of data.providers || []) {
+    const badge = p.status === true ? ["ok", "Working"] : p.status === false ? ["bad", "Check failed"] : ["", "Checking"];
+    ul.append(el("li", {class: "prow" + (p.on ? "" : " off")},
+      el("div", {class: "pmain"}, el("b", {text: p.name}), el("span", {class: "tag", text: p.kind === "cloud" ? "cloud" : "local"}),
+        el("span", {class: "side", text: (p.models.length ? p.models.length + " model" + (p.models.length > 1 ? "s" : "") + ": " + p.models.slice(0, 3).join(", ") + (p.models.length > 3 ? " …" : "") : "no models chosen") +
+          (p.on ? "" : " · switched off") + (p.status === false && p.why ? " · " + p.why : "")})),
+      el("span", {class: "mono paddr", text: new URL(p.base_url).host}),
+      el("span", {class: "pright"}, el("span", {class: "pbadge " + badge[0], text: badge[1]}),
+        el("button", {class: "btn", type: "button", "data-k": "pedit:" + p.id, text: "Configure", onclick: () => openProv(p)}))));
+  }
+  if (!(data.providers || []).length) ul.append(el("li", {class: "prow empty side", text: "No providers added yet. Add LM Studio, another llama.cpp server, or a cloud API."}));
+}
+let pd = null;     // the dialog's state: {id, builtin, models: Set, found: [], keySet}
+function pdModels() {
+  const ul = $("pd-mlist"), q = $("pd-search").value.trim().toLowerCase();
+  ul.replaceChildren();
+  const all = [...new Set([...pd.models, ...pd.found])].filter(m => !q || m.toLowerCase().includes(q));
+  if (!all.length) { ul.append(el("li", {class: "mempty side", text: pd.found.length || pd.models.size ? "No model matches." : "No models found yet: enter a model ID above, or press Test."})); return; }
+  for (const m of all) ul.append(el("li", {},
+    el("label", {}, el("input", {type: "checkbox", checked: pd.models.has(m) ? "" : null, onchange: (ev) => { ev.target.checked ? pd.models.add(m) : pd.models.delete(m); }}),
+      el("span", {class: "mono", text: m}))));
+}
+function pdKind() {
+  const k = urlKind($("pd-url").value.trim());
+  $("pd-kind").textContent = !$("pd-url").value.trim() ? "" : k === "needs-https" ? "A cloud address needs https://" : k ? KIND_TEXT[k] : "Not a valid address yet";
+  $("pd-kind").className = "side" + (k === "needs-https" || k === null ? " bad-t" : "");
+}
+function openProv(p, builtin) {
+  pd = {id: p ? p.id : null, builtin: builtin || null, models: new Set(p ? p.models : []), found: p ? (p.found || []) : [], keySet: p ? p.key_set : false, clear: false, armed: false};
+  const b = !!builtin;
+  $("pd-title").textContent = b ? "Change the " + builtin.name + "'s address" : p ? "Configure " + p.name : "Add a provider";
+  $("pd-sub").textContent = b ? "This PC, the home network or Tailscale. The queue only ever uses the model it already has loaded." : "Enter its address and choose which models to use.";
+  for (const id of ["pd-name-f", "pd-key-f", "pd-models-f"]) $(id).hidden = b;
+  $("pd-name").value = p ? p.name : "";
+  $("pd-url").value = b ? (builtin.url || "") : p ? p.base_url : "";
+  $("pd-key").value = ""; $("pd-key").type = "password"; $("pd-eye").textContent = "Show"; $("pd-eye").setAttribute("aria-pressed", "false");
+  $("pd-key").placeholder = pd.keySet ? "Key saved: leave empty to keep it" : "Paste your API key";
+  $("pd-clear").hidden = !pd.keySet;
+  $("pd-rm").hidden = !p; $("pd-rm").textContent = "Remove provider";
+  $("pd-msg").textContent = ""; $("pd-msg").className = "pd-msg"; $("pd-search").value = "";
+  pdKind(); if (!b) pdModels();
+  $("prov-dlg").showModal();
+  (b ? $("pd-url") : $("pd-name")).focus();
+}
+function pdMsg(t, bad) { $("pd-msg").textContent = t; $("pd-msg").className = "pd-msg" + (bad ? " bad-t" : " ok-t"); }
+$("prov-add").addEventListener("click", () => openProv(null));
+$("pd-x").addEventListener("click", () => $("prov-dlg").close());
+$("pd-cancel").addEventListener("click", () => $("prov-dlg").close());
+$("prov-dlg").addEventListener("close", () => { pd = null; });
+$("pd-url").addEventListener("input", pdKind);
+$("pd-search").addEventListener("input", () => pd && pdModels());
+$("pd-eye").addEventListener("click", () => { const k = $("pd-key"), show = k.type === "password"; k.type = show ? "text" : "password";
+  $("pd-eye").textContent = show ? "Hide" : "Show"; $("pd-eye").setAttribute("aria-pressed", String(show)); });
+$("pd-clear").addEventListener("click", () => { pd.clear = true; pd.keySet = false; $("pd-clear").hidden = true; $("pd-key").placeholder = "Key will be removed when you save"; });
+$("pd-madd").addEventListener("click", () => { const m = $("pd-mid").value.trim(); if (!m) return;
+  if (!/^[A-Za-z0-9._:\/@+-]{1,160}$/.test(m)) { pdMsg("A model ID is letters, digits and ._:/@+- only.", true); return; }
+  pd.models.add(m); $("pd-mid").value = ""; pdModels(); });
+$("pd-mid").addEventListener("keydown", (ev) => { if (ev.key === "Enter") { ev.preventDefault(); $("pd-madd").click(); } });
+$("pd-test").addEventListener("click", async () => {
+  pdMsg("Testing…");
+  try {
+    const d = await postProv({action: "test", id: pd.id || undefined, base_url: $("pd-url").value.trim(), api_key: $("pd-key").value.trim() || undefined});
+    if (!pd) return;
+    if (d.ok) { pd.found = d.models; pdMsg(d.models.length ? "Working: found " + d.models.length + " model" + (d.models.length > 1 ? "s" : "") + "." : d.why); }
+    else pdMsg(d.why, true);
+    if (!pd.builtin) pdModels();
+  } catch (e) { pdMsg(e.message, true); }
+});
+$("pd-rm").addEventListener("click", async () => {
+  if (!pd.armed) { pd.armed = true; $("pd-rm").textContent = "Click again to remove"; return; }
+  try { await postProv({action: "remove", id: pd.id}); $("prov-dlg").close(); refresh(); } catch (e) { pdMsg(e.message, true); }
+});
+$("pd-form").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  try {
+    if (pd.builtin) await postProv({action: "ollama", url: $("pd-url").value.trim()});
+    else await postProv({action: "save", provider: {id: pd.id || undefined, name: $("pd-name").value.trim(), base_url: $("pd-url").value.trim(),
+      api_key: $("pd-key").value.trim() || undefined, clear_key: pd.clear || undefined, models: [...pd.models], on: true}});
+    $("prov-dlg").close(); refresh();
+  } catch (e) { pdMsg(e.message, true); }
+});
 let localTask = "default", localDraft = null, ldragFrom = null;
 function saveLocal(c, what) {
   localDraft = c; renderLocal();
@@ -2050,6 +2336,7 @@ function renderLocal() {
 }
 $("local-reset").addEventListener("click", () => saveSettings({local: {[localTask]: null}}, TASK_NAME[localTask] + " back to AI Model Lab's order"));
 function renderSettings() {
+  renderProviders();          // the dialog keeps its own state, so the 4-second refresh never disturbs it
   if (!chainBusy) renderLocal();
   const be = $("set-backends"); be.replaceChildren();
   for (const k of ["codex", "opencode"]) {
@@ -2143,9 +2430,10 @@ $("chain-reset").addEventListener("click", () => saveSettings({chains: {[chainTa
 
 // ---------------------------------------------------------------- notices
 const BACKEND_NAME = {codex: "Codex", opencode: "OpenCode", omp: "NVIDIA"};
-const nName = (n) => n.kind === "failed" ? (n.model.split("/")[0] === "nvidia" ? "Cloud:" : (n.model.split("/")[0][0] || "").toUpperCase() + n.model.split("/")[0].slice(1) + ":") : n.backend === "omp" ? (PROVIDER[n.model.split("/")[0]] || n.model.split("/")[0]) : BACKEND_NAME[n.backend] || n.backend;
-const NOTICE_TITLE = {login: "needs signing in", limit: "hit a usage limit", timeout: "keeps timing out", failed: "a job failed"};
+const nName = (n) => n.kind === "changed" ? n.model + ":" : n.kind === "failed" ? (n.model.split("/")[0] === "nvidia" ? "Cloud:" : (n.model.split("/")[0][0] || "").toUpperCase() + n.model.split("/")[0].slice(1) + ":") : n.backend === "omp" ? (PROVIDER[n.model.split("/")[0]] || n.model.split("/")[0]) : BACKEND_NAME[n.backend] || n.backend;
+const NOTICE_TITLE = {login: "needs signing in", limit: "hit a usage limit", timeout: "keeps timing out", failed: "a job failed", changed: "settings changed"};
 function noticeFix(n) {
+  if (n.kind === "changed") return "Made on the Settings page. If you didn't make it, check who has the dashboard's sign-in token.";
   if (n.kind === "login") return n.backend === "codex" ? "Run codex login in a terminal on this PC, then it's tried again within 30 minutes."
     : n.backend === "opencode" ? "Run opencode auth login (or opencode service restart), then it's tried again within 30 minutes."
     : "Check the API key in omp's settings; it's tried again within 30 minutes.";
