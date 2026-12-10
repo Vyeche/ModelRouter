@@ -1732,10 +1732,26 @@ def run_provider(job, pid, model):
     g = gate()
     text = body_text(job, g)
     think = bool(job.get("think"))
+    budget = job["max_tokens"] or (24000 if think else 600 if job["yesno"] else 4000)
+    live = {"phase": "starting", "tokens": 0, "max_tokens": budget, "started": time.time()}
+
+    def seen(phase, tokens):
+        """What the added server is doing, saved at most every 2 s for the dashboard (as the cloud lane does)."""
+        now = time.time()
+        if tokens and "_first" not in live:
+            live["_first"] = now
+        live["phase"], live["tokens"] = phase, tokens
+        took = now - live.get("_first", now)
+        live["tok_s"] = round(tokens / took, 1) if took >= 1 else None
+        if now - live.get("_saved", 0) >= 2:
+            live["_saved"] = now
+            with contextlib.suppress(Exception):
+                update(job["id"], prov_live={k: v for k, v in live.items() if not k.startswith("_")})
+    with contextlib.suppress(Exception):
+        update(job["id"], prov_live=dict(live))         # a fresh start, never an earlier run's numbers
     try:
-        out = prov.chat(p, model, [{"role": "user", "content": text}],
-                        job["max_tokens"] or (24000 if think else 600 if job["yesno"] else 4000), timeout=900,
-                        think=think)
+        out = prov.chat(p, model, [{"role": "user", "content": text}], budget, timeout=900, think=think,
+                        on_progress=seen)
     except prov.NotNow as e:
         raise Retry(f"{p['name']} (an added server): {e}") from None
     except (RuntimeError, ValueError) as e:

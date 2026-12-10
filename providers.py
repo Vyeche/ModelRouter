@@ -21,6 +21,7 @@ library only.
 
 import contextlib
 import fcntl
+import http.client
 import ipaddress
 import json
 import os
@@ -290,13 +291,74 @@ class NotNow(Exception):
 CHAT_MAX_BYTES = 4 << 20
 
 
-def chat(p, model, messages, max_tokens, timeout=900, think=None):
+def _read_stream(r, on_progress):
+    """Read a streamed (server-sent events) chat reply into the same shape as a plain one, calling
+    on_progress(phase, tokens) as it comes: phase "thinking" or "writing", tokens so far (one per piece until the
+    server reports its own count). At most CHAT_MAX_BYTES read, however long a line is. A stream that stops
+    without saying it finished (no [DONE], no finish_reason) is NotNow: a part of an answer is never an answer."""
+    content, total, pieces, finish, usage, in_think, phase, ended = [], 0, 0, None, None, False, "starting", False
+    while True:
+        try:
+            line = r.readline(CHAT_MAX_BYTES - total + 1)
+        except http.client.HTTPException:
+            raise NotNow("its answer stopped part-way") from None
+        if not line:
+            break
+        total += len(line)
+        if total > CHAT_MAX_BYTES:
+            raise RuntimeError("its answer was over 4 MB")
+        line = line.strip()
+        if not line.startswith(b"data:"):
+            continue
+        data = line[5:].strip()
+        if data == b"[DONE]":
+            ended = True
+            break
+        try:
+            ev = json.loads(data)
+        except ValueError:
+            raise RuntimeError("its answer wasn't JSON") from None
+        if not isinstance(ev, dict):
+            continue
+        if isinstance(ev.get("usage"), dict):
+            usage = ev["usage"]
+        for ch in ev.get("choices") or []:
+            if not isinstance(ch, dict):
+                continue
+            d = ch.get("delta") if isinstance(ch.get("delta"), dict) else {}
+            c, t = d.get("content"), d.get("reasoning_content") or d.get("reasoning")
+            if isinstance(t, str) and t:
+                pieces, phase = pieces + 1, "thinking"
+            if isinstance(c, str) and c:
+                content.append(c)
+                pieces += 1
+                if "<think>" in c:
+                    in_think = True
+                if "</think>" in c:
+                    in_think = False
+                phase = "thinking" if in_think else "writing"
+            if ch.get("finish_reason"):
+                finish = ch["finish_reason"]
+        done = (usage or {}).get("completion_tokens")
+        with contextlib.suppress(Exception):          # progress is for show: it never fails the call
+            on_progress(phase, done if isinstance(done, int) and done else pieces)
+    if not ended and not finish:
+        raise NotNow("its answer stopped part-way")
+    return {"choices": [{"message": {"content": "".join(content)}, "finish_reason": finish}], "usage": usage}
+
+
+def chat(p, model, messages, max_tokens, timeout=900, think=None, on_progress=None):
     """One OpenAI-style chat call to a saved provider: POST <base>/chat/completions with its key as a bearer token,
     temperature 0.2. Returns the reply as a dict. Never a redirect, never a proxy for a local address, at most 4 MB
     read, and errors never quote the reply (it could echo the key or the prompt).
+    on_progress(phase, tokens): ask for a streamed reply and report it as it comes (a server that answers in one
+    piece anyway works as before).
     NotNow when it can't answer now (refused, timed out, HTTP 5xx); RuntimeError for anything else."""
     kind = kind_of(p["base_url"])          # ValueError for an address that can't be used
-    body = {"model": model, "messages": messages, "temperature": 0.2, "max_tokens": int(max_tokens), "stream": False}
+    body = {"model": model, "messages": messages, "temperature": 0.2, "max_tokens": int(max_tokens),
+            "stream": bool(on_progress)}
+    if on_progress:
+        body["stream_options"] = {"include_usage": True}
     if think is False and kind == "local":
         body["chat_template_kwargs"] = {"enable_thinking": False}   # thinking off where the server's template allows it
     req = urllib.request.Request(p["base_url"].rstrip("/") + "/chat/completions", data=json.dumps(body).encode(),
@@ -305,6 +367,8 @@ def chat(p, model, messages, max_tokens, timeout=900, think=None):
         req.add_header("Authorization", "Bearer " + p["api_key"])
     try:
         with _opener(kind).open(req, timeout=timeout) as r:
+            if on_progress and "text/event-stream" in (r.headers.get("Content-Type") or ""):
+                return _read_stream(r, on_progress)
             raw = r.read(CHAT_MAX_BYTES + 1)
     except urllib.error.HTTPError as e:
         if e.code >= 500:

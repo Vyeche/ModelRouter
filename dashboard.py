@@ -505,6 +505,7 @@ def state():
                            for c in (j.get("tool_calls") or [])[:20]],
             "external": bool(j.get("external")),
             "cloud_live": j.get("cloud_live") if j.get("status") == "running" else None,
+            "prov_live": j.get("prov_live") if j.get("status") == "running" else None,
         })
     return {
         "now": time.time(),
@@ -755,7 +756,7 @@ LOGO_SVG = ("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'>"
 
 LOGIN = r"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>ModelRouter: sign in</title>
+<title>Model Router: sign in</title>
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <style>
 :root { color-scheme: dark; }
@@ -776,7 +777,7 @@ button:hover { background: #ff9216; }
 .err { color: #f07a6e; margin: 12px 0 0; }
 </style></head><body>
 <form method="post" action="/login">
-  <h1>ModelRouter</h1>
+  <h1>Model Router</h1>
   <p>Sign in once on this device. The token is in <code>~/.config/model-router/dashboard-token</code> on the PC that runs the dashboard.</p>
   <label for="t">Token</label>
   <input id="t" name="token" type="password" autocomplete="current-password" required autofocus>
@@ -790,7 +791,7 @@ PAGE = r"""<!DOCTYPE html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>ModelRouter</title>
+<title>Model Router</title>
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <style>
 :root {
@@ -1337,7 +1338,7 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
 </head>
 <body>
 <header class="top"><div class="top-in">
-  <a class="brand" href="#" aria-label="ModelRouter: home"><img src="/favicon.svg" width="26" height="26" alt=""><h1>ModelRouter</h1></a>
+  <a class="brand" href="#" aria-label="Model Router: home"><img src="/favicon.svg" width="26" height="26" alt=""><h1>Model Router</h1></a>
   <nav class="views" aria-label="Views">
     <a href="#" data-view="queue">Queue</a><a href="#stats" data-view="stats">Stats</a><a href="#notices" data-view="notices">Notices<span class="nbadge" id="nbadge" hidden></span></a><a href="#settings" data-view="settings">Settings</a><a href="#help" data-view="help">Help</a>
   </nav>
@@ -1898,9 +1899,20 @@ function cloudProgress(j) {
       (timed ? " · " + secs(el_) + " so far, gives up in " + secs(left) : ""),
     timed ? el("div", {class: "track"}, el("div", {class: "fill", style: "width:" + Math.min(100, 100 * el_ / c.timeout) + "%"})) : null);
 }
+function provProgress(j) {
+  // An added server (LM Studio, a phone): thinking or writing, tokens so far against the job's budget, and speed.
+  const c = j.prov_live, name = j.ran_on.name || "Added server", n = (x) => Number(x || 0).toLocaleString();
+  if (!c || c.phase === "starting") return el("div", {class: "live", text: name + ": reading the prompt"});
+  const speed = c.tok_s ? " at " + Number(c.tok_s).toFixed(0) + " tok/s" : "";
+  const text = name + (c.phase === "thinking" ? ": thinking, " + n(c.tokens) + " tokens" : ": writing the answer, " + n(c.tokens) +
+    (c.max_tokens ? " of up to " + n(c.max_tokens) + " tokens (thinking included)" : " tokens")) + speed;
+  return el("div", {class: "live"}, text, c.max_tokens ? el("div", {class: "track"},
+    el("div", {class: "fill", style: "width:" + Math.min(100, 100 * (c.tokens || 0) / c.max_tokens) + "%"})) : null);
+}
 function progress(j) {
   const st = data.strata;
   if (j.status === "running" && j.ran_on && j.ran_on.server === "nvidia") return cloudProgress(j);
+  if (j.status === "running" && j.ran_on && j.ran_on.server === "provider") return provProgress(j);
   if (j.status !== "running" || !j.ran_on || j.ran_on.server !== "strata") return null;
   // Strata's numbers belong to whoever holds the turn: say so when this job is only in line.
   const g = data.gate;
@@ -3159,7 +3171,7 @@ document.addEventListener("keydown", (e) => {
 });
 
 // ---------------------------------------------------------------- a note when a job finishes (#70)
-// While the tab is hidden, its title counts jobs that finish: "(3 · 1 failed) ModelRouter". Optionally a browser
+// While the tab is hidden, its title counts jobs that finish: "(3 · 1 failed) Model Router". Optionally a browser
 // notification for failed jobs (off by default; only where the browser allows it: localhost or https). It carries the
 // job's description and status, never its prompt or answer.
 const BASE_TITLE = document.title, FINISHED = new Set(["done", "failed", "cancelled", "expired"]);
