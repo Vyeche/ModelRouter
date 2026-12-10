@@ -815,10 +815,11 @@ button { font: inherit; color: inherit; }
   border-bottom: 1px solid var(--line); }
 .top-in { max-width: 1240px; margin: 0 auto; padding: 14px 24px; display: flex; align-items: center; gap: 24px; flex-wrap: wrap; }
 h1 { margin: 0; font-size: 1.2rem; font-weight: 600; letter-spacing: -.01em; }
-.servers { display: flex; gap: 10px; flex-wrap: wrap; flex: 1 1 240px; min-width: 0; }   /* wraps to its own line before the chips get squeezed; a long chip shrinks, not the page */
+.servers { display: flex; gap: 8px 10px; flex-wrap: wrap; flex: 1 1 240px; min-width: 0; }   /* wraps to its own line before the chips get squeezed; a long chip shrinks, not the page */
 .srv { display: flex; align-items: center; gap: 8px; padding: 5px 12px 5px 10px; border: 1px solid var(--line);
   border-radius: 999px; background: var(--panel); font-size: .87rem; color: var(--muted); }
-.srv b { color: var(--text); font-weight: 500; font-family: var(--mono); font-size: .82rem; }
+.srv b { color: var(--text); font-weight: 500; font-family: var(--mono); font-size: .82rem;
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .srv.on { border-color: rgba(230,126,0,.55); background: var(--accent-soft); }
 .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--faint); flex: none; }
 .srv.on .dot { background: var(--accent); box-shadow: 0 0 0 3px rgba(230,126,0,.22); }
@@ -831,7 +832,7 @@ main { max-width: 1240px; margin: 0 auto; padding: 24px 24px 64px; display: grid
 @media (max-width: 960px) { main { grid-template-columns: minmax(0, 1fr); } .top { position: static; } }
 @media (max-width: 640px) {
   .srv .m { display: none; } .top-in { gap: 10px 16px; padding: 12px 16px; } main { padding: 16px 16px 48px; }
-  .servers { order: 3; flex-basis: 100%; } .fresh { margin-left: auto; }
+  .servers { order: 3; flex-basis: 100%; gap: 8px; } .fresh { margin-left: auto; }
 }
 
 h2 { margin: 0 0 10px; font-size: .95rem; font-weight: 600; color: var(--text); }
@@ -884,7 +885,7 @@ h2 { margin: 0 0 10px; font-size: .95rem; font-weight: 600; color: var(--text); 
 @media (pointer: coarse) { .btn { min-height: 40px; min-width: 40px; } .limits select { min-height: 40px; } }
 .btn.icon { padding: 4px 6px; line-height: 0; }
 .btn.icon svg { width: 14px; height: 14px; stroke: currentColor; fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
-.acts { display: flex; gap: 6px; }
+.acts { display: flex; gap: 6px; } .acts .danger:not(:first-child) { margin-left: 6px; }
 .place { font-size: .74rem; color: var(--faint); font-variant-numeric: tabular-nums; margin-top: 4px; }
 .title { font-weight: 500; }
 button.title { display: block; max-width: 100%; padding: 0; border: 0; background: none; text-align: left; cursor: pointer; font: inherit; font-weight: 500; }
@@ -892,7 +893,7 @@ button.title { display: block; max-width: 100%; padding: 0; border: 0; backgroun
 h3.h { margin: 0 0 10px; font-size: .95rem; font-weight: 600; color: var(--text); }
 .title.from-prompt { font-weight: 400; color: var(--muted); }
 .meta .chain { color: var(--accent-text); }
-.live { margin-top: 6px; font-size: .8rem; color: var(--accent-text); font-variant-numeric: tabular-nums; }
+.live { margin-top: 6px; font-size: .8rem; color: var(--accent-text); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .live .track { height: 3px; margin-top: 4px; max-width: 320px; }
 .live .fill { background: var(--accent); }
 
@@ -933,7 +934,7 @@ pre { margin: 0; padding: 12px 14px; background: var(--bg); border: 1px solid va
 .note { margin: 0; font-size: .84rem; color: var(--muted); overflow-wrap: anywhere; }
 .err, .note.err { color: var(--bad); }
 .calls { margin: 0; padding-left: 1.4em; display: grid; gap: 4px; font-size: .84rem; }
-.calls .mono { overflow-wrap: anywhere; }
+.calls .mono { overflow-wrap: anywhere; min-width: 0; }
 .meta > span, .banner { overflow-wrap: anywhere; min-width: 0; }
 .meta .clip { max-width: 32ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
@@ -994,7 +995,8 @@ aside { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; align-c
 .srv.strata { color: var(--text); padding-right: 14px; }
 .srv { white-space: nowrap; min-width: 0; max-width: 100%; }
 a.srv { color: inherit; text-decoration: none; } a.srv:hover { border-color: var(--line-2); }
-.srv .state { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.srv .state { overflow: hidden; text-overflow: ellipsis; min-width: 3ch; }
+@media (max-width: 640px) { .srv .state { max-width: 18ch; } }   /* phones: a long state word gives way to the name (the tip has it all) */
 .srv .state { font-weight: 600; }
 .srv .c { color: var(--muted); font-variant-numeric: tabular-nums; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .srv .sep { width: 1px; height: 14px; background: var(--line-2); }
@@ -1088,7 +1090,7 @@ pre .nh.first { margin-top: 0; }
 .paddr { font-size: .8rem; color: var(--muted); min-width: 0; overflow-wrap: anywhere; }
 .pright { display: flex; gap: 8px; align-items: center; }
 .pbadge { font-size: .74rem; padding: 2px 9px; border-radius: 999px; background: var(--line); color: var(--muted); }
-.pbadge.ok { background: rgba(80,180,110,.18); color: #8fd6a4; } .pbadge.bad { background: rgba(230,80,80,.2); color: #f19a9a; }
+.pbadge.ok { background: var(--ok-soft); color: var(--ok); } .pbadge.bad { background: var(--bad-soft); color: var(--bad-text); }
 .dlg { width: min(560px, calc(100vw - 32px)); max-height: calc(100vh - 48px); max-height: calc(100dvh - 48px); padding: 0; border: 1px solid var(--line-2);
   border-radius: 14px; background: var(--panel); color: var(--text); }
 .dlg::backdrop { background: rgba(0,0,0,.55); }
@@ -1111,7 +1113,7 @@ pre .nh.first { margin-top: 0; }
 .mlist li { padding: 4px 6px; } .mlist label { display: flex; gap: 8px; align-items: center; font-size: .82rem; cursor: pointer; }
 .mlist .mempty { padding: 14px; text-align: center; }
 .pd-msg { margin: 0; min-height: 1.2em; font-size: .82rem; }
-.bad-t { color: #f19a9a; } .ok-t { color: #8fd6a4; }
+.bad-t { color: var(--bad-text); } .ok-t { color: var(--ok); }
 .dlg-foot { display: flex; gap: 8px; align-items: center; padding: 12px 20px 18px; border-top: 1px solid var(--line); }
 .dlg-foot .grow { flex: 1; }
 .btn.danger { background: rgba(230,80,80,.85); border-color: transparent; color: #fff; }
@@ -1189,21 +1191,24 @@ pre .nh.first { margin-top: 0; }
 .notice .n-detail { color: var(--muted); font-size: .84rem; overflow-wrap: anywhere; }
 .notice .n-fix { font-size: .86rem; display: flex; gap: 12px; flex-wrap: wrap; align-items: baseline; }
 .pop { position: fixed; right: 20px; bottom: 20px; z-index: 50; width: min(380px, calc(100vw - 40px)); padding: 16px;
-  border: 1px solid rgba(230,126,0,.6); border-radius: 12px; background: var(--panel-2, var(--panel)); box-shadow: 0 12px 32px rgba(0,0,0,.45); }
+  border: 1px solid var(--accent); border-radius: 12px; background: var(--panel-2); box-shadow: 0 12px 32px rgba(0,0,0,.45); }
 .pop-t { margin: 0 0 6px; font-weight: 600; }
 .pop-d { margin: 0 0 12px; color: var(--muted); font-size: .88rem; }
 .pop-b { display: flex; gap: 8px; justify-content: flex-end; }
-.btn.primary { background: var(--accent); border-color: var(--accent); color: #1a1a1a; font-weight: 600; }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }
 .btn.primary:hover { filter: brightness(1.08); }
-.banner { width: calc(100% - 48px); max-width: 1192px; margin: 16px auto 0; padding: 10px 14px; border: 1px solid rgba(240,122,110,.45); background: var(--bad-soft);
+.banner { width: calc(100% - 48px); max-width: 1192px; margin: 16px auto 0; padding: 10px 14px; border: 1px solid var(--bad); background: var(--bad-soft);
   border-radius: var(--radius); color: var(--text); font-size: .88rem; }
 
 /* ---- header: brand, views, live dot */
 .brand { display: flex; align-items: center; gap: 10px; color: inherit; text-decoration: none; }
 .brand img { display: block; border-radius: 7px; }
-.views { display: flex; gap: 2px; padding: 3px; border: 1px solid var(--line); border-radius: 9px; background: var(--panel); }
+.views { display: flex; gap: 2px; padding: 3px; border: 1px solid var(--line); border-radius: 9px; background: var(--panel);
+  min-width: 0; max-width: 100%; overflow-x: auto; scrollbar-width: none; }
+.views::-webkit-scrollbar { display: none; }
+.views a:focus-visible { outline-offset: -2px; }   /* .views clips its overflow: keep the ring inside */
 .views a { padding: 4px 12px; border-radius: 6px; color: var(--muted); text-decoration: none; font-size: .88rem;
-  transition: background .15s ease-out, color .15s ease-out; }
+  white-space: nowrap; flex: none; transition: background .15s ease-out, color .15s ease-out; }
 .views a:hover { color: var(--text); }
 .views a[aria-current="page"] { background: var(--panel-2); color: var(--text); box-shadow: inset 0 -2px 0 var(--accent); }
 .fresh::before { content: ""; display: inline-block; width: 7px; height: 7px; margin-right: 7px; border-radius: 50%;
@@ -1319,7 +1324,11 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
   background: #303030; color: var(--text); font-size: .8rem; line-height: 1.45; pointer-events: none;
   box-shadow: 0 6px 20px rgba(0,0,0,.45); opacity: 0; transform: translateY(2px); transition: opacity .12s ease-out, transform .12s ease-out; }
 #tip.show { opacity: 1; transform: none; }
-@media (max-width: 640px) { .views a { padding: 4px 9px; } .kpi .val { font-size: 1.3rem; }
+@media (max-width: 640px) { .views a { padding: 4px 9px; min-height: 44px; display: inline-flex; align-items: center; }
+  .lonly { min-height: 44px; }
+  .tab, .filter select, .linkish, .filters .link, .empty .link { min-height: 44px; }
+  .linkish, .filters .link, .empty .link { display: inline-flex; align-items: center; }
+  .kpi .val { font-size: 1.3rem; }
   .minis { grid-template-columns: repeat(2, minmax(0, 1fr)); } .mini:nth-child(4) { border-left: 1px solid var(--line); }
   .mini:nth-child(odd) { border-left: 0; } .mini:nth-child(n+3) { border-top: 1px solid var(--line); } }
 </style>
@@ -1338,7 +1347,7 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
   <div class="fresh loading" id="fresh">Loading…</div>
   <div id="sr" class="sr-only" aria-live="polite"></div>
 </div></header>
-<div id="banner" class="banner" role="alert" hidden></div>
+<div id="banner" class="banner" hidden></div>
 <main id="v-queue">
   <section aria-labelledby="jobs-h">
     <h2 id="jobs-h" class="sr-only">Jobs</h2>
@@ -1601,7 +1610,7 @@ function renderLocalOnly() {
   const b = $("local-only"), on = !!(data.settings && data.settings.local_only);
   b.hidden = !data.settings;
   b.setAttribute("aria-pressed", on ? "true" : "false");
-  $("local-only-t").textContent = on ? "Local only: on" : "Local only";
+  $("local-only-t").textContent = on ? "Local only: on" : "Local only: off";
   b.setAttribute("aria-label", on ? "Local only is on: nothing goes to the cloud. Press to allow the cloud again."
     : "Local only: press to keep every job off the cloud");
 }
@@ -1615,7 +1624,7 @@ function renderSpare() {
   const b = $("spare"), on = !!(data.settings && data.settings.spare);
   b.hidden = !data.settings || !spareServers().length;     // nothing to switch until a server on this PC or the network is added
   b.setAttribute("aria-pressed", on ? "true" : "false");
-  $("spare-t").textContent = on ? "Spare servers: on" : "Spare servers";
+  $("spare-t").textContent = on ? "Spare servers: on" : "Spare servers: off";
   b.setAttribute("aria-label", on ? "Spare servers is on: your added servers take idle chat and code jobs. Press to stop."
     : "Spare servers: press to let your added servers take chat and code jobs while they're idle");
 }
@@ -1657,7 +1666,8 @@ function renderServers() {
   box.append(el("div", {class: "srv lemon" + (lemonOn ? " on" : ""),
       title: "Lemonade: the second local model server, used when the job's best model is one it can load. " +
         (lemonOn ? "Loaded: " + data.model_id : LEMON_WHY[data.lemonade] || "")}, el("span", {class: "dot"}),
-    "Lemonade", lemonOn ? el("b", {text: shortModel(data.model_id)}) : el("span", {class: "c", text: LEMON_STATE[data.lemonade] || "no model"})));
+    "Lemonade", el("span", {class: "state", text: lemonOn ? "loaded" : (LEMON_STATE[data.lemonade] || "no model")}),
+    lemonOn ? el("b", {text: shortModel(data.model_id), title: data.model_id}) : null));
   const nas = data.nas;
   if (nas) {
     const name = (nas.loaded || [])[0], on = !!name && !nas.paused && !nas.off;
@@ -1668,18 +1678,22 @@ function renderServers() {
           (nas.off ? " Turned off under Limits, so no jobs go there." : "") +
           (name && !(nas.fits || []).length ? " The loaded model has no lab scores, so only jobs with an unclear task go there." : "")},
       el("span", {class: "dot"}), "Ollama",
-      nas.loaded == null ? el("span", {class: "c", text: "not answering"}) :
-        nas.paused ? el("span", {class: "c", text: "paused"}) :
-        nas.off ? el("span", {class: "c", text: "off"}) :
-        name ? el("b", {text: shortModel(name), title: name}) : el("span", {class: "c", text: "no model"})));
+      el("span", {class: "state", text:
+        nas.loaded == null ? "not answering" :
+        nas.paused ? "paused" :
+        nas.off ? "off" :
+        name ? "loaded" : "no model"}),
+      name && !nas.paused && !nas.off ? el("b", {text: shortModel(name), title: name}) : null));
   }
   const added = data.providers || [];
   if (added.length > PROV_CHIPS_MAX) box.append(providersChip(added));       // many: one chip with counts, not a wall of them
   else for (const p of added) box.append(providerChip(p));
   box.append(cloudChip());
   if (data.model_id && !data.loaded_key)
-    box.append(el("div", {class: "srv", title: "The loaded model is not in the lab data: only jobs with an unclear task run"},
-      el("span", {class: "c", text: "Not in the lab data: only jobs with an unclear task run"})));
+    box.append(el("div", {class: "srv down", title: "The loaded model is not in the lab data: only jobs with an unclear task run"},
+      el("span", {class: "dot"}), "Lab data", el("span", {class: "sep"}),
+      el("span", {class: "state", text: "not listed"}),
+      el("span", {class: "c", text: "unclear jobs only"})));
 }
 
 const PROVIDER = {nvidia: "NVIDIA", openrouter: "OpenRouter", codex: "Codex", opencode: "OpenCode"};
@@ -1763,13 +1777,19 @@ function renderTabs() {
   $("jobs").setAttribute("aria-labelledby", "tab-" + tab);
   renderFilters();
 }
+let lastFilt = null;
 function renderFilters() {
-  const box = $("filters");
-  if (box.contains(document.activeElement) && document.activeElement.tagName === "SELECT") return;   // a list is open
+  const box = $("filters"), fk = filt.who + "|" + filt.status;
+  if (fk !== lastFilt) {       // say it when the filter changes, not on every redraw
+    if (lastFilt !== null) $("sr").textContent = filt.who || filt.status ? "Showing filtered jobs." : "Showing all jobs.";
+    lastFilt = fk;
+  }
+  // A list is open: leave it alone, unless its choice just changed (then redraw once, so Clear filter shows).
+  if (box.contains(document.activeElement) && document.activeElement.tagName === "SELECT" && !document.activeElement.dataset.changed) return;
   const whos = [...new Set(data.jobs.map(j => shortWho(j.who)).filter(Boolean).concat(filt.who ? [filt.who] : []))].sort();
   const statuses = FILTER_STATUS.filter(st => st === filt.status || data.jobs.some(j => j.status === st));
   const pick = (k, label, all, items, name) => el("label", {class: "filter"}, el("span", {class: "k", text: label}),
-    el("select", {"data-k": "filter:" + k, "aria-label": "Show jobs " + name, onchange: (e) => setFilter(k, e.target.value)},
+    el("select", {"data-k": "filter:" + k, "aria-label": "Show jobs " + name, onchange: (e) => { e.target.dataset.changed = "1"; setFilter(k, e.target.value); }},
       el("option", {value: "", text: all, selected: !filt[k] ? "" : null}),
       ...items.map(v => el("option", {value: v, text: v, selected: filt[k] === v ? "" : null}))));
   box.replaceChildren(pick("who", "From", "every caller", whos, "from one caller"),
@@ -1797,7 +1817,7 @@ const SVG = {
 function button(label, id, action, opts) {
   opts = opts || {};
   const b = el("button", {class: "btn" + (opts.danger ? " danger" : "") + (opts.icon ? " icon" : ""), type: "button",
-    title: opts.title || label, "aria-label": opts.title || label, disabled: !!opts.disabled,
+    title: opts.title || label, "aria-label": opts.icon ? (opts.title || label) : label, disabled: !!opts.disabled,
     "data-k": action + ":" + id, onclick: (e) => { e.stopPropagation(); act(id, action, e.currentTarget); }});
   if (opts.icon) b.innerHTML = SVG[opts.icon]; else b.textContent = label;
   return b;
@@ -1845,7 +1865,7 @@ function modelChoice(j) {
           const d = await r.json();
           if (!r.ok) throw new Error(d.error || r.status);
           delete modelPick[j.id];
-          if (d.id !== j.id) { openIds.add(d.id); flashId = d.id; }
+          if (d.id !== j.id) { delete modelPick[d.id]; openIds.add(d.id); flashId = d.id; }
         } catch (err) { actionError("Couldn't change the model: " + err.message); }
         refresh();
       }});
@@ -2029,11 +2049,11 @@ function answerView(j) {
     onclick: (e) => { e.stopPropagation(); raw ? rawIds.delete(j.id) : rawIds.add(j.id); render(true); }},
     raw ? "Show formatted" : "Show as plain text");
   return el("div", {}, el("div", {class: "ans-head"}, el("h3", {text: "Answer"}), toggle),
-    raw ? el("pre", {text: j.answer, "data-k": "answer:" + j.id}) : mdView(j.answer, "answer:" + j.id));
+    raw ? el("pre", {text: j.answer, "data-k": "answer:" + j.id, tabindex: "0", "aria-label": "Answer as plain text"}) : mdView(j.answer, "answer:" + j.id));
 }
 const NOTE_HEADS = /^(task|done|key results|files|left to do|open questions)\s*:?\s*$/i;
 function noteView(text, key) {
-  const pre = el("pre", {"data-k": key}); let first = true;
+  const pre = el("pre", {"data-k": key, tabindex: "0", "aria-label": "Handoff note"}); let first = true;
   for (const line of text.split("\n")) {
     const head = line.trim().replace(/^#{1,6}\s+/, "").replace(/^(\*\*|__)(.*)\1$/, "$2");   // "## Task" or "**Task**" too
     if (NOTE_HEADS.test(head)) { pre.append(el("span", {class: "nh" + (first ? " first" : ""), text: head}), "\n"); }
@@ -2059,7 +2079,7 @@ function jobRow(j) {
     el("div", {},
       el("button", {type: "button", class: "prompt title" + (j.described_by === "prompt" ? " from-prompt" : ""), text: j.description,
         "aria-expanded": String(isOpen), "aria-controls": "detail-" + j.id, "data-k": "row:" + j.id, onclick: (e) => { e.stopPropagation(); toggle(); },
-        title: j.described_by === "prompt" ? "No description was given; this is the start of the prompt" : "Description from " + j.who}),
+        title: j.described_by === "prompt" ? j.description + " (start of the prompt)" : j.description + " · from " + j.who}),
       el("div", {class: "meta"},
         el("span", {class: "clip", title: j.who}, el("span", {class: "k"}, "by "), j.who),
         j.task ? el("span", {class: "clip", title: j.task}, el("span", {class: "k"}, "task "), j.task) : el("span", {class: "k", text: "any model"}),
@@ -2074,11 +2094,11 @@ function jobRow(j) {
         j.continued_by.length ? el("span", {class: "chain"}, el("span", {class: "k"}, "continued by "),
           j.continued_by.flatMap((id, i) => [i ? ", " : "", jumpLink(id, (data.jobs.find(x => x.id === id) || {}).description || id, true)])) : null),
       progress(j)),
-    el("div", {class: "right"}, el("span", {text: time, title: timeTip, class: long ? "long" : ""}), actions(j)));
+    el("div", {class: "right"}, el("span", {text: time, title: timeTip || null, class: long ? "long" : ""}), actions(j)));
   const box = el("div", {class: "job" + (isOpen ? " open" : "") + (flashId === j.id ? " flash" : ""), id: "job-" + j.id}, row);
   if (isOpen) {
     const parts = [];
-    parts.push(el("div", {}, el("h3", {text: "Prompt"}), el("pre", {text: j.prompt, "data-k": "prompt:" + j.id})));
+    parts.push(el("div", {}, el("h3", {text: "Prompt"}), el("pre", {text: j.prompt, "data-k": "prompt:" + j.id, tabindex: "0", "aria-label": "Prompt"})));
     const extra = [j.files.length ? "files: " + j.files.join(", ") : "", j.images.length ? "images: " + j.images.join(", ") : "",
       j.think ? "thinking on" : "", j.yesno ? "yes/no" : "", j.why ? "guess: " + j.why : "", "id " + j.id].filter(Boolean);
     parts.push(el("p", {class: "note", text: extra.join(" · ")}));
@@ -2156,7 +2176,8 @@ function renderGate() {
   const nowBox = $("gate-now"), tl = $("gate-tl"), recent = $("gate-recent");
   nowBox.replaceChildren(); tl.replaceChildren(); recent.replaceChildren();
   const g = data.gate;
-  if (!g) { tl.append(el("p", {class: "side", text: "strata-gate isn't installed here, so turns can't be shown."})); $("gate-more").hidden = true; return; }
+  $("gate-more").hidden = !g;
+  if (!g) { tl.append(el("p", {class: "side", text: "strata-gate isn't installed here, so turns can't be shown."})); return; }
   const inLine = g.now.filter(q => q.doing !== "using").length;
   // Name the recent callers on the folded line, so AI Git Bot and the others show without opening it.
   const last = g.recent.find(r => r.ended), who = [...new Set(g.recent.slice(0, 15).map(r => shortWho(r.who)))].slice(0, 3);
@@ -2195,7 +2216,7 @@ function renderGate() {
   for (const q of g.now.filter(q => q.doing === "using")) spread(data.now - (q.seconds || 0), data.now, kindOf(q), q.who, true);
   const top = Math.max(1, ...bins.map(b => b.busy));
   const strip = el("div", {class: "tl", role: "img",
-    "aria-label": hour.length + " Strata turns in the last hour, busy " + secs(busy)});
+    "aria-label": hour.length + " Strata turns in the last 60 minutes. Total busy time: " + secs(busy) + ". Each bar shows one minute; its height shows relative busy time."});
   bins.forEach((b, i) => {
     if (!b.busy) { strip.append(el("b", {class: "idle"})); return; }
     const k = b.by.fail && !b.live ? "fail" : Object.entries(b.by).sort((x, y) => y[1] - x[1])[0][0];
@@ -2205,7 +2226,7 @@ function renderGate() {
       title: (mins ? mins + " min ago" : "this minute") + " · busy " + secs(b.busy) + " · " +
         Object.entries(b.who).map(([w, n]) => w + (n > 1 ? " ×" + n : "")).join(", ")}));
   });
-  tl.append(strip, el("div", {class: "tl-axis"}, el("span", {text: "60 min ago"}), el("span", {text: "30"}), el("span", {text: "now"})));
+  tl.append(strip, el("div", {class: "tl-axis"}, el("span", {text: "60 min ago"}), el("span", {text: "30 min"}), el("span", {text: "now"})));
   const kinds = new Set(hour.map(r => r.outcome === "done" ? kindOf(r) : "fail"));
   for (const q of holding) kinds.add(kindOf(q));
   const LEG = [["batch", "batch job"], ["relay", "AI Git Bot, other relay clients"], ["switch", "model switch"], ["fail", "failed or gave up"]];
@@ -2215,7 +2236,7 @@ function renderGate() {
   if (leg.children.length) tl.append(leg); else tl.append(el("div", {style: "height:14px"}));
 
   // Recent turns, with back-to-back turns by the same caller folded into one line.
-  if (!g.recent.length) { recent.append(el("li", {class: "side", text: "No turns since the last restart of this PC."})); return; }
+  if (!g.recent.length) { recent.append(el("li", {class: "side", text: "No recent Strata turns."})); return; }
   const groups = [];
   for (const r of g.recent) {
     const last = groups[groups.length - 1], ok = r.outcome === "done";
@@ -2279,12 +2300,12 @@ for (const sel of document.querySelectorAll(".limits select")) sel.addEventListe
 });
 function renderPC() {
   const p = data.pc, box = $("pc-box");
-  box.hidden = !p || !p.mem_total;
+  box.hidden = !p || (!p.mem_total && p.cpu == null && !(p.gpus || []).length && p.cpu_pressure == null && p.mem_pressure == null);
   if (box.hidden) return;
   const gb = (b) => (b / 2 ** 30).toFixed(b < 10 * 2 ** 30 ? 1 : 0);
   const rows = [];
-  const used = p.mem_total - p.mem_avail, mp = 100 * used / p.mem_total;
-  rows.push(["Memory", gb(used) + " of " + gb(p.mem_total) + " GB", mp, mp > 90 ? "bad" : mp > 80 ? "warn" : ""]);
+  if (p.mem_total) { const used = p.mem_total - p.mem_avail, mp = 100 * used / p.mem_total;
+    rows.push(["Memory", gb(used) + " of " + gb(p.mem_total) + " GB", mp, mp > 90 ? "bad" : mp > 80 ? "warn" : ""]); }
   if (p.swap_total) { const sp = 100 * (p.swap_total - p.swap_free) / p.swap_total;
     if (sp >= 1) rows.push(["Swap", gb(p.swap_total - p.swap_free) + " of " + gb(p.swap_total) + " GB", sp, sp > 50 ? "warn" : ""]); }
   (p.gpus || []).forEach((g, i) => {
@@ -2341,6 +2362,7 @@ function showBanner() {
   b.replaceChildren(msg); b.hidden = !msg;
   if (actMsg) b.append(" ", el("button", {class: "link", type: "button", text: "Dismiss", "data-k": "dismiss",
     onclick: () => { actMsg = ""; clearTimeout(actTimer); showBanner(); }}));
+  if (msg) $("sr").textContent = msg;      // said once, politely (the key check above stops repeats)
 }
 function alertBanner(msg) { fetchMsg = msg; showBanner(); }
 function actionError(msg) { actMsg = msg; clearTimeout(actTimer); actTimer = setTimeout(() => { actMsg = ""; showBanner(); }, 10000); showBanner(); }
@@ -2392,13 +2414,20 @@ function saveSettings(body, what) {
   // One save at a time, in the order they were made (quick drags in a row land in order); the draft stays on
   // screen until the last one is in.
   savesLeft++; chainBusy = true;
+  $("chain-note").textContent = "Saving…";
+  $("local-note").textContent = "Saving…";
   saveLine = saveLine.then(async () => {
     try {
       const r = await fetch("/api/settings", {method: "POST", headers: {"Content-Type": "application/json", "X-Batch-Dashboard": "1"}, body: JSON.stringify(body)});
       if (r.status === 401 || r.status === 403) { location.href = "/login"; return; }
       if (!r.ok) throw new Error((await r.json()).error || r.status);
       $("chain-note").textContent = "Saved: " + what;
-    } catch (e) { actionError("Couldn't save the setting: " + e.message); }
+      $("local-note").textContent = "Saved: " + what;
+    } catch (e) {
+      $("chain-note").textContent = "Couldn't save: " + what;
+      $("local-note").textContent = "Couldn't save: " + what;
+      actionError("Couldn't save the setting: " + e.message);
+    }
     if (--savesLeft === 0) { chainBusy = false; chainDraft = null; await refresh(); }
   });
   return saveLine;
@@ -2485,7 +2514,7 @@ const tokK = (n) => n >= 1048576 ? (n / 1048576) + "M" : Math.round(n / 1024) + 
 function ctxSelect(m, name) {
   const set = ((data.settings || {}).cloud_ctx || {})[m] || null, learned = (data.cloud_learned || {})[m];
   const choices = (data.cloud_ctxs || []).includes(set) || !set ? (data.cloud_ctxs || []) : [set].concat(data.cloud_ctxs || []);
-  return el("select", {"data-k": "ctx:" + m, "aria-label": "Context size of " + name + " (jobs too long for it skip it)",
+  return el("select", {"data-k": "ctx:" + m, "aria-label": "Context size of " + name + " (jobs too long for it skip it)", draggable: "false", onmousedown: (ev) => ev.stopPropagation(),
       onchange: (ev) => saveSettings({cloud_ctx: {[m]: ev.target.value ? Number(ev.target.value) : null}}, name + " context size")},
     el("option", {value: "", text: learned ? "Context: " + tokK(learned) + " (learned)" : "Context: unknown", selected: set ? null : ""}),
     ...choices.map(n => el("option", {value: String(n), text: "Context: " + tokK(n), selected: n === set ? "" : null})));
@@ -2527,16 +2556,16 @@ function renderProviders() {
     el("div", {class: "pmain"}, el("b", {text: b.name}), el("span", {class: "tag", text: "built in"}),
       el("span", {class: "side", text: b.note})),
     el("span", {class: "mono paddr", text: b.address}),
-    b.edit ? el("button", {class: "btn", type: "button", "data-k": "pedit:" + b.id, text: "Change address", onclick: () => openProv(null, b)}) : el("span")));
+    b.edit ? el("button", {class: "btn", type: "button", "data-k": "pedit:" + b.id, text: "Change address", "aria-label": "Change " + b.name + "'s address", onclick: () => openProv(null, b)}) : el("span")));
   for (const p of data.providers || []) {
     const badge = p.status === true ? ["ok", "Working"] : p.status === false ? ["bad", "Check failed"] : ["", "Checking"];
     ul.append(el("li", {class: "prow" + (p.on ? "" : " off")},
       el("div", {class: "pmain"}, el("b", {text: p.name}), el("span", {class: "tag", text: p.kind === "cloud" ? "cloud" : "local"}),
         el("span", {class: "side", text: (p.models.length ? p.models.length + " model" + (p.models.length > 1 ? "s" : "") + ": " + p.models.slice(0, 3).join(", ") + (p.models.length > 3 ? " …" : "") : "no models chosen") +
           (p.on ? "" : " · switched off") + (p.kind === "local" && p.on && data.settings && data.settings.spare ? " · takes idle queue jobs" : "") + (p.status === false && p.why ? " · " + p.why : "")})),
-      el("span", {class: "mono paddr", text: new URL(p.base_url).host}),
+      el("span", {class: "mono paddr", text: (() => { try { return new URL(p.base_url).host; } catch (e) { return p.base_url || ""; } })()}),
       el("span", {class: "pright"}, el("span", {class: "pbadge " + badge[0], text: badge[1]}),
-        el("button", {class: "btn", type: "button", "data-k": "pedit:" + p.id, text: "Configure", onclick: () => openProv(p)}))));
+        el("button", {class: "btn", type: "button", "data-k": "pedit:" + p.id, text: "Configure", "aria-label": "Configure " + p.name, onclick: () => openProv(p)}))));
   }
   if (!(data.providers || []).length) ul.append(el("li", {class: "prow empty side", text: "No providers added yet. Add LM Studio, another llama.cpp server, or a cloud API."}));
 }
@@ -2558,7 +2587,9 @@ function pdKind() {
   const jobsOk = k === "local";
   $("pd-jobs-f").hidden = !!(pd && pd.builtin) || !jobsOk;
 }
+let provOpener = null;      // what had focus when the dialog opened; it gets focus back on close
 function openProv(p, builtin) {
+  provOpener = document.activeElement;
   pd = {id: p ? p.id : null, builtin: builtin || null, models: new Set(p ? p.models : []), found: p ? (p.found || []) : [], keySet: p ? p.key_set : false, clear: false, armed: false};
   const b = !!builtin;
   $("pd-title").textContent = b ? "Change " + (builtin.id === "ollama" ? "the Ollama box" : builtin.name) + "'s address" : p ? "Configure " + p.name : "Add a provider";
@@ -2585,7 +2616,14 @@ $("prov-add").addEventListener("click", () => openProv(null));
 $("local-add").addEventListener("click", () => openProv(null));   // same dialog: a server on this PC or the home network joins these lists
 $("pd-x").addEventListener("click", () => $("prov-dlg").close());
 $("pd-cancel").addEventListener("click", () => $("prov-dlg").close());
-$("prov-dlg").addEventListener("close", () => { pd = null; });
+$("prov-dlg").addEventListener("close", () => {
+  pd = null;
+  const back = provOpener; provOpener = null;
+  if (!back || back === document.body) return;
+  // The list redraws every few seconds: find the same button again by its data-k if the old one is gone.
+  const n = back.isConnected ? back : back.dataset && back.dataset.k ? document.querySelector('[data-k="' + CSS.escape(back.dataset.k) + '"]') : null;
+  if (n) n.focus({preventScroll: true});
+});
 $("pd-url").addEventListener("input", pdKind);
 $("pd-search").addEventListener("input", () => pd && pdModels());
 $("pd-eye").addEventListener("click", () => { const k = $("pd-key"), show = k.type === "password"; k.type = show ? "text" : "password";
@@ -2689,9 +2727,12 @@ function histValue(v) {
   if (v.name) return v.name + (v.on === false ? " (off)" : "") + (v.key ? ", key changed" : "");
   return Object.keys(v).length + (Object.keys(v).length === 1 ? " entry" : " entries");
 }
+let histShown = "";
 function renderHistory() {
-  const ul = $("set-history"), h = data.settings_history || [];
-  if (document.activeElement && ul.contains(document.activeElement)) return;     // don't pull a focused button away
+  const ul = $("set-history"), h = data.settings_history || [], key = JSON.stringify(h);
+  // Don't pull a focused button away, unless the list changed (an Undo pressed from the keyboard keeps focus here).
+  if (document.activeElement && ul.contains(document.activeElement) && key === histShown) return;
+  histShown = key;
   ul.replaceChildren(...(h.length ? h.map(e => el("li", {},
     el("span", {class: "when", text: new Date(e.time * 1000).toLocaleTimeString([], {hour: "numeric", minute: "2-digit"})}),
     el("b", {text: e.what}),
@@ -2734,7 +2775,8 @@ function renderSettings() {
   if (document.activeElement !== rd) rd.replaceChildren(...(data.cloud_rounds_choices || []).map(r =>
     el("option", {value: String(r), text: r ? r + (r === 1 ? " time" : " times") : "no limit", selected: r === data.settings.cloud_rounds ? "" : null})));
   $("chain-reset").hidden = !(data.settings.chains || {})[chainTask];
-  if (!chainBusy) renderFlow();
+  const a = document.activeElement;
+  if (!chainBusy && !(a && a.tagName === "SELECT" && $("flow").contains(a))) renderFlow();   // a list is open: leave it
   renderRec();
 }
 function renderFlow() {
@@ -2781,7 +2823,7 @@ function renderFlow() {
         el("label", {class: "sw"}, el("input", {type: "checkbox", "data-k": "on:" + e.model, checked: e.on ? "" : null,
           "aria-label": "Use " + e.model, onchange: (ev) => setStep(i, {on: ev.target.checked}, name + (ev.target.checked ? " on" : " off"))}),
           el("span", {text: e.on ? "On" : "Off"})),
-        el("select", {"data-k": "wait:" + e.model, "aria-label": "Wait for " + e.model,
+        el("select", {"data-k": "wait:" + e.model, "aria-label": "Wait for " + e.model, draggable: "false", onmousedown: (ev) => ev.stopPropagation(),
             onchange: (ev) => setStep(i, {wait: ev.target.value ? Number(ev.target.value) : null}, name + " wait")},
           el("option", {value: "", text: "Wait: " + secs(data.settings.cloud_wait) + " (Limits)", selected: e.wait ? null : ""}),
           ...waits.map(w => el("option", {value: String(w), text: "Wait: " + secs(w), selected: e.wait === w ? "" : null}))),
@@ -2833,13 +2875,19 @@ async function postNotices(body) {
   try {
     const r = await fetch("/api/notices", {method: "POST", headers: {"Content-Type": "application/json", "X-Batch-Dashboard": "1"}, body: JSON.stringify(body)});
     if (r.status === 401 || r.status === 403) { location.href = "/login"; return; }
-  } catch (e) { actionError("Couldn't update the notices: " + e.message); }
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.status);
+  } catch (e) { actionError("Couldn't update the notices: " + e.message); return; }
   refresh();
 }
 const openNotices = () => (data.notices || []).filter(n => !n.dismissed);
+let lastUnseen = null;
 function renderNoticeBadge() {
   const unseen = openNotices().filter(n => !n.seen).length, b = $("nbadge");
   b.hidden = !unseen; b.textContent = unseen;
+  if (unseen !== lastUnseen) {      // say it when it changes, not on page load or every redraw
+    if (lastUnseen !== null) $("sr").textContent = unseen ? unseen + (unseen === 1 ? " new notice." : " new notices.") : "No new notices.";
+    lastUnseen = unseen;
+  }
   b.closest("a").setAttribute("aria-label", unseen ? "Notices, " + unseen + " new" : "Notices");
 }
 let noticesMarked = "";
@@ -2884,7 +2932,7 @@ function renderPop() {
   pop.hidden = false;
   if (wasHidden) { popBack = focusBefore && focusBefore !== document.body ? focusBefore : null; $("pop-ok").focus({preventScroll: true}); }
 }
-$("pop-see").addEventListener("click", () => { $("pop").hidden = true; popBack = null; location.hash = "notices"; });
+$("pop-see").addEventListener("click", () => { hidePop(); location.hash = "notices"; });
 $("pop-ok").addEventListener("click", () => {
   const n = openNotices().find(n => n.id + n.last === popFor);
   hidePop();
@@ -2942,7 +2990,7 @@ function renderStats() {
     kpi("Kept local", "Share of done jobs answered by Strata, Lemonade or the Ollama box instead of a cloud model.",
         pct(w.local), (w.cloud || 0) + " went to the cloud", null, tone(w.local, .5, .8)),
     kpi("Work handed off", "Total run time of done jobs: model time the chats didn't spend while they kept working. Not compared with doing the work another way.",
-        dur2(w.handed_off || 0), "≈" + big(w.local_tokens || 0) + " tokens written locally", rows.map(r => r[3])));
+        dur2(w.handed_off || 0), "≈" + big(w.local_tokens || 0) + " local answer tokens", rows.map(r => r[3])));
   const mini = (label, tip, val, cls) => el("div", {class: "mini"}, lbl(label, tip), el("div", {class: "val" + (cls || ""), text: val}));
   $("minis").replaceChildren(
     mini("Median wait", "Half of the jobs started sooner than this after they were submitted.", dur2(w.wait_median), tone(w.wait_median, 300, 60, true)),
@@ -2967,9 +3015,11 @@ function renderStats() {
   $("act").replaceChildren(el("div", {class: "chart"},
     el("div", {class: "y", "aria-hidden": "true"}, ...[nice, nice * 3 / 4, nice / 2, nice / 4, 0].map(v => el("span", {text: String(Math.round(v))}))),
     plot, el("div", {class: "x", "aria-hidden": "true"}, ...xs.map(i => el("span", {text: stamp(b.start + i * b.step, b.step)})))),
+    el("ul", {class: "sr-only"}, ...rows.map((r, i) => r[0] + r[1] + r[2] ? el("li", {text: stamp(b.start + i * b.step, b.step) + ": " +
+      r[0] + " done, " + r[1] + " failed, " + r[2] + " refused"}) : null)),
     busiest(rows, b));
   // mixes
-  const mix = (items, box, mono) => {
+  const mix = (items, box) => {
     const sum = items.reduce((a, x) => a + x[1], 0);
     if (!sum) { box.replaceChildren(el("p", {class: "side", text: "Nothing in this range."})); return; }
     box.replaceChildren(el("div", {class: "mixbar", "aria-hidden": "true"}, ...items.map(([k, n], i) => el("i", {class: "c" + (i % 6), style: "flex:" + n, title: k + ": " + n}))),
@@ -2986,7 +3036,7 @@ function busiest(rows, b) {
   // the chart's peak in words, so the numbers aren't hover-only
   let k = -1;
   rows.forEach((r, i) => { if (r[0] + r[1] + r[2] > 0 && (k < 0 || r[0] + r[1] + r[2] > rows[k][0] + rows[k][1] + rows[k][2])) k = i; });
-  if (k < 0) return el("p", {class: "side busy-line", text: "No finished jobs in this range."});
+  if (k < 0) return el("p", {class: "side busy-line", text: "No jobs in this range."});
   const r = rows[k], n = r[0] + r[1] + r[2], when = stamp(b.start + k * b.step, b.step);
   return el("p", {class: "side busy-line"}, "Busiest " + (b.step === 3600 ? "hour: " : "day: "), el("b", {text: when}), ", " + n + (n === 1 ? " job" : " jobs") +
     " (" + r[0] + " done" + (r[1] ? ", " + r[1] + " failed" : "") + (r[2] ? ", " + r[2] + " refused" : "") + ").");
@@ -3003,7 +3053,7 @@ function renderLemonReady() {
   const parts = [];
   if (failed) parts.push(el("h2", {text: "Strata did not come back after a Lemonade turn"}),
     el("p", {text: "Start it again in a terminal (strata-model qwen) and check strata-model status. " + (lt.restore_error || "")}));
-  if (lr) parts.push(el("h2", {text: lr.count + (lr.count === 1 ? " job does" : " jobs do") + " best on Lemonade"}),
+  if (lr && !failed) parts.push(el("h2", {text: lr.count + (lr.count === 1 ? " job does" : " jobs do") + " best on Lemonade"}),
     el("p", {text: "AI Model Lab scores " + lr.load_name + " highest for " + (lr.count === 1 ? "it" : "them") + ". Only one model runs at a time, " +
       "so the queue switches to Lemonade for a short turn when " + rule.batch_min + " or more such jobs wait and Strata has been idle " +
       rule.idle_s + " s. Strata and AI Git Bot wait during a turn (at most " + Math.round(rule.max_s / 60) + " min). " +
@@ -3016,7 +3066,7 @@ function renderLemonReady() {
       text: "Last Lemonade turn" + (lt.ended ? ", " + ago(lt.ended) : "") + ": " + n + (n === 1 ? " job" : " jobs") + " on " + name +
         (/^done/.test(lt.outcome || "") ? "." : " (" + (lt.outcome || "?").split(":")[0] + ").")}));
   }
-  box.replaceChildren(...parts);
+  if (box.textContent !== parts.map(p => p.textContent).join("")) box.replaceChildren(...parts);   // same words: leave it, so the live region stays quiet
 }
 function renderToday() {
   const w = (data.stats || {}).day;
@@ -3063,12 +3113,16 @@ document.addEventListener("mouseover", (e) => { const n = e.target.closest("[dat
 document.addEventListener("focusin", (e) => { const n = e.target.closest("[data-tip]"); n ? showTip(n) : hideTip(); });
 document.addEventListener("focusout", hideTip);
 document.addEventListener("scroll", hideTip, true);
-document.addEventListener("click", (e) => { const n = e.target.closest(".info"); if (n) { e.stopPropagation(); tipFor === n ? hideTip() : showTip(n); } }, true);
+document.addEventListener("click", (e) => {
+  const n = e.target.closest(".info");
+  if (n) { e.stopPropagation(); tipFor === n ? hideTip() : showTip(n); }
+  else if (tipFor && !e.target.closest("[data-tip]")) hideTip();     // a tap elsewhere closes it
+}, true);
 
 // ---------------------------------------------------------------- keys
 document.addEventListener("keydown", (e) => {
   if (e.ctrlKey || e.metaKey || e.altKey || /input|textarea|select/i.test(e.target.tagName)) return;
-  if (e.key === "Escape") { if (tipFor) return hideTip(); if (view !== "queue") location.hash = ""; return; }
+  if (e.key === "Escape") { if (!$("pop").hidden) return hidePop(); if (tipFor) return hideTip(); if (view !== "queue") location.hash = ""; return; }
   if (e.key === "?") { location.hash = view === "help" ? "" : "help"; return; }
   if (view === "stats" && "123".includes(e.key) && e.key) setRange(RANGES[+e.key - 1][0]);
 });
