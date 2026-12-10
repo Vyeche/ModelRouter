@@ -302,7 +302,7 @@ def match(prompt, images, extra_chars, lab=None, policy=None, task=None, cloud_o
         task = guess
     if task is None:
         return None, ctx, why, None
-    lab = lab or mr.load_json(mr.LAB)
+    lab = lab or mr.load_lab()
     cands = mr.candidates(lab, policy, task, ctx)
     if not cands:
         return task, ctx, why, {}
@@ -317,7 +317,7 @@ def strata_fallback(task, ctx, fits, policy, lab=None):
     a job on Strata unless a Lemonade turn is worth taking (lemonade_plan)."""
     if not fits or any(policy["models"].get(k, {}).get("server") != "lemonade" for k in fits):
         return {}, None
-    lab = lab or mr.load_json(mr.LAB)
+    lab = lab or mr.load_lab()
     cands = mr.candidates(lab, policy, task, ctx)
     strata = [(k, r, sc) for k, (r, sc) in cands if policy["models"].get(k, {}).get("server") in ("strata", "ollama")]
     if not strata:
@@ -340,7 +340,7 @@ def local_models(policy, lab=None):
     """Local models (lab keys) the lab scores and policy places on Strata, Lemonade or the Ollama box, best known
     first: {key: server}."""
     try:
-        lab = lab if lab is not None else mr.load_json(mr.LAB)
+        lab = lab if lab is not None else mr.load_lab()
     except (OSError, ValueError):
         return {}
     out = {}
@@ -371,7 +371,7 @@ def local_chain(task, policy, qs=None, lab=None, provs=None):
     PROVIDER_AFTER_S."""
     qs = qs or queue_settings()
     try:
-        lab = lab if lab is not None else mr.load_json(mr.LAB)
+        lab = lab if lab is not None else mr.load_lab()
     except (OSError, ValueError):
         lab = {"rows": []}
     known = local_models(policy, lab)
@@ -973,7 +973,7 @@ def cloud_record(policy=None, lab=None):
     usually none). done / secs: jobs it answered and their median time, from this queue's own jobs and ledger.
     timeouts / limits: from Notices (one count per try)."""
     try:
-        lab = lab if lab is not None else mr.load_json(mr.LAB)
+        lab = lab if lab is not None else mr.load_lab()
     except (OSError, ValueError):
         lab = {}
     rows = {}
@@ -1527,6 +1527,32 @@ def gate():
     return _GATE
 
 
+class _Plain:
+    """What a job needs to read its files when strata-gate isn't installed: the same limits and yes/no line.
+    Only lanes that never touch Strata use it (added servers, the Ollama box, the cloud)."""
+    MAX_IMAGE_BYTES = 20 * 1024 * 1024
+    MAX_TEXT_BYTES = 2 * 1024 * 1024
+    YESNO = ("Answer with yes or no first, then at most one short line saying where or why. "
+             "If you cannot tell from what you were given, answer 'unsure'.")
+
+    @staticmethod
+    def _read(path, limit):
+        size = os.path.getsize(path)
+        if size > limit:
+            raise ValueError(f"{path} is {size} bytes; the limit is {limit}")
+        with open(path, "rb") as f:
+            return f.read()
+
+
+def reader():
+    """strata-gate when it's installed (its limits and wording), else the plain stand-in: jobs that don't go to
+    Strata or Lemonade don't need the gate (#93)."""
+    try:
+        return gate()
+    except RuntimeError:
+        return _Plain
+
+
 def body_text(job, g):
     parts = [f"--- {p} ---\n{g._read(p, g.MAX_TEXT_BYTES).decode('utf-8', 'replace')}" for p in job["files"]]
     return (g.YESNO + "\n\n" if job["yesno"] else "") + job["prompt"] + ("\n\n" + "\n\n".join(parts) if parts else "")
@@ -1687,7 +1713,7 @@ def lemonade_loaded():
 def run_ollama(job, model_id):
     """One job on the Ollama box, thinking off. Checks the model is still the loaded one just before sending."""
     o = ollama_settings(_policy())
-    g = gate()
+    g = reader()
     text = body_text(job, g)
     content = [{"type": "text", "text": text}]
     for p in job["images"]:
@@ -1729,7 +1755,7 @@ def run_provider(job, pid, model):
         raise Retry("that added server is gone, switched off or no longer lists " + model)
     if not provider_job_ok(job):
         raise RuntimeError("this job can't go to an added server")      # never: provider_for prevents it
-    g = gate()
+    g = reader()
     text = body_text(job, g)
     think = bool(job.get("think"))
     budget = job["max_tokens"] or (24000 if think else 600 if job["yesno"] else 4000)
@@ -2352,7 +2378,7 @@ def spread_order(job, order):
 def run_cloud(job):
     """The cloud models in turn (NVIDIA through omp, which keeps the key; then any backups turned on: Codex in its
     box, OpenCode with every tool off), no tools, no project context. Each gets the wait set under Limits."""
-    g = gate()
+    g = reader()
     # omp turns "@/some/path" into a file attachment: a zero-width space after every @ keeps local files local.
     text = body_text(job, g).replace("@", "@\u200b")
     policy = _policy()

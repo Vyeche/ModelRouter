@@ -372,6 +372,65 @@ if __name__ == "__main__":
     unittest.main()
 
 
+class NoGate(unittest.TestCase):
+    """Without strata-gate (as on a fresh clone): jobs that never touch Strata still run."""
+
+    def setUp(self):
+        sys.path.insert(0, ROOT)
+        import batch_queue as bq
+        self.bq = bq
+        self.tmp = tempfile.mkdtemp(prefix="mr-nogate-")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.old_env, self.old_gate = dict(os.environ), bq._GATE
+        os.environ.update(MODEL_ROUTER_BATCH_DIR=os.path.join(self.tmp, "jobs"),
+                          STRATA_GATE=os.path.join(self.tmp, "no-such-gate"))
+        bq._GATE = None
+
+    def tearDown(self):
+        self.bq._GATE = self.old_gate
+        os.environ.clear()
+        os.environ.update(self.old_env)
+
+    def test_files_are_read_and_an_added_server_answers_without_the_gate(self):
+        bq = self.bq
+        with self.assertRaises(RuntimeError):
+            bq.gate()
+        g = bq.reader()
+        note = os.path.join(self.tmp, "note.txt")
+        with open(note, "w") as f:
+            f.write("hello file")
+        job = {"prompt": "Is it there?", "files": [note], "yesno": True}
+        text = bq.body_text(job, g)
+        self.assertTrue(text.startswith("Answer with yes or no first"))
+        self.assertIn("hello file", text)
+        with open(note, "w") as f:
+            f.write("x" * (g.MAX_TEXT_BYTES + 1))
+        with self.assertRaises(ValueError):                    # the same size limit as with the gate
+            bq.body_text(job, g)
+        seen = []
+        old = (bq._providers, bq.prov.chat, bq.queue_settings)
+        bq._providers = lambda: [{"id": "lm", "name": "LM Studio", "kind": "local", "on": True, "models": ["m1"],
+                                  "base_url": "http://192.168.1.50:1234/v1"}]
+        bq.prov.chat = lambda p, model, msgs, n, **k: seen.append(model) or {"choices": [{"message": {"content": "hi"}}]}
+        bq.queue_settings = lambda: {"spare": True, "local_only": False}
+        try:
+            out, model = bq.run_provider({"id": "a" * 12, "prompt": "Say hi", "files": [], "images": [], "yesno": False,
+                                          "max_tokens": None, "task": "code", "status": "waiting"}, "lm", "m1")
+        finally:
+            bq._providers, bq.prov.chat, bq.queue_settings = old
+        self.assertEqual((str(out), model, seen), ("hi", "m1", ["m1"]))
+
+    def test_a_missing_lab_file_means_no_scores_not_a_crash(self):
+        import model_router as mr
+        old = mr.LAB
+        mr.LAB = os.path.join(self.tmp, "no-lab.json")
+        try:
+            self.assertEqual(mr.load_lab(), {"rows": []})
+            self.assertEqual(mr.advise("code")["advice"], "none")
+        finally:
+            mr.LAB = old
+
+
 @unittest.skipUnless(GATE, "strata-gate is not installed")
 class BatchUnits(unittest.TestCase):
     """In-process checks of the promises that matter most."""
