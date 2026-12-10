@@ -766,21 +766,20 @@ button { font: inherit; color: inherit; }
   border-bottom: 1px solid var(--line); }
 .top-in { max-width: 1240px; margin: 0 auto; padding: 14px 24px; display: flex; align-items: center; gap: 24px; flex-wrap: wrap; }
 h1 { margin: 0; font-size: 1.2rem; font-weight: 600; letter-spacing: -.01em; }
-.servers { display: flex; gap: 10px; flex-wrap: wrap; flex: 1; min-width: 0; }   /* min-width 0: a long chip shrinks, not the page */
+.servers { display: flex; gap: 10px; flex-wrap: wrap; flex: 1 1 240px; min-width: 0; }   /* wraps to its own line before the chips get squeezed; a long chip shrinks, not the page */
 .srv { display: flex; align-items: center; gap: 8px; padding: 5px 12px 5px 10px; border: 1px solid var(--line);
   border-radius: 999px; background: var(--panel); font-size: .87rem; color: var(--muted); }
 .srv b { color: var(--text); font-weight: 500; font-family: var(--mono); font-size: .82rem; }
 .srv.on { border-color: rgba(230,126,0,.55); background: var(--accent-soft); }
 .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--faint); flex: none; }
 .srv.on .dot { background: var(--accent); box-shadow: 0 0 0 3px rgba(230,126,0,.22); }
-.fresh { font-size: .82rem; color: var(--faint); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.fresh { font-size: .82rem; color: var(--faint); font-variant-numeric: tabular-nums; white-space: nowrap; margin-left: auto; }
 .fresh.stale { color: var(--bad); }
 body.stale main, body.stale .servers { opacity: .55; filter: saturate(.4); transition: opacity .3s, filter .3s; }
 
 main { max-width: 1240px; margin: 0 auto; padding: 24px 24px 64px; display: grid; gap: 28px;
   grid-template-columns: minmax(0, 1fr) 340px; align-items: start; }
-@media (max-width: 960px) { main { grid-template-columns: minmax(0, 1fr); } .top { position: static; }
-  aside { position: static; max-height: none; overflow: visible; } }   /* below the jobs, the side column scrolls with the page */
+@media (max-width: 960px) { main { grid-template-columns: minmax(0, 1fr); } .top { position: static; } }
 @media (max-width: 640px) {
   .srv .m { display: none; } .top-in { gap: 10px 16px; padding: 12px 16px; } main { padding: 16px 16px 48px; }
   .servers { order: 3; flex-basis: 100%; } .fresh { margin-left: auto; }
@@ -918,6 +917,8 @@ details.more[open] > summary { margin-bottom: 10px; }
 .cloud-list li.out .mono { color: var(--muted); text-decoration: line-through; text-decoration-color: var(--faint); }
 aside { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; align-content: start; position: sticky; top: calc(var(--head-h, 66px) + 16px); min-width: 0;
   max-height: calc(100dvh - var(--head-h, 66px) - 32px); overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--line-2) transparent; }
+/* Below the jobs (one column), the side column scrolls with the page, not in a box of its own. After the rule above, so it wins. */
+@media (max-width: 960px) { aside { position: static; max-height: none; overflow: visible; } }
 .box { border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); padding: 14px 16px; }
 .box h2 { margin-bottom: 8px; }
 .bars { display: grid; gap: 10px; }
@@ -2190,8 +2191,10 @@ function filterHash() {
   return p.toString();
 }
 function setFilter(k, v) { filt[k] = v; render(true); }
+let focusBefore = null;      // what had focus when this render started (the popup gives focus back to it)
 function render(force) {
   const act = document.activeElement, focusKey = act && act !== document.body && act.dataset ? act.dataset.k : null;
+  focusBefore = act;
   renderAll(force);
   if (focusKey && (!document.activeElement || document.activeElement === document.body)) {   // its control was redrawn
     const n = document.querySelector('[data-k="' + CSS.escape(focusKey) + '"]');
@@ -2672,7 +2675,7 @@ function renderPop() {
   $("pop-d").textContent = noticeFix(n);
   const wasHidden = pop.hidden;
   pop.hidden = false;
-  if (wasHidden) { popBack = document.activeElement !== document.body ? document.activeElement : null; $("pop-ok").focus({preventScroll: true}); }
+  if (wasHidden) { popBack = focusBefore && focusBefore !== document.body ? focusBefore : null; $("pop-ok").focus({preventScroll: true}); }
 }
 $("pop-see").addEventListener("click", () => { $("pop").hidden = true; popBack = null; location.hash = "notices"; });
 $("pop-ok").addEventListener("click", () => {
