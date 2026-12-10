@@ -41,6 +41,10 @@ class Fake(BaseHTTPRequestHandler):
             if self.headers.get("Authorization") == "Bearer wrong":
                 return self._send(401, {"error": "bad key wrong"})
             return self._send(200, {"data": [{"id": "qwen2.5-7b-instruct"}, {"id": "llama-3.2-3b"}]})
+        if self.path == "/api/v0/models":                # LM Studio's own list: what each model is loaded with
+            return self._send(200, {"data": [{"id": "a-model", "state": "loaded", "loaded_context_length": 8192},
+                                             {"id": "b-model", "state": "not-loaded", "max_context_length": 4096},
+                                             {"id": "c-model", "state": "loaded", "loaded_context_length": "big"}]})
         if self.path == "/odd/models":
             return self._send(200, {"data": 1})
         if self.path == "/moved/models":
@@ -69,6 +73,15 @@ class Fake(BaseHTTPRequestHandler):
             return self._send(503, {"error": "loading"})
         if self.path == "/cut/chat/completions":         # a stream that stops part-way: no finish, no [DONE]
             b = b'data: {"choices": [{"delta": {"content": "Half an ans"}}]}\n\n'
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Content-Length", str(len(b)))
+            self.end_headers()
+            self.wfile.write(b)
+            return None
+        if self.path == "/toobig/chat/completions":      # LM Studio: the refusal comes as an event, then it stops
+            b = (b'event: error\ndata: {"error": {"message": "request (17960 tokens) exceeds the available context '
+                 b'size (8192 tokens)"}}\n\n')
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.send_header("Content-Length", str(len(b)))
@@ -319,6 +332,13 @@ class Providers(unittest.TestCase):
         with self.assertRaises(prov.NotNow):                                   # half an answer is no answer
             prov.chat({"base_url": f"http://127.0.0.1:{self.srv.server_port}/cut"}, "m",
                       [{"role": "user", "content": "x"}], 50, timeout=10, on_progress=lambda *a: None)
+        with self.assertRaises(prov.Refused) as e:                             # too big for its model: not "try again"
+            prov.chat({"base_url": f"http://127.0.0.1:{self.srv.server_port}/toobig"}, "m",
+                      [{"role": "user", "content": "x"}], 50, timeout=10, on_progress=lambda *a: None)
+        self.assertEqual(str(e.exception), prov.TOO_BIG)                       # never its own words
+        self.assertEqual(e.exception.ctx, 8192)                                # only the size it named
+        base = f"http://127.0.0.1:{self.srv.server_port}"
+        self.assertEqual(prov.loaded_context({"base_url": base + "/v1"}), {"a-model": 8192})       # loaded ones only
         # A server that answers in one piece anyway: read as before.
         p = {"base_url": f"http://127.0.0.1:{self.srv.server_port}/v1"}
         out = prov.chat(p, "m", [{"role": "user", "content": "hi"}], 50, timeout=10, on_progress=lambda *a: seen.append(a))

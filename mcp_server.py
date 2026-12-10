@@ -67,8 +67,9 @@ def tool_submit(args):
     task = f" Guessed task: {job['task']} ({job.get('why')})." if job.get("task") else ""
     chain = (f" It continues job {job['continue_from']} (step {job.get('step')}): that job's handoff note and answer "
              f"go before your prompt." if job.get("continue_from") else "")
+    room = bq.provider_room(job) if bq.provider_job_ok(job) else ""
     return (f"Queued as job {job['id']}, waiting for {job.get('waiting_for')}.{task}{chain} Keep working; collect it "
-            f"with result (job_id {job['id']}).")
+            f"with result (job_id {job['id']})." + (" " + room if room else ""))
 
 
 def tool_result(args):
@@ -158,7 +159,8 @@ TOOLS = [
          "required": ["job_id"], "additionalProperties": False},
      "fn": tool_result},
     {"name": "queue",
-     "description": "The batch jobs, what each is waiting for, and how many wait per model (to judge a switch).",
+     "description": "The batch jobs, what each is waiting for, how many wait per model (to judge a switch), and how big a job "
+                    "each added server (LM Studio, a phone) can take right now: size jobs to fit before you submit.",
      "inputSchema": {"type": "object", "properties": {
          "who": {"type": "string", "description": "Only this caller's jobs."}}, "additionalProperties": False},
      "fn": tool_queue},
@@ -176,7 +178,8 @@ INSTRUCTIONS = (
     "`cancel` stops one. A finished job carries a handoff note; pass its id as "
     "`continue_from` in a new `submit` to have another model carry the work on. For a chain, submit the first "
     "job, wait for its id, then submit the follow-up: never both in one set of parallel calls. Jobs run on a suitable loaded local model; the only switch is the queue's own short, batched Lemonade turn. Set cloud_ok only when "
-    "the prompt and files may leave this PC.\n\n"
+    "the prompt and files may leave this PC. Added servers have small context windows: `queue` and each `submit` "
+    "reply say how big a job each can take; keep jobs under that, or split them, if you want them to run there.\n\n"
     "If your client presents MCP tools as xd:// devices instead of callable functions (OMP does), never emit a "
     "function call for a device name: call the write tool with path xd://<name as listed> and one JSON argument "
     "object as content.")

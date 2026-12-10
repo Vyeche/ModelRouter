@@ -705,6 +705,13 @@ class BatchUnits(unittest.TestCase):
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 seen.append((self.path, self.headers.get("Authorization"), body))
                 text = body["messages"][0]["content"]
+                if reply.get("too_big"):                # as llama.cpp and LM Studio say it
+                    data = b'{"error": {"message": "request (17960 tokens) exceeds the available context size (8192 tokens)"}}'
+                    self.send_response(400)
+                    self.send_header("Content-Length", str(len(data)))
+                    self.end_headers()
+                    self.wfile.write(data)
+                    return
                 said = "<think>x</think>" if reply.get("empty") else f"<think>x</think>lm:{body['model']}:{text[:12]}"
                 data = json.dumps({"choices": [{"message": {"content": said},
                                                 "finish_reason": reply["finish_reason"]}]}).encode()
@@ -775,6 +782,43 @@ class BatchUnits(unittest.TestCase):
         bq._run("a" * 12, "provider", f"{pid}/qwen-7b", False)
         reply["empty"] = False
         self.assertEqual(bq.load("a" * 12)["status"], "failed")                       # says so, never waits forever
+        # The job is bigger than its model's context window: it says no. Never retried there (it would say no
+        # every time): back to the other local models, with a notice; with none that fit, it fails and says why.
+        reply["too_big"] = True
+        self.job(prompt="A long job", task="code", fits={"iq3s": True})
+        bq._run("a" * 12, "provider", f"{pid}/qwen-7b", False)
+        j = bq.load("a" * 12)
+        self.assertEqual((j["status"], j["provider_skipped"], j.get("retries")), ("waiting", True, None))
+        self.assertIn("too big for the model it has loaded", j["last_retry"])
+        self.assertNotIn("17960", j["last_retry"])                                    # its own words are never quoted
+        self.assertTrue(any("too big" in (n.get("detail") or "") for n in bq.notices()))
+        self.job(prompt="A long job", task="code", fits={})
+        bq._run("a" * 12, "provider", f"{pid}/qwen-7b", False)
+        reply["too_big"] = False
+        j = bq.load("a" * 12)
+        self.assertEqual(j["status"], "failed")
+        self.assertIn("too big for the model it has loaded", j["error"])
+        # It named its context window in the refusal: remembered, so a job that big is not offered to it again,
+        # while a small one still is. What the server says itself replaces it.
+        self.assertEqual(bq.provider_ctx()[pid]["models"]["qwen-7b"]["ctx"], 8192)
+        p = next(x for x in bq._providers() if x["id"] == pid)
+        self.assertEqual(p["ctx"], {"qwen-7b": 8192})
+        big = {"status": "waiting", "task": "code", "fits": {}, "context": 9000}
+        self.assertIsNone(bq.provider_for(big, [p], set(), time.time(), False))
+        self.assertEqual(bq.provider_for(dict(big, context=3000), [p], set(), time.time(), False), (pid, "qwen-7b"))
+        self.assertEqual(bq.job_needs({"context": 1000}), 1712)
+        room = bq.provider_room(big, [p], True)                  # what the sender is told: the limit, and this job
+        self.assertIn("8,192 tokens of context loaded): jobs up to about 6,400 tokens", room)
+        self.assertIn("too big for LM Studio", room)
+        self.assertNotIn("too big", bq.provider_room(dict(big, context=3000), [p], True))
+        self.assertEqual(bq.provider_room(big, [p], False), "")                   # Spare servers off: nothing to say
+        old, prov.loaded_context = prov.loaded_context, lambda p, timeout=4: {"qwen-7b": 32768}
+        try:
+            bq.refresh_provider_ctx([p], time.time() + bq.PROVIDER_CTX_S + 1)
+        finally:
+            prov.loaded_context = old
+        p = next(x for x in bq._providers() if x["id"] == pid)
+        self.assertEqual(bq.provider_for(big, [p], set(), time.time(), False), (pid, "qwen-7b"))
         del seen[1:]                                             # the checks below count sends from here
         # Spare servers switched off after the job was handed over: never sent, back to waiting.
         bq.set_queue_settings(spare=False)
