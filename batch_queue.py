@@ -802,7 +802,7 @@ ENDED_BADLY = ("failed", "expired", "cancelled", "refused")
 
 
 def submit(prompt, who, think=False, yesno=False, files=(), images=(), max_tokens=None, cloud_ok=False,
-           description=None, continue_from=None, task=None, tools=None):
+           description=None, continue_from=None, task=None, tools=None, model=None):
     prompt = str(prompt or "").strip()
     tools = str(tools).strip() if tools else None
     if tools:
@@ -880,6 +880,10 @@ def submit(prompt, who, think=False, yesno=False, files=(), images=(), max_token
     fb, gain = strata_fallback(task, ctx, fits, policy)
     if fb and not tools:
         job.update(fallback=fb, lemonade_gain=round(gain, 2) if gain else None)
+    if model:
+        # The sender asked for a model: the same rules as the dashboard's override, but a sender can't add cloud_ok.
+        job.update(_model_change(job, str(model).strip(), False, policy, "its sender"))
+        fits = job["fits"]
     if fits == {} and not (cloud_ok and not images):
         job.update(status="failed", finished=time.time(),
                    error=f"no lab-tested local model fits this {task} job" + (f" ({ctx} tokens)" if ctx else "")
@@ -2079,7 +2083,14 @@ def set_model(job_id, model, allow_cloud=False):
         job = load(retry(job_id)["id"])
         job_id = job["id"]
     policy = _policy()
-    model = str(model or "")
+    job = update(job_id, **_model_change(job, str(model or ""), allow_cloud, policy, "the dashboard"))
+    job["waiting_for"] = waiting_for(job, policy)
+    return update(job_id, waiting_for=job["waiting_for"])
+
+
+def _model_change(job, model, allow_cloud, policy, by):
+    """The changes set_model (by "the dashboard") or submit (by "its sender") make to a job for one model choice;
+    ValueError when the rules refuse it."""
     auto = job["fits_auto"] if "fits_auto" in job else job.get("fits")      # the lab's own picks, kept on first override
     ch = {"not_before": 0, "cloud_not_before": 0, "cloud_given_up": False, "fits_auto": auto}
     if not model:
@@ -2091,7 +2102,7 @@ def set_model(job_id, model, allow_cloud=False):
         if job.get("tools") and srv != "strata":
             raise ValueError("a tools job runs on Strata only")
         think = bool((auto or {}).get(model)) if isinstance(auto, dict) else False
-        ch.update(fits={model: think}, override={"model": model, "where": srv}, cloud_first=None)
+        ch.update(fits={model: think}, override={"model": model, "where": srv, "by": by}, cloud_first=None)
     elif model in known_cloud_models(policy):
         if job.get("tools"):
             raise ValueError("a tools job never goes to the cloud")
@@ -2099,14 +2110,14 @@ def set_model(job_id, model, allow_cloud=False):
             raise ValueError("images never go to the cloud")
         if not job.get("cloud_ok"):
             if not allow_cloud:
-                raise ValueError("this job wasn't allowed the cloud: tick 'Allow the cloud' to send its prompt and files off this PC")
-            ch.update(cloud_ok=True, cloud_ok_by="the dashboard")
-        ch.update(fits={}, override={"model": model, "where": "cloud"}, cloud_first=model, cloud_rounds=0)
+                raise ValueError("a cloud model needs cloud_ok: submit with cloud_ok, if the prompt and files may leave "
+                                 "this PC" if by == "its sender" else
+                                 "this job wasn't allowed the cloud: tick 'Allow the cloud' to send its prompt and files off this PC")
+            ch.update(cloud_ok=True, cloud_ok_by=by)
+        ch.update(fits={}, override={"model": model, "where": "cloud", "by": by}, cloud_first=model, cloud_rounds=0)
     else:
-        raise ValueError("that model isn't set up here")
-    job = update(job_id, **ch)
-    job["waiting_for"] = waiting_for(job, policy)
-    return update(job_id, waiting_for=job["waiting_for"])
+        raise ValueError(f"model {model!r} isn't set up here" if by == "its sender" else "that model isn't set up here")
+    return ch
 
 
 def cancel(job_id, by="its sender"):
@@ -2138,6 +2149,12 @@ def describe(job):
         if ro.get("truncated"):
             head += "\n[CUT OFF: the model ran out of room, so this answer is incomplete. Resubmit with a larger max_tokens.]"
     lines = [head]
+    ov = job.get("override") or {}
+    if ov.get("model"):
+        lines.append(f"[model: {ov['model']}, as its sender asked]" if ov.get("by") == "its sender"
+                     else f"[model set to {ov['model']} on the dashboard]")
+    if job.get("cloud_ok_by") == "the dashboard":
+        lines.append("[the cloud was allowed by the person at the dashboard; the sender hadn't allowed it]")
     if job.get("continue_from"):
         lines.append(f"[step {job.get('step', 2)} of chain {job.get('chain')}: continues job {job['continue_from']}]")
     if job.get("task"):
@@ -2600,6 +2617,7 @@ def main(argv=None):
                    "(chat: a quick everyday answer, which suits Lemonade's models)")
     s.add_argument("--tools", choices=tuple(tb.GROUPS), help="let the model call one group of read-only tools "
                    "(runs on Strata only)")
+    s.add_argument("--model", help="ask for one model: a lab key, or a cloud model id (needs --cloud-ok)")
     r = sub.add_parser("result")
     r.add_argument("id")
     r.add_argument("--wait", type=int, default=0, help="seconds to wait for it to finish (at most 600)")
@@ -2627,7 +2645,7 @@ def main(argv=None):
             return 0
         if a.cmd == "submit":
             job = submit(a.prompt, a.who, a.think, a.yesno, a.file, a.image, a.max_tokens, a.cloud_ok, a.desc,
-                         a.continue_from, a.task, a.tools)
+                         a.continue_from, a.task, a.tools, a.model)
             if job["status"] in OPEN:
                 print(job["id"])
                 print(f"waiting for {job.get('waiting_for')}", file=sys.stderr)

@@ -320,6 +320,9 @@ The GIF and both screenshots use demo data.
   the sender didn't allow the cloud, you have to tick "Allow the cloud" first. Local models are marked "loaded now",
   "Lemonade turn" or "not loaded", loaded ones first. A finished job runs again with the
   model you pick. Reviews never run locally; tools jobs stay on Strata; jobs with images never go to the cloud.
+  A sender can ask for a model too (`model` in `submit`, `--model` on the command line), with the same rules; a
+  cloud model also needs its own `cloud_ok`. A refused model is refused before anything is queued, and `result`
+  says when the dashboard changed the model or allowed the cloud.
 - **Notices:** a history of problems, with what to do: cloud models that need signing in, hit a usage or rate
   limit, or time out, and jobs that failed. A sign-in or limit problem also pops up an alert on the page. The queue skips that model meanwhile
   (30 minutes after a sign-in error; until a limit's retry time) and tries the next one. Kept in
