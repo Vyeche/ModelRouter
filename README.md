@@ -217,6 +217,11 @@ Lab scores say how a model did on tests. The queue also keeps how it did on your
   this PC first, the cloud only if the job has `cloud_ok`. If none takes it within 10 minutes the first draft is
   kept and says so. No verdict (no strata-gate, Strata busy for 20 s) means the answer stands. A failed look is
   not a mark; `field-stats` counts looks per model (`looks`) so marks can show how good the look itself is.
+- **Marks per level.** Marks are also counted per difficulty level, so a helper that is fine at easy chat jobs
+  but poor at hard ones is held back only from the hard ones. With **Past this PC on poor marks** on (Limits; off
+  at first), the same rule covers this PC: when the model loaded here has 5 or more marks averaging under 4 for
+  one kind of job at one level, such jobs that already have `cloud_ok` go to the cloud at once. It uses more of
+  the cloud allowance. Jobs without `cloud_ok`, with images or tools, or with a named model are never moved.
 - **Marks steer the helper lanes.** A helper model (the Ollama box, a spare server) whose marks for one kind of
   job average under 4 of 10, over at least 5 jobs in the last 30 days, stops getting that kind of job while another
   model can take it. A job that has waited 15 minutes may go to it anyway. A notice says when that starts, and `field-stats` shows it as `held_back`. Marks never make

@@ -2006,7 +2006,7 @@ class Dashboard(unittest.TestCase):
 
     def test_lane_limits_saved_checked_and_changed_from_the_page(self):
         import batch_queue as bq
-        D = {"cloud_parallel": 2, "pc": True, "ollama": True, "codex": False, "opencode": False, "cloud_wait": 300, "chains": {}, "models": [], "local": {}, "cloud_after": bq.CLOUD_AFTER_S, "cloud_spread": True, "cloud_rounds": 3, "cloud_spill": 3, "cloud_ctx": {}, "local_only": False, "spare": False, "learn": True, "second_look": True, "redo": False}
+        D = {"cloud_parallel": 2, "pc": True, "ollama": True, "codex": False, "opencode": False, "cloud_wait": 300, "chains": {}, "models": [], "local": {}, "cloud_after": bq.CLOUD_AFTER_S, "cloud_spread": True, "cloud_rounds": 3, "cloud_spill": 3, "cloud_ctx": {}, "local_only": False, "spare": False, "learn": True, "second_look": True, "redo": False, "learn_pc": False}
         self.assertEqual(bq.queue_settings(), D)   # defaults
         with open(os.path.join(bq.jobs_dir(), "settings.json"), "w") as f:
             f.write('{"cloud_parallel": 99, "pc": "no", "ollama": false}')       # odd values fall back
@@ -2166,6 +2166,50 @@ class StatsLedger(unittest.TestCase):
             rows = bq.field_stats([rl, line, dict(line, look="pass", draft_kept=False, draft_model=None)], policy={"models": {}})["rows"]
             self.assertEqual({r["model"]: r["looks"] for r in rows},
                              {"big": {"pass": 0, "fail": 0, "redone": 0}, "small": {"pass": 1, "fail": 1, "redone": 1}})
+
+    def test_marks_count_per_level_and_can_send_a_cloud_job_past_this_pc(self):
+        import batch_queue as bq
+        from unittest import mock
+        bq._marks_said.clear()
+        self.addCleanup(bq._marks_said.clear)          # what was said here must not quieten another test
+        now = time.time()
+        rec = lambda server, model, task, mark, lv: {"server": server, "model": model, "task": task, "rating": mark,
+                                                     "finished": now, "status": "done", "difficulty": lv}
+        recs = ([rec("strata", "big", "code", m, "hard") for m in (2, 3, 3, 4, 2)]          # poor at hard code jobs
+                + [rec("strata", "big", "code", m, "normal") for m in (8, 9, 8, 9, 9, 8)]   # fine at the rest
+                + [rec("ollama", "small", "chat", m, "hard") for m in (1, 2, 2, 3, 1)]
+                + [rec("ollama", "small", "chat", m, "easy") for m in (9, 9, 9, 9, 9, 9, 9)]
+                + [rec("strata", "big", "code", 1, "odd")])
+        weak = bq.weak_models(recs, now)
+        self.assertEqual(weak, {("strata", "big", "code", "hard"): (2.8, 5), ("ollama", "small", "chat", "hard"): (1.8, 5)})
+        qs = dict(bq.queue_settings(), pc=True, learn=True, learn_pc=True, cloud_parallel=2)
+        pol = {"models": {"iq3s": {"server": "strata"}}}
+        state = {"server": "strata", "model_id": "big"}
+        job = {"task": "code", "difficulty": "hard", "cloud_ok": True, "fits": {"iq3s": False}, "created": now}
+        with mock.patch.object(bq, "cloud_models", lambda *a, **k: ["m"]), mock.patch.object(bq, "notify") as said:
+            self.assertTrue(bq.past_pc(weak, state, job, qs, pol))
+            self.assertTrue(bq.past_pc(weak, state, job, qs, pol))
+            self.assertEqual(said.call_count, 1)                                          # said once
+            self.assertIn("hard code jobs", said.call_args[0][2])
+            for other in (dict(job, difficulty="normal"), dict(job, task="chat"), dict(job, cloud_ok=False),
+                          dict(job, images=["a.png"]), dict(job, tools="web"), dict(job, override={"model": "iq3s"}),
+                          dict(job, cloud_given_up=True), dict(job, cloud_not_before=now + 600),
+                          dict(job, created=now - bq.HELD_BACK_S - 5)):
+                self.assertFalse(bq.past_pc(weak, state, other, qs, pol), other)
+            for off in (dict(qs, learn_pc=False), dict(qs, learn=False), dict(qs, local_only=True), dict(qs, cloud_parallel=0)):
+                self.assertFalse(bq.past_pc(weak, state, job, off, pol))
+            self.assertFalse(bq.past_pc(weak, {"server": "strata", "model_id": "other"}, job, qs, pol))
+            self.assertFalse(bq.queue_settings()["learn_pc"])                             # off until someone turns it on
+        with mock.patch.object(bq, "cloud_models", lambda *a, **k: []):
+            self.assertFalse(bq.past_pc(weak, state, job, qs, pol))                       # no cloud model set up
+        # a helper is held back for a level too: poor at hard chat jobs, fine at easy ones
+        chat = {"task": "chat", "difficulty": "hard", "fits": {"iq3s": False}, "created": now}
+        with mock.patch.object(bq, "notify"):
+            self.assertTrue(bq.held_back(weak, "ollama", "small", chat, qs, pol))
+            self.assertFalse(bq.held_back(weak, "ollama", "small", dict(chat, difficulty="easy"), qs, pol))
+        # a job from before levels existed still gets one in the numbers
+        self.assertEqual(bq.stats_line({"id": "a" * 12, "prompt": "Reword this: hello there.", "task": "chat"})["difficulty"], "easy")
+        self.assertIsNone(bq.stats_line({"id": "a" * 12})["difficulty"])
 
     def test_a_job_from_an_older_connector_gets_its_level_when_it_runs(self):
         import batch_queue as bq, secrets
