@@ -1810,7 +1810,10 @@ def run_cloud(job):
     notes = []
     qs = queue_settings()
     order = cloud_models(job.get("task"), policy, qs, job)
-    if qs["cloud_spread"]:          # Settings: start on a provider that isn't busy (on by default)
+    first = job.get("cloud_first")
+    if first and first in known_cloud_models(policy):     # the dashboard's override: that model first, then the chain
+        order = [first] + [m for m in order if m != first]
+    if qs["cloud_spread"] and not first:          # Settings: start on a provider that isn't busy (on by default)
         order = spread_order(job, [m for m in order if m not in cloud_skips()] or order)
     if not _have(omp_cmd()) and all(backend_of(m) == "omp" for m in order):
         raise RuntimeError("omp is not installed here, so cloud jobs can't run")
@@ -1993,6 +1996,48 @@ def retry(job_id):
                   description=old.get("description") if old.get("described_by") == "submitter" else None,
                   continue_from=old.get("continue_from"), tools=old.get("tools"),
                   task=old.get("task") if "task named by the caller" in str(old.get("why") or "") else None)
+
+
+def set_model(job_id, model, allow_cloud=False):
+    """The dashboard's per-job override: the model this job tries next. "" goes back to automatic (the lab's picks
+    and the chains). A local model (a lab key from local_models) narrows the job to it: it still runs only when that
+    model is loaded (never a swap; a Lemonade model may get a turn). A cloud model (from known_cloud_models) sends it
+    to the cloud now, that model first, then the rest of the chain; that needs cloud_ok, which only the person at the
+    dashboard can add here (allow_cloud). A finished job is submitted again with the override. Reviews never run
+    locally; tools jobs never go to the cloud and stay on Strata; images never go to the cloud."""
+    job = load(job_id)
+    if job.get("status") not in OPEN:
+        job = load(retry(job_id)["id"])
+        job_id = job["id"]
+    policy = _policy()
+    model = str(model or "")
+    auto = job["fits_auto"] if "fits_auto" in job else job.get("fits")      # the lab's own picks, kept on first override
+    ch = {"not_before": 0, "cloud_not_before": 0, "cloud_given_up": False, "fits_auto": auto}
+    if not model:
+        ch.update(fits=auto, override=None, cloud_first=None)
+    elif model in local_models(policy):
+        srv = local_models(policy)[model]
+        if job.get("task") == "review":
+            raise ValueError("code reviews never run on a local model")
+        if job.get("tools") and srv != "strata":
+            raise ValueError("a tools job runs on Strata only")
+        think = bool((auto or {}).get(model)) if isinstance(auto, dict) else False
+        ch.update(fits={model: think}, override={"model": model, "where": srv}, cloud_first=None)
+    elif model in known_cloud_models(policy):
+        if job.get("tools"):
+            raise ValueError("a tools job never goes to the cloud")
+        if job.get("images"):
+            raise ValueError("images never go to the cloud")
+        if not job.get("cloud_ok"):
+            if not allow_cloud:
+                raise ValueError("this job wasn't allowed the cloud: tick 'Allow the cloud' to send its prompt and files off this PC")
+            ch.update(cloud_ok=True, cloud_ok_by="the dashboard")
+        ch.update(fits={}, override={"model": model, "where": "cloud"}, cloud_first=model, cloud_rounds=0)
+    else:
+        raise ValueError("that model isn't set up here")
+    job = update(job_id, **ch)
+    job["waiting_for"] = waiting_for(job, policy)
+    return update(job_id, waiting_for=job["waiting_for"])
 
 
 def cancel(job_id, by="its sender"):
