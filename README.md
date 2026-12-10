@@ -317,7 +317,7 @@ The GIF and both screenshots use demo data.
   turn), and the order picks which Lemonade model a turn loads. The page can only narrow the lab's picks, never add
   a lab model. The Chat, Code and Default lists also show the added servers' models: switch one off to keep those
   jobs from it, or put it before every model of this PC to send it those jobs without the 1-minute wait (the
-  server still needs **Give it queue jobs**). If every model that fits a job is off, a job that allows the cloud goes there at once; otherwise it waits
+  server still needs **Give it queue jobs**; **+ Add a server** there opens the same dialog as Providers). If every model that fits a job is off, a job that allows the cloud goes there at once; otherwise it waits
   and says why. Tools jobs (Strata only) are not affected.
 - **This PC:** below Strata activity, memory in use, swap (when used), graphics card memory (VRAM) and how busy the card is (AMD cards; ones under
   4 GB, built into the CPU, are left out), CPU busy and load, and CPU and memory

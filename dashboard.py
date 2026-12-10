@@ -1463,6 +1463,7 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
     <p class="side" id="local-sub"></p>
     <ol class="flow lflow" id="lflow" aria-label="Local models in order of preference"></ol>
     <div class="set-foot"><button class="btn" type="button" id="local-reset" data-k="local-reset">Use AI Model Lab's order</button>
+      <button class="btn" type="button" id="local-add" data-k="local-add">+ Add a server</button>
       <span class="side" id="local-note" role="status"></span></div>
   </section>
   <section class="box set-sec">
@@ -2562,6 +2563,7 @@ function openProv(p, builtin) {
 }
 function pdMsg(t, bad) { $("pd-msg").textContent = t; $("pd-msg").className = "pd-msg" + (bad ? " bad-t" : " ok-t"); }
 $("prov-add").addEventListener("click", () => openProv(null));
+$("local-add").addEventListener("click", () => openProv(null));   // same dialog: a server on this PC or the home network joins these lists
 $("pd-x").addEventListener("click", () => $("prov-dlg").close());
 $("pd-cancel").addEventListener("click", () => $("prov-dlg").close());
 $("prov-dlg").addEventListener("close", () => { pd = null; });
@@ -2619,6 +2621,7 @@ function renderLocal() {
     "Switch a model off to keep these jobs away from it. The order is a preference, not a fallback: a job runs on whichever allowed model is loaded, and the order picks which Lemonade model a batch loads. Reviews never run locally." +
     (["default", "chat", "code"].includes(localTask) ? " Servers you added under Providers are listed too: put one before every model on this PC and it takes these jobs at once; after, it takes the ones that waited a minute." : "");
   $("local-reset").hidden = !(data.local_own || []).includes(localTask);
+  $("local-add").hidden = !["default", "chat", "code"].includes(localTask);   // added servers take chat and code jobs only
   const flow = $("lflow"), c = localDraft || (data.local_chains || {})[localTask] || [];
   flow.replaceChildren();
   if (!c.length) flow.append(el("li", {class: "node", text: "AI Model Lab has no local model scores for this job type."}));
