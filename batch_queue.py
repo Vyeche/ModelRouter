@@ -1285,6 +1285,12 @@ def submit(prompt, who, think=False, yesno=False, files=(), images=(), max_token
     for p in list(files) + list(images):
         if not os.path.isfile(p):
             raise ValueError(f"no such file: {p}")
+    inherited = False
+    if parent and not files and not images and parent.get("files"):
+        # A follow-up that names no files gets the earlier job's again: without them the next model only has the
+        # note and answer, and guesses at the code (it did). Ones that are gone since are left out.
+        files = [p for p in parent["files"] if os.path.isfile(p)]
+        inherited = bool(files)
     cleanup()
     mine = [j for j in all_jobs() if j.get("who") == who and j.get("status") in OPEN]
     if len(mine) >= MAX_OPEN:
@@ -1298,7 +1304,7 @@ def submit(prompt, who, think=False, yesno=False, files=(), images=(), max_token
     job["order"] = job["created"]
     if parent:
         job.update(continue_from=parent["id"], chain=parent.get("chain") or parent["id"],
-                   step=parent.get("step", 1) + 1)
+                   step=parent.get("step", 1) + 1, files_inherited=inherited)
     groups = sorted(set((parent or {}).get("tool_groups") or []) | ({tools} if tools else set()))
     if groups:
         job["tool_groups"] = groups
@@ -1583,12 +1589,32 @@ def chain_prompt(job):
             f"## Handoff note from that job\n{note}\n\n"
             f"## Earlier task (trimmed)\n{_trim(parent.get('prompt'), 3000)}\n\n"
             f"## Earlier answer (trimmed)\n{_trim(parent.get('answer'), CHAIN_ANSWER_CHARS)}\n\n"
+            + _chain_files_line(job, parent) +
             f"## Your task now\n{job['prompt']}")
+
+
+def _chain_files_line(job, parent):
+    """Tell the next model plainly which files it has: guessing at code it can't see was the worst handoff bug."""
+    cut = (parent.get("ran_on") or {}).get("truncated") or (parent.get("ran_on") or {}).get("maybe_cut")
+    lines = []
+    if cut:
+        lines.append("The earlier answer was cut off before its end: its last item may be incomplete.")
+    if job.get("files"):
+        lines.append("The files for this step are attached below" + (" (the same ones the earlier job had)."
+                                                                      if job.get("files_inherited") else "."))
+    elif parent.get("files"):
+        lines.append("The earlier job's files are NOT attached to this step. Don't guess what is in them: work "
+                     "only from the note and answer above, and say what you would need to see.")
+    if parent.get("images") and not job.get("images"):
+        lines.append("The earlier job's images are NOT attached to this step: don't describe them from memory.")
+    return ("## What you have\n" + "\n".join(lines) + "\n\n") if lines else ""
 
 
 NOTE_ASK = ("You just finished the task below. Write a handoff note so another model can carry on from here. "
             "Use these headings: Task, Done, Key results, Files, Left to do, Open questions. Be concrete and "
-            "brief: at most 200 words. Write only the note.")
+            "brief: at most 200 words. Write only the note. Be exact about what happened: you could only read the "
+            "files, so never say you changed, wrote or ran anything (say what you proposed). If your answer below "
+            "stops before its end, say so under Left to do and name the last complete item.")
 
 
 def note_prompt(job, answer):
@@ -1702,6 +1728,9 @@ EMPTY = ("the model returned an empty answer (thinking may have used the whole b
          "resubmit with a larger max_tokens, or with think on")
 
 
+NOTE_WAIT = 90      # a handoff note waits this long for Strata's turn, then a plain note is made instead
+
+
 def run_strata(job, model_id, think):
     g = gate()
     model, _ = g.server_state()
@@ -1709,7 +1738,8 @@ def run_strata(job, model_id, think):
         raise Retry(f"Strata now has {model or 'nothing'} loaded, not {model_id}")
     try:
         return g.ask(job["prompt"], who=job["who"] + " (batch)", yesno=job["yesno"], think=think,
-                     images=job["images"], files=job["files"], max_tokens=job["max_tokens"], wait=GATE_WAIT), model
+                     images=job["images"], files=job["files"], max_tokens=job["max_tokens"],
+                     wait=NOTE_WAIT if job.get("writing_note") else GATE_WAIT), model
     except g.Busy as e:
         raise Retry(str(e)) from None
     except RuntimeError as e:
@@ -1989,6 +2019,20 @@ def _ask_lemonade(job, model_id, think, text, content, timeout):
     except (urllib.error.URLError, TimeoutError) as e:
         raise Retry(f"Lemonade is not answering ({getattr(e, 'reason', e)})") from None
     return _cut(out, clean((out.get("choices") or [{}])[0].get("message", {}).get("content")))
+
+
+MAYBE_CUT_NOTE = ("this answer may be cut off: it is about as long as max_tokens allows and stops mid-sentence "
+                  "(strata-gate doesn't say); check its end, or resubmit with a larger max_tokens")
+
+
+def maybe_cut(answer, max_tokens):
+    """A guess for Strata, whose replies don't say whether they ran out of room: the answer is at least half of
+    max_tokens long (at about 3.5 characters a token; thinking uses the rest) and stops in the middle of a
+    sentence. False when max_tokens wasn't set. Only ever a "may be"."""
+    text = (answer or "").rstrip()
+    if not max_tokens or not text or len(text) / 3.5 < max_tokens * 0.5:
+        return False
+    return text[-1].isalnum() or text[-1] in ",;:(-/"
 
 
 class Cut(str):
@@ -2669,7 +2713,11 @@ def _run(job_id, where, model_id, think, inside_turn=None):
         notes = list(notes)
         if isinstance(answer, Cut):
             notes.append(CUT_NOTE)
-        ran_on = {"server": where, "model": used, "notes": notes, "truncated": isinstance(answer, Cut) or None}
+        maybe = where == "strata" and not isinstance(answer, Cut) and maybe_cut(answer, asked.get("max_tokens"))
+        if maybe:
+            notes.append(MAYBE_CUT_NOTE)
+        ran_on = {"server": where, "model": used, "notes": notes, "truncated": isinstance(answer, Cut) or None,
+                  "maybe_cut": maybe or None}
         if where == "provider":
             started_on = load(job_id).get("ran_on") or {}
             ran_on.update({k: started_on.get(k) for k in ("provider", "name", "pc_lane")})
@@ -2684,6 +2732,10 @@ def _run(job_id, where, model_id, think, inside_turn=None):
         if want_note:
             # From the prompt as run (with the earlier note), so the note carries the whole chain forward.
             note = write_note(job, answer, where, used if where != "nvidia" else "", ran_on, inside_turn)
+            if (ran_on.get("truncated") or maybe) and "cut off" not in note["note"].lower():
+                # The model's own note often counts a half-written last item as done: say it plainly.
+                note["note"] += ("\nCut off: the answer " + ("stops" if ran_on.get("truncated") else "may stop")
+                                 + " before its end (it ran out of max_tokens); check its last item.")
             update(job_id, handoff=note, handoff_pending=False)
         return 0
     except CloudBusy as e:

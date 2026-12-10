@@ -26,6 +26,7 @@ import json
 import time
 import os
 import sys
+import threading
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, HERE)
@@ -66,7 +67,8 @@ def tool_submit(args):
         return bq.describe(job)
     task = f" Guessed task: {job['task']} ({job.get('why')})." if job.get("task") else ""
     chain = (f" It continues job {job['continue_from']} (step {job.get('step')}): that job's handoff note and answer "
-             f"go before your prompt." if job.get("continue_from") else "")
+             f"go before your prompt." + (" It named no files, so it gets that job's files again." if job.get("files_inherited") else "")
+             if job.get("continue_from") else "")
     room = bq.provider_room(job) if bq.provider_job_ok(job) else ""
     return (f"Queued as job {job['id']}, waiting for {job.get('waiting_for')}.{task}{chain} Keep working; collect it "
             f"with result (job_id {job['id']})." + (" " + room if room else ""))
@@ -121,7 +123,7 @@ TOOLS = [
          "yesno": {"type": "boolean", "description": "Answer yes/no plus one short line."},
          "think": {"type": "boolean", "description": "Turn thinking on (slower; for harder jobs)."},
          "image_paths": {"type": "array", "items": {"type": "string"}, "description": "Local image files (never sent to the cloud)."},
-         "file_paths": {"type": "array", "items": {"type": "string"}, "description": "Local text files to include."},
+         "file_paths": {"type": "array", "items": {"type": "string"}, "description": "Local text files to include. They are read when the job runs, not when you submit it: a file you change while it waits is read as changed. A follow-up (continue_from) that names no files gets the earlier job's files again."},
          "max_tokens": {"type": "integer", "minimum": 1, "maximum": 32000, "description": "Answer length cap."},
          "cloud_ok": {"type": "boolean", "description": "Allow NVIDIA/OpenRouter (the prompt and files leave this PC). Default false."},
          "model": {"type": "string", "maxLength": 200,
@@ -267,7 +269,20 @@ def handle(msg):
     return {"jsonrpc": "2.0", "id": mid, "result": result}
 
 
+_out_lock = threading.Lock()
+
+
+def _send(reply):
+    if reply is not None:
+        with _out_lock:                      # one whole line at a time, whichever thread answers
+            sys.stdout.write(json.dumps(reply) + "\n")
+            sys.stdout.flush()
+
+
 def serve():
+    """One line in, one line out. A tool call runs on its own thread, so a `result` that waits (up to 10 minutes)
+    never holds up a quick `queue` or `result` sent alongside it; everything else is answered in order."""
+    workers = []
     for line in sys.stdin:
         line = line.strip()
         if not line:
@@ -275,12 +290,16 @@ def serve():
         try:
             msg = json.loads(line)
         except json.JSONDecodeError:
-            reply = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "parse error"}}
+            _send({"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "parse error"}})
+            continue
+        if isinstance(msg, dict) and msg.get("method") == "tools/call" and msg.get("id") is not None:
+            t = threading.Thread(target=lambda m=msg: _send(handle(m)), daemon=True)
+            t.start()
+            workers = [w for w in workers if w.is_alive()] + [t]
         else:
-            reply = handle(msg)
-        if reply is not None:
-            sys.stdout.write(json.dumps(reply) + "\n")
-            sys.stdout.flush()
+            _send(handle(msg))
+    for w in workers:                        # stdin closed: let calls in flight answer (a wait is at most 10 minutes)
+        w.join(timeout=660)                  # a result may wait 600 s, then has to be written
 
 
 def main():

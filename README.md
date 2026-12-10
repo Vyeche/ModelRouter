@@ -205,13 +205,19 @@ So the next model can take the work on:
   answer (trimmed to about 8,000 characters, start and end) put before its own prompt. It is matched to a model by
   its own prompt, so a Strata job can be followed up on Lemonade or (with `cloud_ok`) NVIDIA. Each follow-up adds
   a step to the chain. If the earlier job fails, expires or is cancelled, the follow-up fails and says why.
+- **Files carry over.** A follow-up that names no files gets the earlier job's files again (those that still
+  exist); one that names its own gets only those. Either way the model is told which files it has, and told not
+  to guess at ones it doesn't. Files are read when a job runs, not when it is submitted.
+- **Honest notes.** The note is told it only read files (it "proposed", never "changed"), and a note for an
+  answer that was, or may have been, cut off says so, so the next step checks the last item.
 - **Cloud stays opt-in along a chain.** A follow-up may use `cloud_ok` only if the job it continues had it too,
   since the earlier prompt, answer and note go with it.
 - **Each note covers the chain so far.** A follow-up's note is written from the prompt as it ran (earlier note
   included), so step 3 still knows what step 1 found.
 
 MCP server `mcp_server.py` (name `model-router`): `advise`, `submit` (with optional `continue_from`), `result`,
-`queue`, `cancel`. (details: wiki [Clients](../../wiki/Clients))
+`queue`, `cancel`. Each tool call runs on its own thread, so a `result` that waits never holds up a quick call
+sent alongside it. A handoff note waits at most 90 seconds for Strata's turn; after that a plain note is made. (details: wiki [Clients](../../wiki/Clients))
 
 ## Dashboard
 (details: wiki [Dashboard](../../wiki/Dashboard))
@@ -363,7 +369,9 @@ The GIF and both screenshots use demo data.
     goes to the cloud instead of failing.
   - An answer cut off because the model ran out of room (max_tokens) is marked "cut off" in the job and in
     `result`. A local one goes to the cloud when that's allowed (the part is kept meanwhile). Strata's replies come
-    through strata-gate, which doesn't say yet whether they were cut off.
+    through strata-gate, which doesn't say whether they were cut off, so the queue guesses: an answer at least
+    half of max_tokens long that stops mid-sentence is marked "may be cut off", in `result` and in its handoff
+    note.
   - Cloud jobs show the provider that answered (NVIDIA, OpenRouter, Codex, OpenCode), and so does the Stats page.
 - **Filter the list:** "From" and "Status" under the tabs show one caller's jobs, or only failed ones. The tab
   counts follow the filter, and the address keeps it (for example `#all&who=AIModelLab&status=failed`).

@@ -315,6 +315,18 @@ class BatchE2E(unittest.TestCase):
         replies = [json.loads(l) for l in p.stdout.splitlines()]
         self.assertEqual(replies[0]["result"]["serverInfo"]["name"], "model-router")
         self.assertIn("cancelled", replies[1]["result"]["content"][0]["text"])
+        # 9b. A result that waits never holds up a quick call sent with it (a chat's parallel calls once hung).
+        with open(os.path.join(self.tmp, "jobs", "e" * 12 + ".json"), "w") as f:
+            json.dump({"id": "e" * 12, "who": "unit", "status": "running", "pid": os.getpid(), "prompt": "x",
+                       "created": time.time(), "started": time.time(), "ran_on": {"server": "strata", "model": "m"}}, f)
+        msgs = "\n".join(json.dumps(m) for m in (
+            {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "result", "arguments": {"job_id": "e" * 12, "wait_seconds": 3}}},
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "queue", "arguments": {}}})) + "\n"
+        t0 = time.time()
+        p = subprocess.run([sys.executable, "-I", MCP], input=msgs, capture_output=True, text=True, env=self.env)
+        os.remove(os.path.join(self.tmp, "jobs", "e" * 12 + ".json"))
+        self.assertEqual([json.loads(l)["id"] for l in p.stdout.splitlines()], [2, 1])   # the quick one first
+        self.assertLess(time.time() - t0, 30)
 
         # 10. An OMP-style call that wraps the whole argument object in one string still works.
         sys.path.insert(0, ROOT)
@@ -625,6 +637,55 @@ class BatchUnits(unittest.TestCase):
         with self.assertRaises(ValueError) as e:
             bq.submit("Step three", "unit", cloud_ok=True, continue_from="1" * 12)
         self.assertIn("without cloud_ok", str(e.exception))
+
+    def test_a_follow_up_gets_the_earlier_files_and_a_cut_answer_is_said_plainly(self):
+        bq = self.bq
+        src = os.path.join(self.tmp, "code.py")
+        gone = os.path.join(self.tmp, "gone.py")
+        other = os.path.join(self.tmp, "other.py")
+        for p in (src, other):
+            with open(p, "w") as f:
+                f.write("def real_function():\n    pass\n")
+        self.job(id="4" * 12, status="done", answer="found one bug", files=[src, gone], handoff={"note": "N"},
+                 ran_on={"server": "strata", "model": "m", "maybe_cut": True})
+        # Names no files: it gets the earlier job's again (those that still exist), and is told so.
+        j = bq.submit("Check the fix", "unit", continue_from="4" * 12)
+        self.assertEqual((j["files"], j["files_inherited"]), ([src], True))
+        text = bq.chain_prompt(j)
+        self.assertIn("the same ones the earlier job had", text)
+        self.assertIn("was cut off before its end", text)
+        self.assertLess(text.index("## What you have"), text.index("## Your task now"))
+        # Names its own: only those.
+        j = bq.submit("Check the other file", "unit", files=[other], continue_from="4" * 12)
+        self.assertEqual((j["files"], j["files_inherited"]), ([other], False))
+        # None left to give: the model is told not to guess.
+        os.remove(src)
+        j = bq.submit("Check the fix again", "unit", continue_from="4" * 12)
+        self.assertEqual(j["files"], [])
+        self.assertIn("NOT attached", bq.chain_prompt(j))
+        self.assertIn("images are NOT attached", bq.chain_prompt({"continue_from": "4" * 12, "prompt": "x"}) if
+                      bq.update("4" * 12, images=["/x.png"]) else "")
+        for j in bq.all_jobs():
+            if j["status"] == "waiting":
+                bq.cancel(j["id"])
+        # Strata doesn't say when it ran out of room: a long answer that stops mid-sentence is flagged "may be".
+        self.assertTrue(bq.maybe_cut("word " * 700 + "and then the", 1000))
+        self.assertFalse(bq.maybe_cut("word " * 700 + "and that is all.", 1000))
+        self.assertFalse(bq.maybe_cut("short and", 1000))
+        self.assertFalse(bq.maybe_cut("word " * 700 + "and then the", None))
+        self.job(id="5" * 12, status="running", prompt="List 17 things", max_tokens=1000)
+        said = iter(["item " * 700 + "17. the last one is", "Task: list\nDone: all 17 items\nLeft to do: none"])
+        old = bq.run_strata
+        bq.run_strata = lambda job, model_id, think: (next(said), "m")
+        try:
+            bq._run("5" * 12, "strata", "m", False)
+        finally:
+            bq.run_strata = old
+        j = bq.load("5" * 12)
+        self.assertTrue(j["ran_on"]["maybe_cut"])
+        self.assertIn("may be cut off", bq.describe(j))
+        self.assertIn("Cut off: the answer may stop before its end", j["handoff"]["note"])
+        self.assertIn("never say you changed", bq.NOTE_ASK)
 
     def test_cloud_jobs_get_a_plain_note_without_a_second_cloud_call(self):
         bq = self.bq
