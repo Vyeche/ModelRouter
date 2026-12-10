@@ -766,7 +766,7 @@ button { font: inherit; color: inherit; }
   border-bottom: 1px solid var(--line); }
 .top-in { max-width: 1240px; margin: 0 auto; padding: 14px 24px; display: flex; align-items: center; gap: 24px; flex-wrap: wrap; }
 h1 { margin: 0; font-size: 1.2rem; font-weight: 600; letter-spacing: -.01em; }
-.servers { display: flex; gap: 10px; flex-wrap: wrap; flex: 1; }
+.servers { display: flex; gap: 10px; flex-wrap: wrap; flex: 1; min-width: 0; }   /* min-width 0: a long chip shrinks, not the page */
 .srv { display: flex; align-items: center; gap: 8px; padding: 5px 12px 5px 10px; border: 1px solid var(--line);
   border-radius: 999px; background: var(--panel); font-size: .87rem; color: var(--muted); }
 .srv b { color: var(--text); font-weight: 500; font-family: var(--mono); font-size: .82rem; }
@@ -779,7 +779,8 @@ body.stale main, body.stale .servers { opacity: .55; filter: saturate(.4); trans
 
 main { max-width: 1240px; margin: 0 auto; padding: 24px 24px 64px; display: grid; gap: 28px;
   grid-template-columns: minmax(0, 1fr) 340px; align-items: start; }
-@media (max-width: 960px) { main { grid-template-columns: minmax(0, 1fr); } aside { position: static; } .top { position: static; } }
+@media (max-width: 960px) { main { grid-template-columns: minmax(0, 1fr); } .top { position: static; }
+  aside { position: static; max-height: none; overflow: visible; } }   /* below the jobs, the side column scrolls with the page */
 @media (max-width: 640px) {
   .srv .m { display: none; } .top-in { gap: 10px 16px; padding: 12px 16px; } main { padding: 16px 16px 48px; }
   .servers { order: 3; flex-basis: 100%; } .fresh { margin-left: auto; }
@@ -803,7 +804,7 @@ h2 { margin: 0 0 10px; font-size: .95rem; font-weight: 600; color: var(--text); 
 .jobs { border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); overflow: hidden; }
 .job { border-top: 1px solid var(--line); }
 .job:first-child { border-top: 0; }
-.row { display: grid; grid-template-columns: 104px minmax(0, 1fr) auto; gap: 14px; align-items: center;
+.row { display: grid; grid-template-columns: 104px minmax(0, 1fr) auto; gap: 14px; align-items: start;
   padding: 12px 16px; cursor: pointer; transition: background .15s ease-out; }
 .row:hover { background: var(--panel-2); }
 .job.open .row { background: var(--panel-2); }
@@ -944,7 +945,7 @@ aside { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; align-c
 .srv { white-space: nowrap; min-width: 0; max-width: 100%; }
 .srv .state { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .srv .state { font-weight: 600; }
-.srv .c { color: var(--muted); font-variant-numeric: tabular-nums; }
+.srv .c { color: var(--muted); font-variant-numeric: tabular-nums; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .srv .sep { width: 1px; height: 14px; background: var(--line-2); }
 @media (max-width: 1439px) { .srv .m, .srv .sep.m { display: none; } }
 .srv.free { border-color: rgba(108,199,136,.45); background: var(--ok-soft); }
@@ -991,7 +992,7 @@ pre .nh.first { margin-top: 0; }
 .nbadge[hidden] { display: none; }
 .set-sec { margin-top: 16px; }
 .set-sec .box-head { flex-wrap: wrap; gap: 10px; }
-#chain-tasks { flex-wrap: wrap; max-width: 100%; }
+#chain-tasks, #local-tasks { flex-wrap: wrap; max-width: 100%; }
 .set-backends { display: grid; gap: 10px; margin-top: 10px; }
 .set-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
 .set-row label b { margin-right: 6px; }
@@ -1027,16 +1028,16 @@ pre .nh.first { margin-top: 0; }
   border: 1px solid var(--line); border-radius: 10px; background: var(--panel-2); }
 .prow.off { opacity: .65; } .prow.empty { display: block; }
 .pmain { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: baseline; min-width: 0; }
-.pmain .side { flex-basis: 100%; font-size: .8rem; }
+.pmain .side { flex-basis: 100%; font-size: .8rem; overflow-wrap: anywhere; }
 .tag { font-size: .7rem; padding: 1px 7px; border-radius: 999px; border: 1px solid var(--line-2); color: var(--muted); }
-.paddr { font-size: .8rem; color: var(--muted); }
+.paddr { font-size: .8rem; color: var(--muted); min-width: 0; overflow-wrap: anywhere; }
 .pright { display: flex; gap: 8px; align-items: center; }
 .pbadge { font-size: .74rem; padding: 2px 9px; border-radius: 999px; background: var(--line); color: var(--muted); }
 .pbadge.ok { background: rgba(80,180,110,.18); color: #8fd6a4; } .pbadge.bad { background: rgba(230,80,80,.2); color: #f19a9a; }
-.dlg { width: min(560px, calc(100vw - 32px)); max-height: calc(100vh - 48px); padding: 0; border: 1px solid var(--line-2);
+.dlg { width: min(560px, calc(100vw - 32px)); max-height: calc(100vh - 48px); max-height: calc(100dvh - 48px); padding: 0; border: 1px solid var(--line-2);
   border-radius: 14px; background: var(--panel); color: var(--text); }
 .dlg::backdrop { background: rgba(0,0,0,.55); }
-.dlg form { display: flex; flex-direction: column; max-height: calc(100vh - 50px); }
+.dlg form { display: flex; flex-direction: column; max-height: calc(100vh - 50px); max-height: calc(100dvh - 50px); }
 .dlg-head { display: flex; justify-content: space-between; gap: 12px; padding: 18px 20px 6px; }
 .dlg-head h3 { margin: 0 0 2px; font-size: 1.05rem; }
 .icon-x { font-size: 1.1rem; line-height: 1; padding: 2px 9px; }
@@ -1044,8 +1045,10 @@ pre .nh.first { margin-top: 0; }
 .fld { display: grid; gap: 6px; font-size: .86rem; } .fld .lbl { font-weight: 500; }
 .fld input[type=text], .fld input[type=password], .fld input[type=search] { width: 100%; min-width: 0; font: inherit; font-size: .86rem;
   color: var(--text); background: var(--panel-2); border: 1px solid var(--line-2); border-radius: 8px; padding: 7px 9px; }
-.fld input:focus { border-color: var(--accent); outline: none; }
-.fld .row { display: flex; gap: 8px; } .fld .row > input, .keybox { flex: 1; min-width: 0; }
+.fld input:focus { border-color: var(--accent); }
+/* .fld .row is not a job row: drop the job row's padding, hover and pointer */
+.fld .row { display: flex; gap: 8px; padding: 0; cursor: auto; } .fld .row:hover { background: none; }
+.fld .row > input, .keybox { flex: 1; min-width: 0; }
 .keybox { position: relative; display: flex; } .keybox input { padding-right: 62px; }
 .keybox .eye { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); font-size: .74rem; padding: 2px 8px; }
 .fld .link { justify-self: start; font-size: .78rem; }
@@ -1083,7 +1086,7 @@ pre .nh.first { margin-top: 0; }
 .add-model { display: flex; flex-wrap: wrap; gap: 8px 10px; align-items: center; margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--line); font-size: .86rem; }
 .add-model input { flex: 1 1 260px; min-width: 0; font-size: .82rem; color: var(--text); background: var(--panel-2); border: 1px solid var(--line-2);
   border-radius: 7px; padding: 5px 8px; }
-.add-model input:focus { border-color: var(--accent); outline: none; }
+.add-model input:focus { border-color: var(--accent); }
 .add-model .side { flex-basis: 100%; }
 .step-why { font-size: .76rem; color: var(--muted); }
 .step-ctl { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font-size: .8rem; }
@@ -1136,6 +1139,7 @@ pre .nh.first { margin-top: 0; }
 .fresh::before { content: ""; display: inline-block; width: 7px; height: 7px; margin-right: 7px; border-radius: 50%;
   background: var(--ok); vertical-align: 1px; }
 .fresh.stale::before { background: var(--bad); }
+.fresh.loading::before { background: var(--faint); }
 
 main.single { display: block; max-width: 1240px; }
 main[hidden] { display: none; }
@@ -1180,6 +1184,7 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
 .st-act #act { flex: 1; display: flex; flex-direction: column; }
 .st-act .chart { flex: 1; grid-template-rows: minmax(170px, 1fr) auto; }
 .st-act .chart .y, .st-act .chart .plot { height: auto; }
+.st-act .chart .y { line-height: 14px; margin: -7px 0; }   /* half a label above and below: the numbers centre on the lines */
 .box-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
 .chart { display: grid; grid-template-columns: 34px minmax(0, 1fr); gap: 0 8px; margin-top: 8px; }
 .right .long { color: var(--accent-text); }
@@ -1248,7 +1253,7 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
     <a href="#" data-view="queue">Queue</a><a href="#stats" data-view="stats">Stats</a><a href="#notices" data-view="notices">Notices<span class="nbadge" id="nbadge" hidden></span></a><a href="#settings" data-view="settings">Settings</a><a href="#help" data-view="help">Help</a>
   </nav>
   <div class="servers" id="servers"></div>
-  <div class="fresh" id="fresh">Loading…</div>
+  <div class="fresh loading" id="fresh">Loading…</div>
   <div id="sr" class="sr-only" aria-live="polite"></div>
 </div></header>
 <div id="banner" class="banner" role="alert" hidden></div>
@@ -1277,7 +1282,7 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
       </details>
     </div>
     <div class="box pc" id="pc-box" hidden>
-      <h2>This PC <button class="info" type="button" data-tip="Memory in use, graphics card memory (VRAM), CPU busy, and pressure: the share of the last 10 seconds in which some program had to wait for the CPU or for memory. Pressure above a few percent means the PC is short of it, and local models slow down." aria-label="About This PC: memory in use, VRAM, CPU busy, and pressure (time programs waited for CPU or memory in the last 10 seconds)."><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M8 7.2v4M8 4.9v.1"/></svg></button></h2>
+      <h2>This PC <button class="info" type="button" data-tip="Memory in use, graphics card memory (VRAM), CPU busy, and pressure: the share of the last 10 seconds in which some program had to wait for the CPU or for memory. Pressure above a few percent means the PC is short of it, and local models slow down. Pressure bars are drawn four times larger, so a full bar means 25%." aria-label="About This PC: memory in use, VRAM, CPU busy, and pressure (time programs waited for CPU or memory in the last 10 seconds). Pressure bars are drawn four times larger: a full bar means 25%."><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M8 7.2v4M8 4.9v.1"/></svg></button></h2>
       <div class="bars" id="pc-bars"></div>
     </div>
     <div class="box">
@@ -1521,7 +1526,8 @@ function renderServers() {
   if (data.settings && !data.settings.pc) extra.push("queue off");
   if (state !== lastStrataState) { if (lastStrataState !== null) $("sr").textContent = "Strata: " + state; lastStrataState = state; }
   box.append(el("div", {class: cls,
-      title: "Strata: the shared local model server on this PC (one model, one answer at a time). " +
+      title: "Now: " + [state].concat(extra).join(" · ") + ". " +
+        "Strata: the shared local model server on this PC (one model, one answer at a time). " +
         (g ? "Its turns go through strata-gate, so everyone else waits. " : "") + (data.detail || "")},
     el("span", {class: "dot"}), "Strata", el("span", {class: "sep"}), el("span", {class: "state", text: state}),
     extra.length ? el("span", {class: "c", text: extra.join(" · ")}) : null,
@@ -1547,7 +1553,8 @@ function renderServers() {
   }
   box.append(cloudChip());
   if (data.model_id && !data.loaded_key)
-    box.append(el("div", {class: "srv"}, "Not in the lab data: only jobs with an unclear task run"));
+    box.append(el("div", {class: "srv", title: "The loaded model is not in the lab data: only jobs with an unclear task run"},
+      el("span", {class: "c", text: "Not in the lab data: only jobs with an unclear task run"})));
 }
 
 const PROVIDER = {nvidia: "NVIDIA", openrouter: "OpenRouter", codex: "Codex", opencode: "OpenCode"};
@@ -1566,7 +1573,7 @@ function cloudChip() {
   else if (!next) { cls += " down"; state = "every model sitting out"; }
   else { cls += " free"; state = "idle"; }
   return el("div", {class: cls,
-      title: "The cloud: jobs whose sender allowed it (cloud_ok) go here when no local model fits or they have waited as long as Settings says. " +
+      title: "Now: " + state + ". " + "The cloud: jobs whose sender allowed it (cloud_ok) go here when no local model fits or they have waited as long as Settings says. " +
         (limit === 0 ? "Turned off under Limits. " : limit ? "Up to " + limit + " at once (Limits). " : "") +
         (next ? "Tried first: " + next + ". " : "") +
         (running.length ? "Running now: " + running.map(j => j.description).join("; ") + ". " : "") +
@@ -1608,8 +1615,8 @@ function renderFilters() {
       ...items.map(v => el("option", {value: v, text: v, selected: filt[k] === v ? "" : null}))));
   box.replaceChildren(pick("who", "From", "every caller", whos, "from one caller"),
     pick("status", "Status", "any", statuses, "with one status"),
-    filt.who || filt.status ? el("button", {class: "link", type: "button", "data-k": "filter:clear", text: "Clear filter",
-      onclick: () => { filt = {who: "", status: ""}; render(true); }}) : null);
+    ...(filt.who || filt.status ? [el("button", {class: "link", type: "button", "data-k": "filter:clear", text: "Clear filter",
+      onclick: () => { filt = {who: "", status: ""}; render(true); }})] : []));
 }
 const filtered = (j) => (!filt.who || shortWho(j.who) === filt.who) && (!filt.status || j.status === filt.status);
 
@@ -2638,6 +2645,7 @@ function renderNotices() {
     n.detail ? el("div", {class: "n-detail", text: n.detail}) : null,
     el("div", {class: "n-fix"}, n.dismissed ? "Dismissed." : noticeFix(n),
       n.dismissed ? null : el("button", {class: "link", type: "button", text: "Dismiss", "data-k": "n-" + n.id,
+        "aria-label": "Dismiss: " + nName(n) + " " + NOTICE_TITLE[n.kind],
         onclick: () => postNotices({ids: [n.id], dismiss: true})}))));
   // Looking at the page counts as seeing them.
   const unseen = openNotices().filter(n => !n.seen).map(n => n.id), key = unseen.join();
@@ -2645,23 +2653,31 @@ function renderNotices() {
 }
 $("n-clear").addEventListener("click", () => postNotices({dismiss: true}));
 // The popup: a sign-in or limit problem nobody has seen yet. One at a time, newest first.
-let popFor = null;
+let popFor = null, popBack = null;      // popBack: what had focus before the popup took it
+function hidePop() {
+  const pop = $("pop"), had = pop.contains(document.activeElement), back = popBack;
+  pop.hidden = true; popBack = null;
+  if (!had || !back) return;
+  // The page redraws every few seconds: find the same control again by its data-k if the old one is gone.
+  const n = back.isConnected ? back : back.dataset && back.dataset.k ? document.querySelector('[data-k="' + CSS.escape(back.dataset.k) + '"]') : null;
+  if (n) n.focus({preventScroll: true});
+}
 function renderPop() {
   const n = view === "notices" ? null : openNotices().find(n => !n.seen && (n.kind === "login" || n.kind === "limit"));
   const pop = $("pop");
-  if (!n) { pop.hidden = true; popFor = null; return; }
+  if (!n) { hidePop(); popFor = null; return; }
   if (popFor === n.id + n.last) return;
   popFor = n.id + n.last;
   $("pop-t").textContent = nName(n) + " " + NOTICE_TITLE[n.kind];
   $("pop-d").textContent = noticeFix(n);
   const wasHidden = pop.hidden;
   pop.hidden = false;
-  if (wasHidden) $("pop-ok").focus({preventScroll: true});
+  if (wasHidden) { popBack = document.activeElement !== document.body ? document.activeElement : null; $("pop-ok").focus({preventScroll: true}); }
 }
-$("pop-see").addEventListener("click", () => { $("pop").hidden = true; location.hash = "notices"; });
+$("pop-see").addEventListener("click", () => { $("pop").hidden = true; popBack = null; location.hash = "notices"; });
 $("pop-ok").addEventListener("click", () => {
   const n = openNotices().find(n => n.id + n.last === popFor);
-  $("pop").hidden = true;
+  hidePop();
   if (n) postNotices({ids: [n.id]});
 });
 window.addEventListener("hashchange", () => { hideTip(); fromHash(); openIds.clear(); if (data) render(true); scrollTo(0, 0); });
@@ -2904,6 +2920,7 @@ async function refresh() {
 function tick() {
   const f = $("fresh");
   if (!lastOk) return;
+  f.classList.remove("loading");
   const s = Math.round((Date.now() - lastOk) / 1000);
   f.textContent = s < 2 ? "Live · just now" : s > 15 ? "No update for " + s + " s, retrying" : "Live · " + s + " s ago";
   f.dataset.tip = s > 15 ? "The page can't reach the dashboard server. Check that model-router-dashboard is running."
