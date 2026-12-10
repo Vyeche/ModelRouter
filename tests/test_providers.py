@@ -323,8 +323,10 @@ class ProviderLane(unittest.TestCase):
 
     def test_off_by_default_and_only_after_a_wait(self):
         pf, now = bq.provider_for, 1000.0 + bq.PROVIDER_AFTER_S
-        off = dict(self.LM, jobs=False)
-        self.assertIsNone(pf(self.job(), [off], set(), now, False))             # not ticked: never
+        self.assertIsNone(pf(self.job(), [self.LM], set(), now, False, False))  # Spare servers off: never
+        self.assertIsNone(pf(self.job(fits={}), [self.LM], set(), now, False, False))
+        self.assertFalse(bq.provider_could_take(self.job(fits={}), [self.LM], False))
+        self.assertEqual(pf(self.job(), [dict(self.LM, jobs=False)], set(), now, False), ("lm", "qwen-7b"))  # old tick: ignored
         self.assertIsNone(pf(self.job(), [dict(self.LM, on=False)], set(), now, False))
         self.assertIsNone(pf(self.job(), [dict(self.LM, models=[])], set(), now, False))
         self.assertIsNone(pf(self.job(), [dict(self.LM, kind="cloud")], set(), now, False))
@@ -364,16 +366,19 @@ class ProviderLane(unittest.TestCase):
         self.assertIsNone(pf(j, [self.HERE, self.LM], {"lm"}, 1000.0, False))      # busy: it waits for that one only
         self.assertIsNone(pf(j, [dict(self.LM, models=["qwen-7b"])], set(), 1000.0, False))   # no longer listed
         self.assertIsNone(pf(j, [self.HERE], set(), 1000.0, False))                # removed
-        self.assertIn("LM Studio (an added server) to be free", bq.waiting_for(j, {"models": {}}, dict(bq.SETTINGS_DEFAULTS), provs=[self.LM]))
+        qs = dict(bq.SETTINGS_DEFAULTS, spare=True)
+        self.assertIn("LM Studio (an added server) to be free", bq.waiting_for(j, {"models": {}}, qs, provs=[self.LM]))
+        self.assertIsNone(pf(j, [self.LM], set(), 1000.0, False, False))          # Spare servers off: it waits
+        self.assertIn(bq.SPARE_OFF, bq.waiting_for(j, {"models": {}}, dict(bq.SETTINGS_DEFAULTS), provs=[self.LM]))
 
     def test_waiting_for_says_when_an_added_server_may_take_it(self):
-        qs = dict(bq.SETTINGS_DEFAULTS)
+        qs = dict(bq.SETTINGS_DEFAULTS, spare=True)
         self.assertIn("; or LM Studio (an added server) after 1 min",
                       bq.waiting_for(self.job(fits=None), {"models": {}}, qs, provs=[self.LM]))
         self.assertIn("; or LM Studio (an added server) when it's free",
                       bq.waiting_for(self.job(fits={}), {"models": {}}, qs, provs=[self.LM]))
-        self.assertNotIn("added server", bq.waiting_for(self.job(fits=None), {"models": {}}, qs,
-                                                        provs=[dict(self.LM, jobs=False)]))
+        self.assertNotIn("added server", bq.waiting_for(self.job(fits=None), {"models": {}}, dict(qs, spare=False),
+                                                        provs=[self.LM]))
         self.assertNotIn("added server", bq.waiting_for(self.job(fits={}, task="review", cloud_ok=False), {"models": {}},
                                                         qs, provs=[self.LM]))
 
@@ -406,21 +411,21 @@ class ProviderLane(unittest.TestCase):
         self.assertEqual(v["prov_first"], ["prov-lm/llama-3b", "prov-here/phi-4"])
         v["fits"] = {"iq3s": True}                       # even when a local model fits
         self.assertEqual(bq.provider_for(v, provs, set(), 1000.0, False), ("lm", "llama-3b"))
-        self.assertIsNone(bq.provider_for(v, provs, {"lm"}, 1000.0, False))   # LM Studio busy; phi-4's server is unticked
+        self.assertEqual(bq.provider_for(v, provs, {"lm"}, 1000.0, False), ("here", "phi-4"))   # LM Studio busy: the next
         off = dict(v, prov_on=[], prov_first=[])         # every added server's model switched off: never
         self.assertIsNone(bq.provider_for(off, provs, set(), 1000.0 + bq.PROVIDER_AFTER_S, False))
         self.assertFalse(bq.provider_could_take(off, provs))
         later = dict(v, prov_first=[])                   # after this PC's models: only once it waited 60 s
         self.assertIsNone(bq.provider_for(later, provs, set(), 1000.0, False))
         self.assertEqual(bq.provider_for(later, provs, set(), 1000.0 + bq.PROVIDER_AFTER_S, False), ("lm", "llama-3b"))
-        self.assertIn("LM Studio (an added server) when it's free",
-                      bq.waiting_for(v, policy, qs, provs=provs))
+        self.assertIn("LM Studio, On this PC (an added server) when it's free",
+                      bq.waiting_for(v, policy, dict(qs, spare=True), provs=provs))
 
     def test_local_only_does_not_block_added_servers(self):
         # Local only (the top bar's privacy switch) keeps jobs off the cloud; an added server is on this PC or the
         # home network, so it may still take them. provider_for takes no queue settings at all, and waiting_for
         # still offers it while Local only is on.
-        qs = dict(bq.SETTINGS_DEFAULTS, local_only=True)
+        qs = dict(bq.SETTINGS_DEFAULTS, local_only=True, spare=True)
         self.assertEqual(bq.cloud_cap(qs), 0)
         self.assertEqual(bq.provider_for(self.job(fits={}, cloud_ok=True), [self.LM], set(), 1000.0, False),
                          ("lm", "qwen-7b"))

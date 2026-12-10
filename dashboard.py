@@ -1110,7 +1110,6 @@ pre .nh.first { margin-top: 0; }
 .mlist { list-style: none; margin: 0; padding: 4px; border: 1px solid var(--line); border-radius: 8px; max-height: 190px; overflow: auto; }
 .mlist li { padding: 4px 6px; } .mlist label { display: flex; gap: 8px; align-items: center; font-size: .82rem; cursor: pointer; }
 .mlist .mempty { padding: 14px; text-align: center; }
-.pd-jobs { display: flex; gap: 8px; align-items: center; cursor: pointer; } .pd-jobs input { accent-color: var(--accent); }
 .pd-msg { margin: 0; min-height: 1.2em; font-size: .82rem; }
 .bad-t { color: #f19a9a; } .ok-t { color: #8fd6a4; }
 .dlg-foot { display: flex; gap: 8px; align-items: center; padding: 12px 20px 18px; border-top: 1px solid var(--line); }
@@ -1334,6 +1333,8 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
   <div class="servers" id="servers"></div>
   <button class="lonly" id="local-only" type="button" aria-pressed="false" hidden
     data-tip="Privacy switch. While it's on, nothing goes to the cloud, whatever a job allows: jobs run on this PC and the home network only, and jobs that need the cloud (code reviews, jobs no local model fits) wait until it's off. A cloud call already under way finishes (its prompt has already gone); the job stops before trying another model."><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3" y="7" width="10" height="7" rx="1.5"/><path class="shackle" d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/></svg><span id="local-only-t">Local only</span></button>
+  <button class="lonly spare" id="spare" type="button" aria-pressed="false" hidden
+    data-tip="Spare servers. While it's on, the servers you added under Settings, Providers that are on this PC or your network (LM Studio, a phone running a local model) help the queue like the Ollama box: each takes one chat or code job at a time while it's idle, with the model you listed for it, and never gets code reviews, tools jobs or images. Off, no job goes to them."><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="2.5" width="11" height="4.5" rx="1"/><rect x="2.5" y="9" width="11" height="4.5" rx="1"/><path d="M5 4.75h.01M5 11.25h.01"/></svg><span id="spare-t">Spare servers</span></button>
   <div class="fresh loading" id="fresh">Loading…</div>
   <div id="sr" class="sr-only" aria-live="polite"></div>
 </div></header>
@@ -1374,6 +1375,8 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
         <select id="lim-pc" data-k="pc"><option value="1">1 at a time</option><option value="0">Off</option></select>
         <label for="lim-ollama" id="lim-ollama-l" hidden>Ollama box</label>
         <select id="lim-ollama" data-k="ollama" hidden><option value="1">1 at a time</option><option value="0">Off</option></select>
+        <label for="lim-spare" id="lim-spare-l" hidden>Spare servers <span class="faint-note" id="lim-spare-n"></span></label>
+        <select id="lim-spare" data-k="spare" hidden><option value="1">1 each</option><option value="0">Off</option></select>
         <label for="lim-wait">Wait per cloud model <a class="faint-note" href="#settings">chain</a></label>
         <select id="lim-wait" data-k="cloud_wait"><option value="120">2 min</option><option value="180">3 min</option><option value="300">5 min</option><option value="600">10 min</option></select>
       </div>
@@ -1445,10 +1448,9 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
             <button class="btn" type="button" id="pd-madd">Add</button></div>
           <input id="pd-search" type="search" autocomplete="off" placeholder="Search available models…" aria-label="Search available models">
           <ul class="mlist" id="pd-mlist"></ul></div>
-        <div class="fld" id="pd-jobs-f"><label class="pd-jobs"><input id="pd-jobs" type="checkbox"> <b>Give it queue jobs</b></label>
-          <span class="side" id="pd-jobs-hint">It takes chat and code jobs only when this PC is busy or no local model fits them,
-            one at a time, with the first model you chose. Never code reviews, tools jobs or images, and the queue never
-            loads or switches a model on it.</span></div>
+        <p class="side" id="pd-jobs-f">On this PC or your network, it helps the queue while <b>Spare servers</b> (top bar) is on:
+          one chat or code job at a time, with the first model you chose. Never code reviews, tools jobs or images, and the
+          queue never loads or switches a model on it.</p>
         <p class="pd-msg" id="pd-msg" role="status"></p>
       </div>
       <div class="dlg-foot"><button class="btn danger" type="button" id="pd-rm" hidden>Remove provider</button>
@@ -1608,8 +1610,22 @@ $("local-only").addEventListener("click", () => {
   data.settings.local_only = on; renderLocalOnly();             // show it at once; the save confirms it
   saveSettings({local_only: on}, on ? "Local only on: nothing goes to the cloud" : "Local only off: the cloud is allowed again");
 });
+const spareServers = () => (data.providers || []).filter(p => p.on && p.kind === "local" && p.models.length);
+function renderSpare() {
+  const b = $("spare"), on = !!(data.settings && data.settings.spare);
+  b.hidden = !data.settings || !spareServers().length;     // nothing to switch until a server on this PC or the network is added
+  b.setAttribute("aria-pressed", on ? "true" : "false");
+  $("spare-t").textContent = on ? "Spare servers: on" : "Spare servers";
+  b.setAttribute("aria-label", on ? "Spare servers is on: your added servers take idle chat and code jobs. Press to stop."
+    : "Spare servers: press to let your added servers take chat and code jobs while they're idle");
+}
+$("spare").addEventListener("click", () => {
+  const on = !(data.settings && data.settings.spare);
+  data.settings.spare = on; renderSpare(); renderServers();
+  saveSettings({spare: on}, on ? "Spare servers on: added servers take idle chat and code jobs" : "Spare servers off: no jobs go to added servers");
+});
 function renderServers() {
-  renderLocalOnly();
+  renderLocalOnly(); renderSpare();
   const box = $("servers"); box.replaceChildren();
   const strataOn = data.server === "strata", lemonOn = data.server === "lemonade";
   const st = data.strata, g = data.gate;
@@ -1671,14 +1687,15 @@ const PROV_CHIPS_MAX = 2;   // more added servers than this share one chip in th
 function provState(p) {
   // An added server now: [state, its running job or null, whether it takes queue jobs].
   const job = data.jobs.find(j => j.status === "running" && j.ran_on && j.ran_on.server === "provider" && j.ran_on.provider === p.id) || null;
-  const takes = !!(p.on && p.jobs && p.kind === "local");
-  return [job ? "working" : !p.on ? "switched off" : p.status === false ? "not answering" : !takes ? "no queue jobs" : "idle", job, takes];
+  const spare = !!(data.settings && data.settings.spare), takes = !!(p.on && spare && p.kind === "local" && p.models.length);
+  return [job ? "working" : !p.on ? "switched off" : p.status === false ? "not answering" :
+    p.kind !== "local" ? "cloud, not used" : !spare ? "spare: off" : !takes ? "no model chosen" : "idle", job, takes];
 }
 function providersChip(ps) {
   // Many added servers: one chip, "Added servers · 1 working · 2 idle", each listed in its tip; it opens Settings.
   const states = ps.map(p => [p, ...provState(p)]), count = {};
   for (const [, st] of states) count[st] = (count[st] || 0) + 1;
-  const order = ["working", "idle", "not answering", "no queue jobs", "switched off"];
+  const order = ["working", "idle", "not answering", "spare: off", "no model chosen", "cloud, not used", "switched off"];
   const summary = order.filter(st => count[st]).map(st => count[st] + " " + st).join(" · ");
   const cls = count.working ? "busy" : count.idle ? "free" : "down";
   return el("a", {class: "srv " + cls, href: "#settings", "data-k": "prov-chips",
@@ -1690,7 +1707,8 @@ function providerChip(p) {
   const [state, job, takes] = provState(p);
   const what = !p.on ? " It's switched off on the Settings page." :
     p.kind !== "local" ? " It's a cloud server: the queue doesn't send it jobs." :
-    !p.jobs ? " It doesn't take queue jobs: tick \"Give it queue jobs\" under Settings, Providers." :
+    !(data.settings && data.settings.spare) ? " It takes no queue jobs while Spare servers (top bar) is off." :
+    !p.models.length ? " Choose a model for it under Settings, Providers." :
     " It takes chat and code jobs, one at a time: at once when it comes before this PC's models in a local order (Settings), " +
     "else when this PC is busy or no local model fits. It never gets code reviews, tools jobs or images.";
   return el("div", {class: "srv " + (job ? "busy" : !takes || p.status === false ? "down" : "free"), "data-k": "prov-chip:" + p.id,
@@ -1800,7 +1818,7 @@ function modelChoice(j) {
   const isCloud = (m) => clouds.includes(m);
   // Added servers that take queue jobs: chat and code jobs only (and jobs of no clear task), text only.
   const provs = (j.tools_job || j.has_images || !["chat", "code", null, undefined].includes(j.task)) ? [] :
-    (data.providers || []).filter(p => p.jobs && p.on && p.kind === "local").flatMap(p => p.models.map(m => ({value: "prov-" + p.id + "/" + m, m, name: p.name})));
+    spareServers().flatMap(p => p.models.map(m => ({value: "prov-" + p.id + "/" + m, m, name: p.name})));
   const sel = el("select", {"data-k": "model:" + j.id, "aria-label": "Model for this job's next try",
       onchange: (ev) => { p.model = ev.target.value; render(true); }},
     el("option", {value: "", text: "Automatic (lab picks and the chains)", selected: !p.model ? "" : null}),
@@ -1809,7 +1827,7 @@ function modelChoice(j) {
         selected: p.model === e.model ? "" : null}))) : null,
     clouds.length ? el("optgroup", {label: "Cloud (that model first, then the chain)"},
       ...clouds.map(m => el("option", {value: m, text: m.split("/").pop() + " · " + (PROVIDER[m.split("/")[0]] || m.split("/")[0]), selected: p.model === m ? "" : null}))) : null,
-    provs.length ? el("optgroup", {label: "Added servers (that server only, as soon as it's free)"},
+    provs.length ? el("optgroup", {label: "Added servers (that server only, when it's free" + (data.settings && data.settings.spare ? ")" : "; needs Spare servers on)")},
       ...provs.map(o => el("option", {value: o.value, text: o.m + " · " + o.name, selected: p.model === o.value ? "" : null}))) : null);
   const needCloud = isCloud(p.model) && !j.cloud_ok, picked = locals.find(e => e.model === p.model);
   const waitNote = picked && picked.tag !== "loaded now" && p.model !== cur ? el("p", {class: "note",
@@ -2226,7 +2244,7 @@ function renderLimits() {
     for (let n = 0; n <= data.cloud_max; n++)
       cloud.append(el("option", {value: String(n), text: n === 0 ? "Off" : n === 1 ? "1 at a time" : n + " at once"}));
   }
-  const want = {cloud_parallel: String(s.cloud_parallel), pc: s.pc ? "1" : "0", ollama: s.ollama ? "1" : "0",
+  const want = {cloud_parallel: String(s.cloud_parallel), pc: s.pc ? "1" : "0", ollama: s.ollama ? "1" : "0", spare: s.spare ? "1" : "0",
     cloud_wait: String(s.cloud_wait), codex: s.codex ? "1" : "0", opencode: s.opencode ? "1" : "0"};
   for (const sel of document.querySelectorAll(".limits select")) {
     if (sel === document.activeElement || sel.disabled) continue;    // don't move a control someone is using
@@ -2234,6 +2252,9 @@ function renderLimits() {
     sel.classList.toggle("off", sel.value === "0");
   }
   $("lim-ollama").hidden = $("lim-ollama-l").hidden = !data.nas;
+  const spares = spareServers();          // the row appears once a server on this PC or the home network is added
+  $("lim-spare").hidden = $("lim-spare-l").hidden = !spares.length;
+  $("lim-spare-n").textContent = spares.map(p => p.name).slice(0, 2).join(", ") + (spares.length > 2 ? " …" : "");
   const ollamaOn = !!data.nas && s.ollama;
   let note = "";
   if (!s.pc && !s.cloud_parallel && !ollamaOn) note = "Everything is off: new jobs wait until you turn something back on (up to 12 hours).";
@@ -2512,7 +2533,7 @@ function renderProviders() {
     ul.append(el("li", {class: "prow" + (p.on ? "" : " off")},
       el("div", {class: "pmain"}, el("b", {text: p.name}), el("span", {class: "tag", text: p.kind === "cloud" ? "cloud" : "local"}),
         el("span", {class: "side", text: (p.models.length ? p.models.length + " model" + (p.models.length > 1 ? "s" : "") + ": " + p.models.slice(0, 3).join(", ") + (p.models.length > 3 ? " …" : "") : "no models chosen") +
-          (p.on ? "" : " · switched off") + (p.jobs ? " · takes queue jobs" : "") + (p.status === false && p.why ? " · " + p.why : "")})),
+          (p.on ? "" : " · switched off") + (p.kind === "local" && p.on && data.settings && data.settings.spare ? " · takes idle queue jobs" : "") + (p.status === false && p.why ? " · " + p.why : "")})),
       el("span", {class: "mono paddr", text: new URL(p.base_url).host}),
       el("span", {class: "pright"}, el("span", {class: "pbadge " + badge[0], text: badge[1]}),
         el("button", {class: "btn", type: "button", "data-k": "pedit:" + p.id, text: "Configure", onclick: () => openProv(p)}))));
@@ -2536,11 +2557,9 @@ function pdKind() {
   // Queue jobs: only a server on this PC, the home network or Tailscale (the saver refuses it for a cloud one too).
   const jobsOk = k === "local";
   $("pd-jobs-f").hidden = !!(pd && pd.builtin) || !jobsOk;
-  $("pd-jobs").disabled = !jobsOk;
 }
 function openProv(p, builtin) {
   pd = {id: p ? p.id : null, builtin: builtin || null, models: new Set(p ? p.models : []), found: p ? (p.found || []) : [], keySet: p ? p.key_set : false, clear: false, armed: false};
-  $("pd-jobs").checked = !!(p && p.jobs);
   const b = !!builtin;
   $("pd-title").textContent = b ? "Change " + (builtin.id === "ollama" ? "the Ollama box" : builtin.name) + "'s address" : p ? "Configure " + p.name : "Add a provider";
   $("pd-sub").textContent = !b ? "Enter its address and choose which models to use." :
@@ -2595,8 +2614,7 @@ $("pd-form").addEventListener("submit", async (ev) => {
   try {
     if (pd.builtin) await postProv({action: pd.builtin.id, url: $("pd-url").value.trim()});
     else await postProv({action: "save", provider: {id: pd.id || undefined, name: $("pd-name").value.trim(), base_url: $("pd-url").value.trim(),
-      api_key: $("pd-key").value.trim() || undefined, clear_key: pd.clear || undefined, models: [...pd.models], on: true,
-      jobs: urlKind($("pd-url").value.trim()) === "local" && $("pd-jobs").checked}});
+      api_key: $("pd-key").value.trim() || undefined, clear_key: pd.clear || undefined, models: [...pd.models], on: true}});
     $("prov-dlg").close(); refresh();
   } catch (e) { pdMsg(e.message, true); }
 });
@@ -2633,7 +2651,7 @@ function renderLocal() {
       el("div", {class: "step-top"}, el("span", {class: "grip", "aria-hidden": "true"}),
         el("span", {class: "prov", text: added ? e.name || "Added server" : SERVER_NAME[e.server] || e.server || "local"}), el("span", {class: "n", text: String(i + 1)})),
       el("div", {class: "mono step-label", text: label}),
-      el("div", {class: "step-rec", text: added ? (e.ready ? "Added server" : "Added server · not taking queue jobs (Providers)") :
+      el("div", {class: "step-rec", text: added ? "Added server" + (!e.ready ? " · switched off" : data.settings && data.settings.spare ? "" : " · Spare servers is off") :
         (e.score ? e.score + " (AI Model Lab)" : "") + (loaded ? (e.score ? " · " : "") + "loaded now" : "")}),
       el("div", {class: "step-ctl"},
         el("label", {class: "sw"}, el("input", {type: "checkbox", "data-k": "lon:" + name, checked: e.on ? "" : null, "aria-label": "Allow " + name,

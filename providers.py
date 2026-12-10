@@ -7,8 +7,9 @@ form:
 - local: http(s) to this PC, a home-network address or a Tailscale address (an IP, or localhost);
 - cloud: anything else, and then https only. A cloud provider only ever gets jobs whose sender allowed the cloud.
 
-A local provider may also take queue jobs, if the person ticks "Give it queue jobs" (`jobs`, off by default): chat and
-code jobs only, one at a time, with the first model in its list (chat() never asks it to load or switch a model).
+A local provider may also take queue jobs while the queue's Spare servers switch is on (batch_queue: setting "spare",
+off by default): chat and code jobs only, one at a time, with the first model in its list (chat() never asks it to
+load or switch a model). The older per-provider `jobs` tick is kept in config.json but no longer used.
 
 Built-in servers are not providers here: Strata's address belongs to strata-gate (every Strata use goes through it)
 and Lemonade is started by the queue's own turn on this PC, so a provider at their address, or at the Ollama box's,

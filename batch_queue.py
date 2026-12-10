@@ -452,7 +452,7 @@ CLOUD_WAITS = (120, 180, 300, 600)  # how long the dashboard lets one cloud mode
 SETTINGS_DEFAULTS = {"cloud_parallel": CLOUD_PARALLEL, "pc": True, "ollama": True, "codex": False, "opencode": False,
                      "cloud_wait": CLOUD_TIMEOUT, "chains": {}, "models": [], "local": {}, "cloud_after": CLOUD_AFTER_S,
                      "cloud_spread": True, "cloud_rounds": 3, "cloud_spill": 3, "cloud_ctx": {},
-                     "local_only": False}
+                     "local_only": False, "spare": False}
 CLOUD_ROUNDS = (0, 1, 2, 3, 5, 10)    # times the whole cloud chain is tried for one job; 0 = no limit
 CLOUD_AFTERS = (0, 60, 120, 300, 600, 900)     # how long a job that allows the cloud waits for a local model first
 CLOUD_CTXS = (8192, 16384, 32768, 65536, 131072, 262144, 1048576)   # the Settings page's context sizes to pick from
@@ -565,7 +565,7 @@ def queue_settings():
     c = saved.get("cloud_parallel")
     if isinstance(c, int) and not isinstance(c, bool) and 0 <= c <= CLOUD_MAX:
         s["cloud_parallel"] = c
-    for k in ("pc", "ollama", "codex", "opencode", "cloud_spread", "local_only"):
+    for k in ("pc", "ollama", "codex", "opencode", "cloud_spread", "local_only", "spare"):
         if isinstance(saved.get(k), bool):
             s[k] = saved[k]
     r = saved.get("cloud_rounds")
@@ -605,7 +605,7 @@ SETTING_NAMES = {"cloud_parallel": "Cloud jobs at once", "pc": "This PC's lane",
                  "cloud_after": "Wait before the cloud", "cloud_spill": "Going to the cloud sooner",
                  "cloud_spread": "Spreading cloud jobs", "cloud_rounds": "Cloud retries", "models": "Added cloud models",
                  "chains": "Cloud chains", "local": "Local model order", "cloud_ctx": "Cloud context sizes",
-                 "local_only": "Local only (privacy)"}
+                 "local_only": "Local only (privacy)", "spare": "Spare servers"}
 
 
 def _history_path():
@@ -697,7 +697,7 @@ def _change_settings(changes):
         if k == "cloud_parallel":
             if isinstance(v, bool) or not isinstance(v, int) or not 0 <= v <= CLOUD_MAX:
                 raise ValueError(f"cloud jobs at once must be a whole number from 0 to {CLOUD_MAX}")
-        elif k in ("pc", "ollama", "codex", "opencode", "cloud_spread", "local_only"):
+        elif k in ("pc", "ollama", "codex", "opencode", "cloud_spread", "local_only", "spare"):
             if not isinstance(v, bool):
                 raise ValueError(f"{k} must be on or off")
         elif k == "chains":
@@ -824,9 +824,13 @@ def provider_job_ok(job):
 
 
 def provider_ready(p, model=None):
-    """A saved provider that may take queue jobs now: on, ticked for jobs, local, with model (or any model) listed."""
-    return bool(p.get("on") and p.get("jobs") and p.get("kind") == "local" and p.get("models")
+    """A saved provider that could take queue jobs: on, on this PC or the home network, with model (or any model)
+    listed. Whether added servers take jobs at all is the Spare servers switch (queue setting "spare")."""
+    return bool(p.get("on") and p.get("kind") == "local" and p.get("models")
                 and (model is None or model in p["models"]))
+
+
+SPARE_OFF = "Spare servers is off (top bar)"
 
 
 def provider_pick(job, provs):
@@ -838,15 +842,16 @@ def provider_pick(job, provs):
     return (p, str(ov.get("model") or "").split("/", 1)[-1]) if p else (None, None)
 
 
-def provider_for(job, provs, running, now, pc_busy):
+def provider_for(job, provs, running, now, pc_busy, spare=True):
     """Which added server takes this waiting job now: (provider id, model) or None.
     provs: prov.providers(); running: ids of providers with a job running (one at a time each); pc_busy: this PC's
     lane is busy, off or held, so a provider on this PC itself waits too (it shares the PC's lane and GPU).
     The job must suit an added server (provider_job_ok) and would otherwise wait: nothing local fits, or it has
     waited PROVIDER_AFTER_S without a local start. A job that named a provider model uses that one, at once.
     The model is the first in the provider's list (or the one named): never a load or a switch.
-    The caller checks parent_hold. Local only doesn't block it: these are on this PC or the home network."""
-    if job.get("status") != "waiting" or not provider_job_ok(job):
+    The caller checks parent_hold. Local only doesn't block it: these are on this PC or the home network.
+    spare: the Spare servers switch; off, no job goes to an added server (one that named it waits)."""
+    if not spare or job.get("status") != "waiting" or not provider_job_ok(job):
         return None
     if job.get("not_before", 0) > now or job.get("provider_not_before", 0) > now:
         return None
@@ -898,9 +903,9 @@ def provider_gone(job, picked, now):
     return {}
 
 
-def provider_could_take(job, provs):
+def provider_could_take(job, provs, spare=True):
     """Whether some added server could take this job later (for submit and waiting_for)."""
-    if not provider_job_ok(job):
+    if not spare or not provider_job_ok(job):
         return False
     picked = provider_pick(job, provs)
     if picked is not None:
@@ -908,10 +913,10 @@ def provider_could_take(job, provs):
     return bool(provider_choices(job, provs))
 
 
-def provider_wait_text(job, provs):
+def provider_wait_text(job, provs, spare=True):
     """What waiting_for adds for added servers, or ""."""
     picked = provider_pick(job, provs)
-    if picked is not None:
+    if picked is not None or not spare:
         return ""
     names = list(dict.fromkeys(p["name"] for p, _ in provider_choices(job, provs))) if provider_job_ok(job) else []
     if not names:
@@ -1057,9 +1062,10 @@ def waiting_for(job, policy, qs=None, short=False, provs=None):
         p, model = picked
         if not p:
             return "an added server that has been removed: choose another model on the dashboard"
+        if not qs.get("spare"):
+            return f"{p['name']} (an added server), but {SPARE_OFF}: turn it on to send this job there"
         return (f"{p['name']} (an added server) to be free, for {model}" if provider_ready(p, model) else
-                f"{p['name']} (an added server), which is switched off, no longer takes queue jobs, or no longer "
-                f"lists {model}")
+                f"{p['name']} (an added server), which is switched off or no longer lists {model}")
     fits = job.get("fits")
     if job.get("tools"):
         what = "Strata (any model: tools jobs run only there)"
@@ -1084,7 +1090,7 @@ def waiting_for(job, policy, qs=None, short=False, provs=None):
         what = " ".join(parts)
     if not qs["pc"]:
         what += " (this PC is turned off in the queue's settings)"
-    what += provider_wait_text(job, provs)
+    what += provider_wait_text(job, provs, qs.get("spare"))
     if job.get("cloud_ok") and not job.get("images"):
         what += ("; no cloud model is set up (config.json \"cloud\")" if not cloud_models(job.get("task"), policy, qs, job)
                  else ("; the cloud next" if not qs["cloud_after"] else f"; the cloud after {qs['cloud_after'] // 60} min"
@@ -1196,7 +1202,7 @@ def submit(prompt, who, think=False, yesno=False, files=(), images=(), max_token
         job.update(_model_change(job, str(model).strip(), False, policy, "its sender"))
         fits = job["fits"]
     provs = _providers()
-    if fits == {} and not (cloud_ok and not images) and not provider_could_take(job, provs):
+    if fits == {} and not (cloud_ok and not images) and not provider_could_take(job, provs, queue_settings()["spare"]):
         job.update(status="failed", finished=time.time(),
                    error=f"no lab-tested local model fits this {task} job" + (f" ({ctx} tokens)" if ctx else "")
                    + ("" if cloud_ok else "; submit with cloud_ok to let NVIDIA take it"))
@@ -1328,7 +1334,7 @@ def dispatch():
             def to_provider():
                 # An added server on the home network (or this PC): chat and code jobs that would otherwise wait.
                 nonlocal busy_local
-                pick = provider_for(job, provs, prov_busy, now, busy_local or gate_busy or not qs["pc"])
+                pick = provider_for(job, provs, prov_busy, now, busy_local or gate_busy or not qs["pc"], qs["spare"])
                 if not pick:
                     return False
                 p = next(x for x in provs if x["id"] == pick[0])
@@ -1716,9 +1722,11 @@ def run_provider(job, pid, model):
     """One job on an added server (Settings page, "Give it queue jobs"): its saved address and key, the model
     picked when it started, text only. Re-checks just before sending that the provider still takes jobs and lists
     that model: never a load or a switch, never a review, tools or images."""
+    if not queue_settings().get("spare"):
+        raise Retry(SPARE_OFF)                    # switched off since the job was handed over
     p = next((x for x in _providers() if x["id"] == pid), None)
     if not p or not provider_ready(p, model):
-        raise Retry("that added server is gone, switched off, no longer takes queue jobs or no longer lists " + model)
+        raise Retry("that added server is gone, switched off or no longer lists " + model)
     if not provider_job_ok(job):
         raise RuntimeError("this job can't go to an added server")      # never: provider_for prevents it
     g = gate()
