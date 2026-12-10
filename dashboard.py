@@ -447,12 +447,17 @@ def local_chains(policy):
     except (OSError, ValueError):
         lab = {"rows": []}
     known, qs, out = bq.local_models(policy, lab), bq.queue_settings(), {}
+    provs = bq._providers()
+    pm = bq.provider_models(provs)
     for t in bq.LOCAL_TASKS:
         labels = {}
         if t != "default":
             labels = {k: sc[2] for k, (r, sc) in mr.candidates(lab, policy, t)}
-        out[t] = [dict(e, server=known.get(e["model"]), score=labels.get(e["model"]))
-                  for e in bq.local_chain(t, policy, qs, lab)]
+        out[t] = []
+        for e in bq.local_chain(t, policy, qs, lab, provs):
+            p = pm.get(e["model"])
+            out[t].append(dict(e, server="provider", name=p.get("name"), ready=bq.provider_ready(p)) if p else
+                          dict(e, server=known.get(e["model"]), score=labels.get(e["model"])))
     return out
 
 
@@ -988,6 +993,7 @@ aside { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; align-c
 @media (prefers-reduced-motion: reduce) { .srv.busy .dot { animation: none; } }
 .srv.strata { color: var(--text); padding-right: 14px; }
 .srv { white-space: nowrap; min-width: 0; max-width: 100%; }
+a.srv { color: inherit; text-decoration: none; } a.srv:hover { border-color: var(--line-2); }
 .srv .state { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .srv .state { font-weight: 600; }
 .srv .c { color: var(--muted); font-variant-numeric: tabular-nums; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
@@ -1457,6 +1463,7 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
     <p class="side" id="local-sub"></p>
     <ol class="flow lflow" id="lflow" aria-label="Local models in order of preference"></ol>
     <div class="set-foot"><button class="btn" type="button" id="local-reset" data-k="local-reset">Use AI Model Lab's order</button>
+      <button class="btn" type="button" id="local-add" data-k="local-add">+ Add a server</button>
       <span class="side" id="local-note" role="status"></span></div>
   </section>
   <section class="box set-sec">
@@ -1650,7 +1657,9 @@ function renderServers() {
         nas.off ? el("span", {class: "c", text: "off"}) :
         name ? el("b", {text: shortModel(name), title: name}) : el("span", {class: "c", text: "no model"})));
   }
-  for (const p of (data.providers || []).filter(p => p.jobs && p.on)) box.append(providerChip(p));
+  const added = data.providers || [];
+  if (added.length > PROV_CHIPS_MAX) box.append(providersChip(added));       // many: one chip with counts, not a wall of them
+  else for (const p of added) box.append(providerChip(p));
   box.append(cloudChip());
   if (data.model_id && !data.loaded_key)
     box.append(el("div", {class: "srv", title: "The loaded model is not in the lab data: only jobs with an unclear task run"},
@@ -1658,13 +1667,34 @@ function renderServers() {
 }
 
 const PROVIDER = {nvidia: "NVIDIA", openrouter: "OpenRouter", codex: "Codex", opencode: "OpenCode"};
+const PROV_CHIPS_MAX = 2;   // more added servers than this share one chip in the top bar
+function provState(p) {
+  // An added server now: [state, its running job or null, whether it takes queue jobs].
+  const job = data.jobs.find(j => j.status === "running" && j.ran_on && j.ran_on.server === "provider" && j.ran_on.provider === p.id) || null;
+  const takes = !!(p.on && p.jobs && p.kind === "local");
+  return [job ? "working" : !p.on ? "switched off" : p.status === false ? "not answering" : !takes ? "no queue jobs" : "idle", job, takes];
+}
+function providersChip(ps) {
+  // Many added servers: one chip, "Added servers · 1 working · 2 idle", each listed in its tip; it opens Settings.
+  const states = ps.map(p => [p, ...provState(p)]), count = {};
+  for (const [, st] of states) count[st] = (count[st] || 0) + 1;
+  const order = ["working", "idle", "not answering", "no queue jobs", "switched off"];
+  const summary = order.filter(st => count[st]).map(st => count[st] + " " + st).join(" · ");
+  const cls = count.working ? "busy" : count.idle ? "free" : "down";
+  return el("a", {class: "srv " + cls, href: "#settings", "data-k": "prov-chips",
+      title: "Added servers (Settings page, Providers): " + states.map(([p, st, job]) => p.name + ": " + st + (job ? " (" + job.description + ")" : "")).join("; ") + "."},
+    el("span", {class: "dot"}), "Added servers", el("span", {class: "sep"}), el("span", {class: "state", text: summary}));
+}
 function providerChip(p) {
-  // An added server that takes queue jobs (Settings page): working on one, idle, or not answering its checks.
-  const job = data.jobs.find(j => j.status === "running" && j.ran_on && j.ran_on.server === "provider" && j.ran_on.provider === p.id);
-  const state = job ? "working" : p.status === false ? "not answering" : "idle";
-  return el("div", {class: "srv " + (job ? "busy" : p.status === false ? "down" : "free"), "data-k": "prov-chip:" + p.id,
-      title: "Now: " + state + ". " + p.name + ": an added server (Settings page). It takes chat and code jobs when this PC is busy " +
-        "or no local model fits, one at a time, with " + (p.models[0] || "its first model") + ". It never gets code reviews, tools jobs or images." +
+  // An added server (Settings page): working on a job, idle, not answering its checks, or not taking queue jobs.
+  const [state, job, takes] = provState(p);
+  const what = !p.on ? " It's switched off on the Settings page." :
+    p.kind !== "local" ? " It's a cloud server: the queue doesn't send it jobs." :
+    !p.jobs ? " It doesn't take queue jobs: tick \"Give it queue jobs\" under Settings, Providers." :
+    " It takes chat and code jobs, one at a time: at once when it comes before this PC's models in a local order (Settings), " +
+    "else when this PC is busy or no local model fits. It never gets code reviews, tools jobs or images.";
+  return el("div", {class: "srv " + (job ? "busy" : !takes || p.status === false ? "down" : "free"), "data-k": "prov-chip:" + p.id,
+      title: "Now: " + state + ". " + p.name + ": an added server (Settings page)." + what +
         (job ? " Running now: " + job.description + "." : "") + (p.status === false && p.why ? " Last check: " + p.why + "." : "")},
     el("span", {class: "dot"}), p.name, el("span", {class: "sep"}), el("span", {class: "state", text: state}));
 }
@@ -1764,7 +1794,7 @@ function modelChoice(j) {
   const open = OPEN.has(j.status), cur = (j.override || {}).model || "";
   const p = modelPick[j.id] || (modelPick[j.id] = {model: cur, cloud: false});
   // Loaded models first (they can run now), then Lemonade ones (a Lemonade turn loads them), then the rest.
-  const locals = ((data.local_chains || {}).default || []).filter(e => !(j.task === "review") && (!j.tools_job || e.server === "strata"))
+  const locals = ((data.local_chains || {}).default || []).filter(e => e.server !== "provider" && !(j.task === "review") && (!j.tools_job || e.server === "strata"))
     .map((e, i) => ({e, i, s: localStatus(e)})).sort((a, b) => a.s[0] - b.s[0] || a.i - b.i).map(x => Object.assign({}, x.e, {tag: x.s[1]}));
   const clouds = (j.tools_job || j.has_images) ? [] : (data.cloud_known || []);
   const isCloud = (m) => clouds.includes(m);
@@ -2533,6 +2563,7 @@ function openProv(p, builtin) {
 }
 function pdMsg(t, bad) { $("pd-msg").textContent = t; $("pd-msg").className = "pd-msg" + (bad ? " bad-t" : " ok-t"); }
 $("prov-add").addEventListener("click", () => openProv(null));
+$("local-add").addEventListener("click", () => openProv(null));   // same dialog: a server on this PC or the home network joins these lists
 $("pd-x").addEventListener("click", () => $("prov-dlg").close());
 $("pd-cancel").addEventListener("click", () => $("prov-dlg").close());
 $("prov-dlg").addEventListener("close", () => { pd = null; });
@@ -2587,19 +2618,23 @@ function renderLocal() {
   const own = (data.local_own || []).includes(localTask);
   $("local-sub").textContent = (localTask === "default" ? "Every local model AI Model Lab has tested. Used by job types without their own list. " :
     (own ? "" : "Same switches as Default until you change something here. ") + "The models AI Model Lab passes for " + TASK_NAME[localTask].toLowerCase() + " jobs. ") +
-    "Switch a model off to keep these jobs away from it. The order is a preference, not a fallback: a job runs on whichever allowed model is loaded, and the order picks which Lemonade model a batch loads. Reviews never run locally.";
+    "Switch a model off to keep these jobs away from it. The order is a preference, not a fallback: a job runs on whichever allowed model is loaded, and the order picks which Lemonade model a batch loads. Reviews never run locally." +
+    (["default", "chat", "code"].includes(localTask) ? " Servers you added under Providers are listed too: put one before every model on this PC and it takes these jobs at once; after, it takes the ones that waited a minute." : "");
   $("local-reset").hidden = !(data.local_own || []).includes(localTask);
+  $("local-add").hidden = !["default", "chat", "code"].includes(localTask);   // added servers take chat and code jobs only
   const flow = $("lflow"), c = localDraft || (data.local_chains || {})[localTask] || [];
   flow.replaceChildren();
   if (!c.length) flow.append(el("li", {class: "node", text: "AI Model Lab has no local model scores for this job type."}));
   c.forEach((e, i) => {
-    const name = e.model, loaded = e.model === data.loaded_key;
+    const name = e.model, loaded = e.model === data.loaded_key, added = e.server === "provider";
+    const label = added ? name.slice(name.indexOf("/") + 1) : name;
     if (i) flow.append(el("li", {class: "conn" + (e.on ? "" : " skip"), "aria-hidden": "true"}, el("span", {text: "or"})));
     const card = el("li", {class: "step s-" + (e.on ? "on" : "off"), draggable: "true", title: name},
       el("div", {class: "step-top"}, el("span", {class: "grip", "aria-hidden": "true"}),
-        el("span", {class: "prov", text: SERVER_NAME[e.server] || e.server || "local"}), el("span", {class: "n", text: String(i + 1)})),
-      el("div", {class: "mono step-label", text: name}),
-      el("div", {class: "step-rec", text: (e.score ? e.score + " (AI Model Lab)" : "") + (loaded ? (e.score ? " · " : "") + "loaded now" : "")}),
+        el("span", {class: "prov", text: added ? e.name || "Added server" : SERVER_NAME[e.server] || e.server || "local"}), el("span", {class: "n", text: String(i + 1)})),
+      el("div", {class: "mono step-label", text: label}),
+      el("div", {class: "step-rec", text: added ? (e.ready ? "Added server" : "Added server · not taking queue jobs (Providers)") :
+        (e.score ? e.score + " (AI Model Lab)" : "") + (loaded ? (e.score ? " · " : "") + "loaded now" : "")}),
       el("div", {class: "step-ctl"},
         el("label", {class: "sw"}, el("input", {type: "checkbox", "data-k": "lon:" + name, checked: e.on ? "" : null, "aria-label": "Allow " + name,
           onchange: (ev) => { const d = c.map(x => ({...x})); d[i].on = ev.target.checked; saveLocal(d, name + (ev.target.checked ? " on" : " off")); }}),

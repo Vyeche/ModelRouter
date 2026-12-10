@@ -300,20 +300,24 @@ The GIF and both screenshots use demo data.
   (Working / Check failed). Every change also goes to Notices.
 - **Queue jobs on an added server (off by default):** tick **Give it queue jobs** on a local provider (this PC, the
   home network or Tailscale; a cloud one can't have it) and it helps the queue: it takes chat and code jobs when
-  nothing local fits them, or when they have waited 1 minute without a start here. One job at a time per server,
-  always with the first model in its list: the queue never asks it to load or switch a model. It never gets code
+  nothing local fits them, or when they have waited 1 minute without a start here (at once if it comes before this
+  PC's models in the Chat, Code or Default local order, below). One job at a time per server, with the first of its
+  models switched on in that order (else the first in its list): the queue never asks it to load or switch a model. It never gets code
   reviews, tools jobs (or a job in a chain that used tools) or images. A server on this PC itself (127.0.0.1 or
   localhost) shares this PC's lane, so it runs only while that lane is free. Local only doesn't block it: it is on
   your own network. If it doesn't answer, the job goes back to waiting and only that server's lane pauses. Its
   handoff note is a plain one (no second call). A job can also be pointed at one of its models from the dashboard's
   model picker, or by a sender with `model: "prov-<id>/<model>"`; then it waits for that server only. The top bar
-  shows a chip for each such server (idle, working, not answering), and Stats lists its jobs under its name.
+  shows a chip for every added server (working, idle, not answering, no queue jobs, switched off); with more than
+  two they share one **Added servers** chip with counts, which opens Settings. Stats lists its jobs under its name.
 - **Local models (Settings page):** for each job type (not Review: reviews never run locally), the local models
   AI Model Lab passes for it, on Strata, Lemonade and the Ollama box, with their score. Switch a model off to keep
   those jobs away from it; drag (or use the arrows) to set the preference. The order is a preference, not a fallback:
   a job still runs on whichever allowed model is loaded (the queue never swaps a model except its own Lemonade
   turn), and the order picks which Lemonade model a turn loads. The page can only narrow the lab's picks, never add
-  a model. If every model that fits a job is off, a job that allows the cloud goes there at once; otherwise it waits
+  a lab model. The Chat, Code and Default lists also show the added servers' models: switch one off to keep those
+  jobs from it, or put it before every model of this PC to send it those jobs without the 1-minute wait (the
+  server still needs **Give it queue jobs**; **+ Add a server** there opens the same dialog as Providers). If every model that fits a job is off, a job that allows the cloud goes there at once; otherwise it waits
   and says why. Tools jobs (Strata only) are not affected.
 - **This PC:** below Strata activity, memory in use, swap (when used), graphics card memory (VRAM) and how busy the card is (AMD cards; ones under
   4 GB, built into the CPU, are left out), CPU busy and load, and CPU and memory

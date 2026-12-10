@@ -353,11 +353,22 @@ def local_models(policy, lab=None):
     return out
 
 
-def local_chain(task, policy, qs=None, lab=None):
+def provider_models(provs=None):
+    """The models of added servers on this PC or the home network, as local-chain keys: {"prov-<id>/<model>": provider}.
+    Listed whether or not the server is ticked for queue jobs (that tick stays its main switch)."""
+    provs = _providers() if provs is None else provs
+    return {f"{PROVIDER_PREFIX}{p['id']}/{m}": p for p in provs if p.get("kind") == "local" and p.get("id")
+            for m in (p.get("models") or [])}
+
+
+def local_chain(task, policy, qs=None, lab=None, provs=None):
     """A job type's local models in order of preference, each on or off: the order saved on the Settings page,
     else the lab's order for the task (candidates). Models the lab can't use for the task are left out; new ones
     come at the end, on. Off narrows which models may take a job; the order is a preference (which Lemonade model a
-    turn loads, and which lane goes first), never a fallback: a job runs on whatever fitting model is loaded."""
+    turn loads, and which lane goes first), never a fallback: a job runs on whatever fitting model is loaded.
+    For chat, code and default the added servers' models are listed too (prov-<id>/<model>): off keeps those jobs
+    away from it, and one placed before every model of this PC's lab list takes them without waiting
+    PROVIDER_AFTER_S."""
     qs = qs or queue_settings()
     try:
         lab = lab if lab is not None else mr.load_json(mr.LAB)
@@ -368,13 +379,15 @@ def local_chain(task, policy, qs=None, lab=None):
         base = [k for k, _ in mr.candidates(lab, policy, task) if k in known]
     else:
         base = list(known)
+    if (task or "default") in PROVIDER_CHAIN_TASKS:
+        base += list(provider_models(provs))
     saved = (qs.get("local") or {}).get(task or "default") or (qs.get("local") or {}).get("default") or []
     chain = [dict(e) for e in saved if e["model"] in base]
     have = {e["model"] for e in chain}
     return chain + [{"model": k, "on": True} for k in base if k not in have]
 
 
-def local_view(job, policy, qs, lab=None, _cache=None):
+def local_view(job, policy, qs, lab=None, _cache=None, provs=None):
     """The job as the dispatcher sees it with the Settings page's local chain applied: fits and fallback narrowed
     to models switched on and put in the chain's order; local_off lists the models switched off (for a job any loaded
     model may take). Never saved: the job file keeps the lab's own picks. No saved chain: the job as it is."""
@@ -388,7 +401,7 @@ def local_view(job, policy, qs, lab=None, _cache=None):
     if _cache is not None and key in _cache:
         chain = _cache[key]
     else:
-        chain = local_chain(task, policy, qs, lab)
+        chain = local_chain(task, policy, qs, lab, provs)
         if _cache is not None:
             _cache[key] = chain
     off = {e["model"] for e in chain if not e["on"]}
@@ -396,6 +409,12 @@ def local_view(job, policy, qs, lab=None, _cache=None):
         return job
     rank = {e["model"]: i for i, e in enumerate(chain)}
     v = dict(job, local_off=sorted(off))
+    if (task or "default") in PROVIDER_CHAIN_TASKS:
+        # Added servers' models switched on, in the chain's order; "first" ones come before every model of the lab's.
+        on = [e["model"] for e in chain if e["on"]]
+        v["prov_on"] = [m for m in on if m.startswith(PROVIDER_PREFIX)]
+        lead = next((i for i, m in enumerate(on) if not m.startswith(PROVIDER_PREFIX)), len(on))
+        v["prov_first"] = [m for m in on[:lead] if m.startswith(PROVIDER_PREFIX)]
     for f in ("fits", "fallback"):
         d = job.get(f)
         if isinstance(d, dict) and d:
@@ -708,14 +727,16 @@ def _change_settings(changes):
             # From the Settings page: {task: [{model, on}]} over local models the lab scores; null resets a task.
             if not isinstance(v, dict) or any(t not in LOCAL_TASKS for t in v):
                 raise ValueError("local must map job types (not review) to lists")
-            known = set(local_models(_policy()))
+            known = set(local_models(_policy())) | set(provider_models())
             merged = dict(s.get("local") or {})
             for t, c in v.items():
                 if c is None:
                     merged.pop(t, None)
                     continue
                 if not _local_ok(c) or any(e["model"] not in known for e in c) or len({e["model"] for e in c}) != len(c):
-                    raise ValueError("a local chain lists each local model the lab knows once, on or off")
+                    raise ValueError("a local chain lists each local model the lab knows (or an added server's) once, on or off")
+                if t not in PROVIDER_CHAIN_TASKS and any(e["model"].startswith(PROVIDER_PREFIX) for e in c):
+                    raise ValueError("added servers take only chat and code jobs")
                 merged[t] = [{"model": e["model"], "on": e["on"]} for e in c]
             v = merged
         elif k == "cloud_rounds":
@@ -792,6 +813,7 @@ PROVIDER_AFTER_S = 60             # a job waits this long for a local start befo
 PROVIDER_TASKS = (None, "chat", "code")   # what an added server takes: chat and code (and jobs of no clear task)
 PROVIDER_GONE_S = 600            # a job whose named added server is missing this long fails (not a config typo)
 PROVIDER_PREFIX = "prov-"         # a per-job model on an added server: prov-<provider id>/<model>
+PROVIDER_CHAIN_TASKS = ("default", "chat", "code")   # the local chains that list added servers' models
 
 
 def provider_job_ok(job):
@@ -835,12 +857,26 @@ def provider_for(job, provs, running, now, pc_busy):
     if picked is not None:
         p, model = picked
         return (p["id"], model) if p and provider_ready(p, model) and free(p) else None
-    if not (job.get("fits") == {} or job.get("local_all_off") or now - job.get("created", now) >= PROVIDER_AFTER_S):
-        return None
-    for p in provs:
-        if provider_ready(p) and free(p):
-            return p["id"], p["models"][0]
+    soon = job.get("fits") == {} or job.get("local_all_off") or now - job.get("created", now) >= PROVIDER_AFTER_S
+    for p, model in provider_choices(job, provs):
+        if (soon or f"{PROVIDER_PREFIX}{p['id']}/{model}" in (job.get("prov_first") or ())) and free(p):
+            return p["id"], model
     return None
+
+
+def provider_choices(job, provs):
+    """(provider, model) pairs that may take the job, in order: the local chain's (Settings page) when the job carries
+    it (prov_on, from local_view), else each ready server's first model."""
+    if "prov_on" not in job:
+        return [(p, p["models"][0]) for p in provs if provider_ready(p)]
+    by_id = {p.get("id"): p for p in provs}
+    out = []
+    for key in job["prov_on"]:
+        pid, _, model = key[len(PROVIDER_PREFIX):].partition("/")
+        p = by_id.get(pid)
+        if p and provider_ready(p, model):
+            out.append((p, model))
+    return out
 
 
 GONE = ("it asked for a model on an added server that has since been removed: run it again with another model")
@@ -869,7 +905,7 @@ def provider_could_take(job, provs):
     picked = provider_pick(job, provs)
     if picked is not None:
         return bool(picked[0] and provider_ready(picked[0], picked[1]))
-    return any(provider_ready(p) for p in provs)
+    return bool(provider_choices(job, provs))
 
 
 def provider_wait_text(job, provs):
@@ -877,11 +913,11 @@ def provider_wait_text(job, provs):
     picked = provider_pick(job, provs)
     if picked is not None:
         return ""
-    names = [p["name"] for p in provs if provider_ready(p)] if provider_job_ok(job) else []
+    names = list(dict.fromkeys(p["name"] for p, _ in provider_choices(job, provs))) if provider_job_ok(job) else []
     if not names:
         return ""
     who = ", ".join(names[:2]) + (" …" if len(names) > 2 else "")
-    soon = job.get("fits") == {} or job.get("local_all_off")
+    soon = job.get("fits") == {} or job.get("local_all_off") or bool(job.get("prov_first"))
     return f"; or {who} (an added server)" + (" when it's free" if soon else f" after {PROVIDER_AFTER_S // 60} min")
 
 
@@ -1236,7 +1272,8 @@ def dispatch():
         policy = _policy()
         qs = queue_settings()
         lcache = {}
-        jobs = [local_view(j, policy, qs, _cache=lcache) for j in all_jobs()]   # Settings: local models on/off, order
+        provs = _providers()
+        jobs = [local_view(j, policy, qs, _cache=lcache, provs=provs) for j in all_jobs()]   # Settings: local order
         waiting = sorted((j for j in jobs if j.get("status") == "waiting"), key=order_of)
         if local is not None and local.poll() is not None:
             local = None
@@ -1251,7 +1288,6 @@ def dispatch():
             j.get("status") == "running" and ((j.get("ran_on") or {}).get("server") in ("strata", "lemonade")
                                               or (j.get("ran_on") or {}).get("pc_lane"))
             for j in jobs)
-        provs = _providers()
         prov_busy = {(j.get("ran_on") or {}).get("provider") for j in jobs
                      if j.get("status") == "running" and (j.get("ran_on") or {}).get("server") == "provider"}
         state = mr.live_state(timeout=3) if waiting else {}

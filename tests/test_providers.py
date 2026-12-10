@@ -392,6 +392,30 @@ class ProviderLane(unittest.TestCase):
         self.assertEqual(bq.provider_gone(job, back, 5000), {"provider_gone_since": None})     # it came back
         self.assertEqual(bq.provider_gone({}, None, 5000), {})                                   # named nothing
 
+    def test_the_local_chain_lists_added_servers_and_its_order_and_switches_count(self):
+        policy, lab = {"models": {}}, {"rows": []}
+        provs = [self.LM, dict(self.HERE, jobs=False), dict(self.LM, id="cl", kind="cloud", base_url="https://api.example.com/v1")]
+        keys = [e["model"] for e in bq.local_chain("code", policy, dict(bq.SETTINGS_DEFAULTS), lab, provs)]
+        self.assertEqual(keys, ["prov-lm/qwen-7b", "prov-lm/llama-3b", "prov-here/phi-4"])   # local ones only, even unticked
+        self.assertEqual(bq.local_chain("vision", policy, dict(bq.SETTINGS_DEFAULTS), lab, provs), [])   # chat and code only
+        # Saved: llama-3b first and on, qwen-7b off. The job carries that order; llama-3b goes without the 60 s wait.
+        qs = dict(bq.SETTINGS_DEFAULTS, local={"code": [{"model": "prov-lm/llama-3b", "on": True},
+                                                        {"model": "prov-lm/qwen-7b", "on": False}]})
+        v = bq.local_view(self.job(fits={}), policy, qs, lab, provs=provs)
+        self.assertEqual(v["prov_on"], ["prov-lm/llama-3b", "prov-here/phi-4"])
+        self.assertEqual(v["prov_first"], ["prov-lm/llama-3b", "prov-here/phi-4"])
+        v["fits"] = {"iq3s": True}                       # even when a local model fits
+        self.assertEqual(bq.provider_for(v, provs, set(), 1000.0, False), ("lm", "llama-3b"))
+        self.assertIsNone(bq.provider_for(v, provs, {"lm"}, 1000.0, False))   # LM Studio busy; phi-4's server is unticked
+        off = dict(v, prov_on=[], prov_first=[])         # every added server's model switched off: never
+        self.assertIsNone(bq.provider_for(off, provs, set(), 1000.0 + bq.PROVIDER_AFTER_S, False))
+        self.assertFalse(bq.provider_could_take(off, provs))
+        later = dict(v, prov_first=[])                   # after this PC's models: only once it waited 60 s
+        self.assertIsNone(bq.provider_for(later, provs, set(), 1000.0, False))
+        self.assertEqual(bq.provider_for(later, provs, set(), 1000.0 + bq.PROVIDER_AFTER_S, False), ("lm", "llama-3b"))
+        self.assertIn("LM Studio (an added server) when it's free",
+                      bq.waiting_for(v, policy, qs, provs=provs))
+
     def test_local_only_does_not_block_added_servers(self):
         # Local only (the top bar's privacy switch) keeps jobs off the cloud; an added server is on this PC or the
         # home network, so it may still take them. provider_for takes no queue settings at all, and waiting_for
