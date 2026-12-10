@@ -1434,6 +1434,8 @@ model-router batch result &lt;job id&gt;</pre>
         <kbd>Esc</kbd> back to the queue.</p></section>
   </div>
   <section class="box faq"><h3 class="h">Questions</h3><div id="faq"></div></section>
+  <p class="foot notify" id="notify-wrap" hidden><label><input id="notify-failed" type="checkbox">
+    Tell me when a job fails (a browser notification with its description only)</label></p>
   <p class="foot" id="docs-foot" hidden>Full documentation: the <a id="docs-link" href="#">ModelRouter wiki</a>.</p>
 </main>
 <div id="tip" role="tooltip" hidden></div>
@@ -2788,6 +2790,42 @@ document.addEventListener("keydown", (e) => {
   if (view === "stats" && "123".includes(e.key) && e.key) setRange(RANGES[+e.key - 1][0]);
 });
 
+// ---------------------------------------------------------------- a note when a job finishes (#70)
+// While the tab is hidden, its title counts jobs that finish: "(3 · 1 failed) Batch Queue". Optionally a browser
+// notification for failed jobs (off by default; only where the browser allows it: localhost or https). It carries the
+// job's description and status, never its prompt or answer.
+const BASE_TITLE = document.title, FINISHED = new Set(["done", "failed", "cancelled", "expired"]);
+let lastStatus = null, hiddenDone = 0, hiddenFailed = 0, notifyFailed = false;
+function updateTitle() {
+  document.title = document.hidden && hiddenDone ? "(" + hiddenDone + (hiddenFailed ? " · " + hiddenFailed + " failed" : "") + ") " + BASE_TITLE : BASE_TITLE;
+}
+function noteFinished(jobs) {
+  const first = lastStatus === null, next = new Map();
+  for (const j of jobs) {
+    const prev = first ? undefined : lastStatus.get(j.id);
+    if (prev !== undefined && !FINISHED.has(prev) && FINISHED.has(j.status)) {
+      if (document.hidden) { hiddenDone++; if (j.status === "failed") hiddenFailed++; }
+      if (j.status === "failed" && notifyFailed && Notification.permission === "granted")
+        try { new Notification("Job failed", {body: String(j.description || "").slice(0, 160), tag: "job-" + j.id, silent: true}); } catch (e) {}
+    }
+    next.set(j.id, j.status);
+  }
+  lastStatus = next; updateTitle();
+}
+function initFinishNotes() {
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) { hiddenDone = hiddenFailed = 0; } updateTitle(); });
+  if (typeof Notification === "undefined" || !window.isSecureContext) return;      // e.g. the tailnet address (plain http)
+  const box = $("notify-failed");
+  $("notify-wrap").hidden = false;
+  try { notifyFailed = localStorage.getItem("bq.notifyFailed") === "1" && Notification.permission === "granted"; } catch (e) {}
+  box.checked = notifyFailed;
+  box.addEventListener("change", async () => {
+    let on = box.checked;
+    if (on && Notification.permission !== "granted") on = (await Notification.requestPermission().catch(() => "denied")) === "granted";
+    notifyFailed = box.checked = on;
+    try { localStorage.setItem("bq.notifyFailed", on ? "1" : "0"); } catch (e) {}
+  });
+}
 async function refresh() {
   try {
     const r = await fetch("/api/state", {cache: "no-store"});
@@ -2797,6 +2835,7 @@ async function refresh() {
     data = d; lastOk = Date.now(); alertBanner("");
     $("docs-foot").hidden = !d.docs_url; if (d.docs_url) $("docs-link").href = d.docs_url;
     const ids = new Set(d.jobs.map(j => j.id)); for (const id of openIds) if (!ids.has(id)) openIds.delete(id);
+    noteFinished(d.jobs);
     render();
   } catch (e) {
     alertBanner("Can't read the queue: " + e.message + ". Is the dashboard still running?");
@@ -2817,7 +2856,7 @@ function tick() {
 function schedule() { clearInterval(timer); timer = setInterval(() => { if (!document.hidden) refresh(); else tick(); }, 4000); }
 document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
 setInterval(tick, 1000);
-refresh(); schedule();
+initFinishNotes(); refresh(); schedule();
 </script>
 </body>
 </html>
