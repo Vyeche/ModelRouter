@@ -352,7 +352,8 @@ def past_pc(weak, state, job, qs, policy):
     if not weak or not qs.get("learn") or not qs.get("learn_pc") or job.get("override"):
         return False
     if not job.get("cloud_ok") or job.get("images") or job.get("tools") or job.get("tool_groups") or qs.get("local_only") \
-            or job.get("cloud_given_up") or job.get("cloud_not_before", 0) > time.time():
+            or job.get("cloud_given_up") or job.get("cloud_not_before", 0) > time.time() \
+            or time.time() - (job.get("created") or 0) > HELD_BACK_S:      # the cloud never took it: this PC does
         return False
     server, model = state.get("server"), state.get("model_id")
     hit = weak.get((server, model, job.get("task"), job.get("difficulty")))

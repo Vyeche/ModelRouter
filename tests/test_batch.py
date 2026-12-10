@@ -2193,7 +2193,8 @@ class StatsLedger(unittest.TestCase):
             self.assertIn("hard code jobs", said.call_args[0][2])
             for other in (dict(job, difficulty="normal"), dict(job, task="chat"), dict(job, cloud_ok=False),
                           dict(job, images=["a.png"]), dict(job, tools="web"), dict(job, override={"model": "iq3s"}),
-                          dict(job, cloud_given_up=True), dict(job, cloud_not_before=now + 600)):
+                          dict(job, cloud_given_up=True), dict(job, cloud_not_before=now + 600),
+                          dict(job, created=now - bq.HELD_BACK_S - 5)):
                 self.assertFalse(bq.past_pc(weak, state, other, qs, pol), other)
             for off in (dict(qs, learn_pc=False), dict(qs, learn=False), dict(qs, local_only=True), dict(qs, cloud_parallel=0)):
                 self.assertFalse(bq.past_pc(weak, state, job, off, pol))
