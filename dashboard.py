@@ -887,7 +887,7 @@ h3.h { margin: 0 0 10px; font-size: .95rem; font-weight: 600; color: var(--text)
 .live .track { height: 3px; margin-top: 4px; max-width: 320px; }
 .live .fill { background: var(--accent); }
 
-.detail { padding: 4px 16px 16px 134px; display: grid; gap: 12px; }
+.detail { padding: 4px 16px 16px 134px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }   /* one column no wider than the row: a long model name in the picker can't push it out */
 @media (max-width: 640px) {
   .row { grid-template-columns: minmax(0, 1fr); grid-template-areas: "s" "m" "r"; gap: 8px; padding: 12px 14px; }
   .row > :nth-child(1) { grid-area: s; display: flex; align-items: center; gap: 8px; }
@@ -953,7 +953,7 @@ details.more[open] > summary { margin-bottom: 10px; }
 .cloud-list li { align-items: baseline; }
 .cloud-list .cm { min-width: 0; overflow-wrap: anywhere; }
 .cloud-list .prov { color: var(--faint); font: .76rem var(--mono); }
-.cloud-list .mono { white-space: normal; overflow: visible; }
+.list.cloud-list .mono { white-space: normal; overflow: visible; }   /* .list.: outranks .list .mono below, so a long name wraps */
 .cloud-list li.out .mono { color: var(--muted); text-decoration: line-through; text-decoration-color: var(--faint); }
 aside { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; align-content: start; position: sticky; top: calc(var(--head-h, 66px) + 16px); min-width: 0;
   max-height: calc(100dvh - var(--head-h, 66px) - 32px); overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--line-2) transparent; }
@@ -1106,9 +1106,9 @@ pre .nh.first { margin-top: 0; }
 .dlg-foot .grow { flex: 1; }
 .btn.danger { background: rgba(230,80,80,.85); border-color: transparent; color: #fff; }
 @media (max-width: 640px) { .prow { grid-template-columns: 1fr; } }
-.override { border-top: 1px solid var(--line); padding-top: 10px; display: grid; gap: 8px; }
+.override { border-top: 1px solid var(--line); padding-top: 10px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
 .ov-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
-.ov-row select { flex: 1 1 280px; min-width: 0; font: inherit; font-size: .84rem; color: var(--text); background: var(--panel-2);
+.ov-row select { flex: 1 1 280px; min-width: 0; max-width: 100%; font: inherit; font-size: .84rem; color: var(--text); background: var(--panel-2);
   border: 1px solid var(--line-2); border-radius: 8px; padding: 6px 8px; }
 .ov-cloud { display: flex; gap: 8px; align-items: flex-start; font-size: .84rem; color: var(--muted); }
 .ov-cloud input { margin-top: 3px; accent-color: var(--accent); }
@@ -1153,6 +1153,21 @@ pre .nh.first { margin-top: 0; }
   .flow .conn::after { display: none; }
   .flow .step.drop-before { box-shadow: 0 -4px 0 var(--accent); }
   .flow .step.drop-after { box-shadow: 0 4px 0 var(--accent); }
+}
+/* Phone: bigger tap areas (about 44 px) for the small controls in a job's model picker and on the Settings page. */
+@media (max-width: 640px) {
+  .override .ov-row select, .override .ov-row .btn { min-height: 44px; }
+  .ov-cloud { cursor: pointer; }
+  .ov-cloud input, .spread input, .sw input { width: 20px; height: 20px; margin-top: 1px; flex: none; }
+  .spread.rounds { flex-direction: column; align-items: flex-start; gap: 8px; }
+  .node .after select, .node .spill, #rounds, .flow .step-name, .flow .step-ctl select { min-height: 44px; }
+  .node .after select, .node .spill, #rounds { min-width: 7em; }
+  .sw { min-height: 44px; padding-right: 8px; }
+  .btn.step-mv { min-width: 44px; min-height: 44px; }
+  .flow .step > .link, .flow .step-why .link, .hist .link { display: inline-flex; align-items: center; min-height: 44px; }
+  .flow .step > .link { justify-self: start; }
+  .hist .link, .flow .step-why .link { min-width: 44px; }
+  #chain-tasks button, #local-tasks button { min-height: 44px; }
 }
 .notices { list-style: none; margin: 16px 0 0; padding: 0; display: grid; gap: 10px; }
 .notice { border: 1px solid var(--line); border-left: 3px solid var(--wait); border-radius: 10px; background: var(--panel); padding: 12px 14px; display: grid; gap: 4px; }
