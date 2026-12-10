@@ -195,7 +195,9 @@ Lab scores say how a model did on tests. The queue also keeps how it did on your
 
 - **Marks.** A chat that has checked an answer marks it from 1 (useless) to 10 (used as it was) with the `rate`
   tool (or `model-router batch rate <id> <1-10> [--reason correct|partly|wrong|made_things_up|…]`). Each `result`
-  reminds the sender to. The reason is one of a fixed list, never free text.
+  reminds the sender to. Reasons come from a fixed list, never free text; give up to three joined with commas
+  (`--reason cut_off,partly`). `not_verified` is for an answer that looked right but couldn't be confirmed, such
+  as a bug hunt that found nothing.
 - **Per model and kind of job.** `model-router batch field-stats` prints one row per server, model and task: jobs,
   done, failed, cut off, median time, tokens a second (added servers), how many marks, their average and how many
   of each mark. Never a prompt, an answer, a sender, a job id or an added server's name.

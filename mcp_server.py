@@ -176,8 +176,10 @@ TOOLS = [
      "inputSchema": {"type": "object", "properties": {
          "job_id": JOB_ID,
          "rating": {"type": "integer", "minimum": 1, "maximum": 10},
-         "reason": {"type": "string", "enum": list(bq.RATING_REASONS),
-                    "description": "Optional: the main reason for the mark."}},
+         "reason": {"type": "string",
+                    "description": "Optional: why, as one to three of these words joined with commas: "
+                                   + ", ".join(bq.RATING_REASONS)
+                                   + ". not_verified = it looked right but you couldn't confirm it."}},
          "required": ["job_id", "rating"], "additionalProperties": False},
      "fn": tool_rate},
     {"name": "queue",
