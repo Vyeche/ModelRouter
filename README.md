@@ -247,8 +247,15 @@ The GIF and both screenshots use demo data.
   Review, …): drag the model cards (or use their arrows) to set the order, switch each model on or off, and give
   each one its own wait. If a model fails or runs out of time, the next one takes over; after the last, the job goes
   back to waiting. A job type without its own chain uses Default's. Saved in the queue's `settings.json` on this
-  machine; "Use config.json's order" goes back to the order in `config.json`. Only models `config.json` names can be
-  in a chain.
+  machine; "Use config.json's order" goes back to the order in `config.json`. Each card has a model picker (picking
+  a model that is already another step swaps the two). **Add a cloud model** at the foot of the chain
+  (`provider/model`, e.g. an NVIDIA or OpenRouter model run through omp with your key); added models join every
+  chain at the end and can be removed from their card. Each card also shows the model's record: AI Model Lab's score
+  when the lab has measured it, answers here and their typical time, timeouts, and sign-in or limit stops.
+  **Recommend an order** suggests one from that record (lab scores first, then fewest timeouts per answer, then
+  fastest); a model that never answered but stopped 3+ times is suggested off. "Use this order" saves it.
+- **This PC:** at the top of the side column, memory in use, swap (when used), CPU busy and load, and CPU and memory
+  pressure (the share of the last 10 seconds in which programs waited; Linux only).
 - **Backup cloud models:** on the Settings page, **Codex** and **OpenCode** can be turned on (off by default; shown
   only when installed). They are tried after the NVIDIA list, for jobs that allow the cloud, text only:
   - Codex uses your own `codex` sign-in and runs inside a bubblewrap box (`bwrap` is required) that holds only the

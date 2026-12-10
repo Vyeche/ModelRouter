@@ -356,7 +356,9 @@ def runnable_here(job, state, policy, fallback=False):  # noqa: D401
 CLOUD_MAX = 5                 # the most cloud jobs at once the dashboard offers
 CLOUD_WAITS = (120, 180, 300, 600)  # how long the dashboard lets one cloud model think before trying the next
 SETTINGS_DEFAULTS = {"cloud_parallel": CLOUD_PARALLEL, "pc": True, "ollama": True, "codex": False, "opencode": False,
-                     "cloud_wait": CLOUD_TIMEOUT, "chains": {}}
+                     "cloud_wait": CLOUD_TIMEOUT, "chains": {}, "models": []}
+MODEL_ID = re.compile(r"[a-z0-9][a-z0-9-]*/[A-Za-z0-9._:/@+-]{1,160}")   # provider/model, as omp, codex or opencode take it
+MODELS_MAX = 30               # cloud models added on the Settings page
 CHAIN_MAX = 20                # models in one cloud chain
 
 
@@ -393,6 +395,9 @@ def queue_settings():
     w = saved.get("cloud_wait")
     if isinstance(w, int) and not isinstance(w, bool) and w in CLOUD_WAITS:
         s["cloud_wait"] = w
+    m = saved.get("models")
+    if isinstance(m, list):
+        s["models"] = [x for x in m if isinstance(x, str) and MODEL_ID.fullmatch(x)][:MODELS_MAX]
     ch = saved.get("chains")
     if isinstance(ch, dict):
         s["chains"] = {t: [{"model": e["model"], "on": e["on"], "wait": e.get("wait")} for e in c]
@@ -421,7 +426,7 @@ def _change_settings(changes):
             # From the Settings page: {task: chain}; a task set to null goes back to config.json's order.
             if not isinstance(v, dict) or any(t not in CHAIN_TASKS for t in v):
                 raise ValueError("chains must map job types to lists")
-            known = set(known_cloud_models(_policy()))
+            known = set(known_cloud_models(_policy(), s))
             merged = dict(s.get("chains") or {})
             for t, c in v.items():
                 if c is None:
@@ -433,6 +438,11 @@ def _change_settings(changes):
                     raise ValueError("a chain can only list each cloud model from config.json once")
                 merged[t] = [{"model": e["model"], "on": e["on"], "wait": e.get("wait")} for e in c]
             v = merged
+        elif k == "models":
+            # Cloud models added on the Settings page, beside config.json's. Each runs like one listed there.
+            if not isinstance(v, list) or len(v) > MODELS_MAX or len(set(v)) != len(v) \
+                    or not all(isinstance(x, str) and MODEL_ID.fullmatch(x) for x in v):
+                raise ValueError("a cloud model is written provider/model, e.g. nvidia/vendor/model-name")
         elif k == "cloud_wait":
             if isinstance(v, bool) or v not in CLOUD_WAITS:
                 raise ValueError("the wait per cloud model must be one of " + ", ".join(f"{w // 60} min" for w in CLOUD_WAITS))
@@ -475,13 +485,14 @@ def runnable_on_ollama(job, loaded, policy, fallback=False):
 CHAIN_TASKS = ("default",) + tuple(mr.TASKS)
 
 
-def known_cloud_models(policy):
-    """Every cloud model config.json names, task lists first, then the backups."""
+def known_cloud_models(policy, qs=None):
+    """Every cloud model config.json names (task lists first, then the backups), then those added on the Settings
+    page."""
     out = []
     for v in list((policy.get("cloud") or {}).values()) + list((policy.get("cloud_backups") or {}).values()):
         if isinstance(v, list):
             out += [m for m in v if isinstance(m, str) and m not in out]
-    return out
+    return out + [m for m in (qs or queue_settings()).get("models") or [] if m not in out]
 
 
 def cloud_chain(task, policy, qs=None):
@@ -494,12 +505,77 @@ def cloud_chain(task, policy, qs=None):
     for k, models in (policy.get("cloud_backups") or {}).items():
         if k in BACKENDS and isinstance(models, list):
             base += [m for m in models if isinstance(m, str) and m not in base]
+    base += [m for m in qs.get("models") or [] if m not in base]       # added on the Settings page
     saved = (qs.get("chains") or {}).get(task or "default") or (qs.get("chains") or {}).get("default")
     if not saved:
         return [{"model": m, "on": True, "wait": None} for m in base]
-    known = set(known_cloud_models(policy))
+    known = set(known_cloud_models(policy, qs))
     chain = [dict(e) for e in saved if e["model"] in known]
     return chain + [{"model": m, "on": True, "wait": None} for m in base if m not in {e["model"] for e in chain}]
+
+
+def cloud_record(policy=None, lab=None):
+    """What we know about each cloud model, for the Settings page's recommendation: {model: {...}}.
+    lab: AI Model Lab's scores when a lab row has the same model name (the lab measures local models today, so
+    usually none). done / secs: jobs it answered and their median time, from this queue's own jobs and ledger.
+    timeouts / limits: from Notices (one count per try)."""
+    try:
+        lab = lab if lab is not None else mr.load_json(mr.LAB)
+    except (OSError, ValueError):
+        lab = {}
+    rows = {}
+    for r in lab.get("rows") or []:
+        for k in ("model", "id"):
+            if isinstance(r.get(k), str):
+                rows.setdefault(r[k].split("/")[-1].lower(), r)
+    seen = {}
+    for j in list(_ledger().values()) + all_jobs():
+        ran = j.get("ran_on") if isinstance(j.get("ran_on"), dict) else {"server": j.get("server"), "model": j.get("model")}
+        if ran.get("server") != "nvidia" or not ran.get("model") or j.get("status") != "done":
+            continue
+        if j.get("id") in seen:
+            continue
+        seen[j.get("id")] = (ran["model"], j.get("task"), (j.get("finished") or 0) - (j.get("started") or 0))
+    out = {}
+    for m in known_cloud_models(policy or _policy()):
+        times = sorted(t for (mm, _, t) in seen.values() if mm == m and t > 0)
+        n = [x for x in notices() if x.get("model") == m]
+        rec = {"done": sum(1 for (mm, _, _) in seen.values() if mm == m),
+               "secs": round(times[len(times) // 2]) if times else None,
+               "timeouts": sum(x.get("count", 1) for x in n if x.get("kind") == "timeout"),
+               "limits": sum(x.get("count", 1) for x in n if x.get("kind") in ("limit", "login")),
+               "lab": None}
+        row = rows.get(m.split("/")[-1].lower())
+        if row:
+            rec["lab"] = {t: list(mr.score(row, t) or ()) or None for t in mr.LAB_TEST}
+        out[m] = rec
+    return out
+
+
+def recommend_chain(task, policy, qs=None, record=None):
+    """A suggested order for a job type's chain: models AI Model Lab scores for this task first (best first), then
+    those that answered here (fewest timeouts per answer, then fastest), then the untried, in today's order.
+    A model that never answered but timed out or hit a limit 3+ times is suggested off. Waits are kept."""
+    qs = qs or queue_settings()
+    record = record if record is not None else cloud_record(policy)
+    chain = cloud_chain(task, policy, qs)
+    test = task if task in mr.LAB_TEST else "code"
+
+    def key(ie):
+        i, e = ie
+        r = record.get(e["model"]) or {}
+        lab = (r.get("lab") or {}).get(test)
+        if lab:
+            return (0, -(lab[0] / lab[1] if lab[1] else lab[0]), i)
+        if r.get("done"):
+            return (1, (r["timeouts"] + r["limits"]) / r["done"], r.get("secs") or 1e9, i)
+        return (2, i)
+    out = []
+    for _, e in sorted(enumerate(chain), key=key):
+        r = record.get(e["model"]) or {}
+        off = not r.get("done") and (r.get("timeouts", 0) + r.get("limits", 0)) >= 3
+        out.append(dict(e, on=e["on"] and not off))
+    return out
 
 
 def cloud_models(task, policy, qs=None, job=None):

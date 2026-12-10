@@ -17,6 +17,7 @@ Actions: cancel, move a waiting job (run next, up, down) and run a finished job 
 Standard library only.
 """
 import argparse
+import contextlib
 import hmac
 import datetime
 import json
@@ -253,6 +254,38 @@ def docs_url():
     return u if p.scheme in ("http", "https") and p.netloc and "@" not in p.netloc else None
 
 
+_cpu_last = {"t": None}
+
+
+def pc_stats():
+    """This PC's memory, CPU use and pressure (Linux /proc; anything missing is None). CPU use is measured between
+    two calls (the page asks every 4 s). Pressure is the kernel's PSI 'some' avg10: the share of the last 10 s in
+    which some task waited for CPU or memory."""
+    out = {"mem_total": None, "mem_avail": None, "swap_total": None, "swap_free": None, "cpu": None,
+           "cpus": os.cpu_count(), "load": None, "cpu_pressure": None, "mem_pressure": None}
+    with contextlib.suppress(OSError, ValueError):
+        with open("/proc/meminfo") as f:
+            mi = {ln.split(":")[0]: int(ln.split()[1]) * 1024 for ln in f if ln.split()[1:2]}
+        out.update(mem_total=mi.get("MemTotal"), mem_avail=mi.get("MemAvailable"),
+                   swap_total=mi.get("SwapTotal"), swap_free=mi.get("SwapFree"))
+    with contextlib.suppress(OSError, ValueError, IndexError):
+        with open("/proc/loadavg") as f:
+            out["load"] = float(f.read().split()[0])
+    with contextlib.suppress(OSError, ValueError, IndexError):
+        with open("/proc/stat") as f:
+            v = [int(x) for x in f.readline().split()[1:]]
+        idle, total = v[3] + (v[4] if len(v) > 4 else 0), sum(v)
+        last = _cpu_last["t"]
+        if last and total > last[1]:
+            out["cpu"] = round(100 * (1 - (idle - last[0]) / (total - last[1])), 1)
+        _cpu_last["t"] = (idle, total)
+    for k, path in (("cpu_pressure", "/proc/pressure/cpu"), ("mem_pressure", "/proc/pressure/memory")):
+        with contextlib.suppress(OSError, ValueError, IndexError):
+            with open(path) as f:
+                out[k] = float(f.readline().split()[1].split("=")[1])
+    return out
+
+
 def state():
     policy = bq._policy()            # with the cloud models from config.json
     st = mr.live_state(timeout=2)
@@ -315,6 +348,10 @@ def state():
         "cloud_order": bq.cloud_models(None, policy),
         "backends": {k: bq.backend_ready(k) for k in bq.BACKENDS},
         "chains": {t: bq.cloud_chain(t, policy) for t in bq.CHAIN_TASKS},
+        "cloud_known": bq.known_cloud_models(policy),
+        "pc": pc_stats(),
+        "cloud_record": (rec := bq.cloud_record(policy)),
+        "recommend": {t: bq.recommend_chain(t, policy, record=rec) for t in bq.CHAIN_TASKS},
         "chain_own": sorted(t for t in bq.CHAIN_TASKS if t in (policy.get("cloud") or {}) or t in bq.queue_settings()["chains"]),
         "cloud_waits": list(bq.CLOUD_WAITS),
         "notices": bq.notices()[:50],
@@ -828,7 +865,25 @@ pre .nh.first { margin-top: 0; }
 .step-top { display: flex; align-items: center; gap: 8px; font-size: .78rem; color: var(--muted); }
 .step-top .n { margin-left: auto; font-variant-numeric: tabular-nums; color: var(--faint); }
 .grip { width: 8px; height: 14px; background: radial-gradient(circle, var(--faint) 1.2px, transparent 1.4px) 0 0 / 4px 4px; }
-.step-name { font-size: .84rem; color: var(--text); overflow-wrap: anywhere; }
+.step-name { font-size: .82rem; color: var(--text); width: 100%; background: var(--panel-2); border: 1px solid var(--line-2);
+  border-radius: 7px; padding: 4px 6px; cursor: pointer; }
+.step-name:hover { border-color: var(--accent); }
+.step-rm { justify-self: start; font-size: .76rem; }
+.bar.warn .fill { background: var(--accent); }
+.bar.bad .fill { background: var(--bad); }
+.step-rec { font-size: .74rem; color: var(--faint); }
+.rec { margin-top: 14px; border: 1px solid rgba(230,126,0,.45); border-radius: 10px; background: var(--accent-soft); padding: 12px 14px; display: grid; gap: 8px; }
+.rec[hidden] { display: none; }
+.rec-head { display: flex; gap: 10px; flex-wrap: wrap; align-items: baseline; }
+.rec-list { margin: 0; padding-left: 22px; display: grid; gap: 4px; font-size: .84rem; }
+.rec-list li { display: flex; gap: 10px; flex-wrap: wrap; align-items: baseline; }
+.rec-list li.off .mono { color: var(--muted); text-decoration: line-through; }
+.rec-b { display: flex; gap: 8px; }
+.add-model { display: flex; flex-wrap: wrap; gap: 8px 10px; align-items: center; margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--line); font-size: .86rem; }
+.add-model input { flex: 1 1 260px; min-width: 0; font-size: .82rem; color: var(--text); background: var(--panel-2); border: 1px solid var(--line-2);
+  border-radius: 7px; padding: 5px 8px; }
+.add-model input:focus { border-color: var(--accent); outline: none; }
+.add-model .side { flex-basis: 100%; }
 .step-why { font-size: .76rem; color: var(--muted); }
 .step-ctl { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font-size: .8rem; }
 .step-ctl select { font-size: .78rem; }
@@ -1000,6 +1055,10 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
     <div class="jobs" id="jobs" role="tabpanel"><div class="empty">Loading jobs…</div></div>
   </section>
   <aside>
+    <div class="box pc" id="pc-box" hidden>
+      <h2>This PC <button class="info" type="button" data-tip="Memory in use, CPU busy, and pressure: the share of the last 10 seconds in which some program had to wait for the CPU or for memory. Pressure above a few percent means the PC is short of it, and local models slow down." aria-label="About This PC: memory in use, CPU busy, and pressure (time programs waited for CPU or memory in the last 10 seconds)."><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M8 7.2v4M8 4.9v.1"/></svg></button></h2>
+      <div class="bars" id="pc-bars"></div>
+    </div>
     <div class="box" id="wpm-box" hidden>
       <h2>Waiting per model <button class="info" type="button" id="wpm-info" data-tip="Waiting jobs that need a model other than the loaded one. The queue switches only for its own batched Lemonade turn; for another Strata model, a chat can switch with strata-pilot's switch_model." aria-label="About Waiting per model: Waiting jobs that need a model other than the loaded one. The queue switches only for its own batched Lemonade turn; for another Strata model, a chat can switch with strata-pilot's switch_model."><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M8 7.2v4M8 4.9v.1"/></svg></button></h2>
       <div class="bars" id="bars"></div>
@@ -1076,8 +1135,22 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
     <div class="box-head"><h3 class="h">Cloud chain</h3>
       <div class="range" role="group" aria-label="Job type" id="chain-tasks"></div></div>
     <p class="side" id="chain-sub"></p>
+    <div class="rec" id="rec" hidden>
+      <div class="rec-head"><b>Recommended order</b><span class="side" id="rec-src"></span></div>
+      <ol class="rec-list" id="rec-list"></ol>
+      <div class="rec-b"><button class="btn primary" type="button" id="rec-use" data-k="rec-use">Use this order</button>
+        <button class="btn" type="button" id="rec-close" data-k="rec-close">Close</button></div>
+    </div>
     <ol class="flow" id="flow" aria-label="Cloud models in the order they are tried"></ol>
-    <div class="set-foot"><button class="btn" type="button" id="chain-reset" data-k="chain-reset">Use config.json's order</button>
+    <form class="add-model" id="add-form">
+      <label for="add-model">Add a cloud model</label>
+      <input id="add-model" class="mono" type="text" autocomplete="off" spellcheck="false" placeholder="nvidia/vendor/model-name" data-k="add-model">
+      <button class="btn" type="submit">Add</button>
+      <span class="side">NVIDIA and OpenRouter models run through omp with your key; codex/&lt;model&gt; uses Codex,
+        opencode/&lt;provider&gt;/&lt;model&gt; uses OpenCode. Added models join every chain, at the end.</span>
+    </form>
+    <div class="set-foot"><button class="btn" type="button" id="rec-open" data-k="rec-open">Recommend an order</button>
+      <button class="btn" type="button" id="chain-reset" data-k="chain-reset">Use config.json's order</button>
       <span class="side" id="chain-note" role="status"></span></div>
   </section>
 </main>
@@ -1686,9 +1759,27 @@ for (const sel of document.querySelectorAll(".limits select")) sel.addEventListe
   sel.disabled = false;
   renderLimits(); refresh();
 });
+function renderPC() {
+  const p = data.pc, box = $("pc-box");
+  box.hidden = !p || !p.mem_total;
+  if (box.hidden) return;
+  const gb = (b) => (b / 2 ** 30).toFixed(b < 10 * 2 ** 30 ? 1 : 0);
+  const rows = [];
+  const used = p.mem_total - p.mem_avail, mp = 100 * used / p.mem_total;
+  rows.push(["Memory", gb(used) + " of " + gb(p.mem_total) + " GB", mp, mp > 90 ? "bad" : mp > 80 ? "warn" : ""]);
+  if (p.swap_total) { const sp = 100 * (p.swap_total - p.swap_free) / p.swap_total;
+    if (sp >= 1) rows.push(["Swap", gb(p.swap_total - p.swap_free) + " of " + gb(p.swap_total) + " GB", sp, sp > 50 ? "warn" : ""]); }
+  if (p.cpu != null) rows.push(["CPU", p.cpu.toFixed(0) + "% busy" + (p.load != null ? " · load " + p.load.toFixed(1) + " on " + p.cpus : ""), p.cpu, p.cpu > 90 ? "warn" : ""]);
+  if (p.cpu_pressure != null) rows.push(["CPU pressure", p.cpu_pressure.toFixed(1) + "%", Math.min(100, p.cpu_pressure * 4), p.cpu_pressure > 10 ? "bad" : p.cpu_pressure > 2 ? "warn" : ""]);
+  if (p.mem_pressure != null) rows.push(["Memory pressure", p.mem_pressure.toFixed(1) + "%", Math.min(100, p.mem_pressure * 4), p.mem_pressure > 10 ? "bad" : p.mem_pressure > 2 ? "warn" : ""]);
+  $("pc-bars").replaceChildren(...rows.map(([k, v, pct, cls]) => el("div", {class: "bar " + cls},
+    el("div", {class: "bar-top"}, el("span", {text: k}), el("span", {class: "c", text: v})),
+    el("div", {class: "track"}, el("div", {class: "fill", style: "width:" + Math.max(1, Math.min(100, pct)).toFixed(1) + "%"})))));
+}
 function renderSide() {
   renderLimits();
   renderGate();
+  renderPC();
   const anyWaiting = Object.keys(data.per_model).length > 0;
   $("wpm-box").hidden = !anyWaiting;
   const wtip = "Waiting jobs that need a model other than the loaded one. " + (data.batch_rule ? data.batch_rule + " " : "") +
@@ -1793,6 +1884,58 @@ function moveStep(from, to) {
   chainDraft = c; renderFlow();
   saveSettings({chains: {[chainTask]: c}}, TASK_NAME[chainTask] + " order");
 }
+const LAB_LABEL = {code: "HumanEval", reasoning: "GPQA", long: "recall", vision: "vision"};
+function recordText(m) {
+  const r = (data.cloud_record || {})[m];
+  if (!r) return "";
+  const test = LAB_LABEL[chainTask] ? chainTask : "code", lab = r.lab && r.lab[test];
+  const parts = [];
+  if (lab) parts.push(lab[2] + " (AI Model Lab)");
+  if (r.done) parts.push(r.done + " answered here" + (r.secs ? ", typically " + secs(r.secs) : ""));
+  if (r.timeouts) parts.push(r.timeouts + " timeout" + (r.timeouts > 1 ? "s" : ""));
+  if (r.limits) parts.push(r.limits + " sign-in or limit stop" + (r.limits > 1 ? "s" : ""));
+  return parts.length ? parts.join(" · ") : "No record yet";
+}
+let recOpen = false;
+function renderRec() {
+  const box = $("rec"), rec = (data.recommend || {})[chainTask] || [];
+  box.hidden = !recOpen;
+  if (!recOpen) return;
+  const anyLab = rec.some(e => { const r = (data.cloud_record || {})[e.model]; return r && r.lab && r.lab[LAB_LABEL[chainTask] ? chainTask : "code"]; });
+  $("rec-src").textContent = anyLab ? "From AI Model Lab's scores, then this queue's record." :
+    "AI Model Lab has no scores for these cloud models yet, so this uses the queue's own record: answers, typical time, timeouts and limits.";
+  const list = $("rec-list"); list.replaceChildren();
+  const cur = (chainDraft || data.chains[chainTask] || []).map(e => e.model).join();
+  for (const e of rec) list.append(el("li", {class: e.on ? "" : "off"},
+    el("span", {class: "mono", text: e.model.split("/").pop()}), el("span", {class: "side", text: (e.on ? "" : "off: ") + recordText(e.model)})));
+  $("rec-use").disabled = rec.map(e => e.model).join() === cur && rec.every((e, i) => e.on === (data.chains[chainTask][i] || {}).on) ? "" : null;
+}
+$("rec-open").addEventListener("click", () => { recOpen = true; renderRec(); });
+$("rec-close").addEventListener("click", () => { recOpen = false; renderRec(); });
+$("rec-use").addEventListener("click", () => {
+  const rec = ((data.recommend || {})[chainTask] || []).map(e => ({model: e.model, on: e.on, wait: e.wait}));
+  recOpen = false; chainDraft = rec; renderRec(); renderFlow();
+  saveSettings({chains: {[chainTask]: rec}}, TASK_NAME[chainTask] + " recommended order");
+});
+function pickModel(i, m) {
+  // Picking a model that's already another step swaps the two steps (each model is in a chain once).
+  const c = (chainDraft || data.chains[chainTask]).map(e => ({...e})), j = c.findIndex(e => e.model === m);
+  if (j < 0 || j === i) return;
+  [c[i], c[j]] = [c[j], c[i]];
+  chainDraft = c; renderFlow();
+  saveSettings({chains: {[chainTask]: c}}, "step " + (i + 1) + ": " + m.split("/").pop());
+}
+function addModel(ev) {
+  ev.preventDefault();
+  const inp = $("add-model"), m = inp.value.trim(), have = data.settings.models || [];
+  if (!/^[a-z0-9][a-z0-9-]*\/[A-Za-z0-9._:\/@+-]{1,160}$/.test(m)) { actionError("Write it as provider/model, e.g. nvidia/vendor/model-name"); return; }
+  if ((data.cloud_known || []).includes(m)) { actionError("That model is already in the chain."); return; }
+  inp.value = "";
+  saveSettings({models: have.concat([m])}, "added " + m);
+}
+function removeModel(m) {
+  saveSettings({models: (data.settings.models || []).filter(x => x !== m)}, "removed " + m);
+}
 function setStep(i, change, what) {
   const c = (chainDraft || data.chains[chainTask]).map(e => ({...e}));
   Object.assign(c[i], change); chainDraft = c; renderFlow();
@@ -1817,6 +1960,7 @@ function renderSettings() {
     "Drag a model to change the order (or use its arrows). Each one gets its wait; if it fails or runs out of time, the next one takes over.";
   $("chain-reset").hidden = !(data.settings.chains || {})[chainTask];
   if (!chainBusy) renderFlow();
+  renderRec();
 }
 function renderFlow() {
   const flow = $("flow"), c = chainDraft || data.chains[chainTask] || [];
@@ -1831,8 +1975,16 @@ function renderFlow() {
         title: e.model + (why ? "\n" + why : "")},
       el("div", {class: "step-top"}, el("span", {class: "grip", "aria-hidden": "true"}), el("span", {class: "prov", text: PROVIDER[prov] || prov}),
         el("span", {class: "n", text: String(i + 1)})),
-      el("div", {class: "mono step-name", text: name}),
+      el("select", {class: "mono step-name", "data-k": "model:" + i, "aria-label": "Model for step " + (i + 1),
+          draggable: "false", onmousedown: (ev) => ev.stopPropagation(),
+          onchange: (ev) => pickModel(i, ev.target.value)},
+        ...(data.cloud_known || []).map(m => el("option", {value: m, text: m.split("/").pop() + "  ·  " + (PROVIDER[m.split("/")[0]] || m.split("/")[0]) +
+          (c.some((x, j) => j !== i && x.model === m) ? " (step " + (c.findIndex(x => x.model === m) + 1) + ")" : ""),
+          selected: m === e.model ? "" : null}))),
+      (data.settings.models || []).includes(e.model) ? el("button", {class: "link step-rm", type: "button", "data-k": "rm:" + e.model,
+          text: "Remove this model", onclick: () => removeModel(e.model)}) : null,
       why ? el("div", {class: "step-why", text: why}) : null,
+      el("div", {class: "step-rec", text: recordText(e.model)}),
       el("div", {class: "step-ctl"},
         el("label", {class: "sw"}, el("input", {type: "checkbox", "data-k": "on:" + e.model, checked: e.on ? "" : null,
           "aria-label": "Use " + e.model, onchange: (ev) => setStep(i, {on: ev.target.checked}, name + (ev.target.checked ? " on" : " off"))}),
@@ -1865,6 +2017,7 @@ function renderFlow() {
   flow.append(el("li", {class: "conn", "aria-hidden": "true"}, el("span", {text: c.length ? "all failed" : ""})));
   flow.append(el("li", {class: "node end"}, el("b", {text: "Back to waiting"}), el("span", {class: "side", text: "a local model may take it; the cloud is tried again later"})));
 }
+$("add-form").addEventListener("submit", addModel);
 $("chain-reset").addEventListener("click", () => saveSettings({chains: {[chainTask]: null}}, TASK_NAME[chainTask] + " back to config.json's order"));
 
 // ---------------------------------------------------------------- notices

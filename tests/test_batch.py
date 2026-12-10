@@ -1192,9 +1192,40 @@ class Dashboard(unittest.TestCase):
             mr.CONFIG = old
             bq.set_queue_settings(chains={"default": None})
 
+    def test_added_models_recommended_order_and_this_pc(self):
+        import batch_queue as bq, model_router as mr, dashboard
+        old = mr.CONFIG
+        mr.CONFIG = {"cloud": {"models": {"default": ["nvidia/slow", "nvidia/fast", "nvidia/broken"]}}}
+        try:
+            bq.set_queue_settings(models=["openrouter/vendor/new-model:free"])          # added on the page
+            p = bq._policy()
+            self.assertEqual(bq.cloud_chain("code", p)[-1]["model"], "openrouter/vendor/new-model:free")
+            for bad in (["no-slash"], ["nvidia/a", "nvidia/a"], ["Nvidia/a"], ["nvidia/a b"]):
+                with self.assertRaises(ValueError):
+                    bq.set_queue_settings(models=bad)
+            record = {"nvidia/slow": {"done": 4, "secs": 200, "timeouts": 0, "limits": 0, "lab": None},
+                      "nvidia/fast": {"done": 4, "secs": 30, "timeouts": 0, "limits": 0, "lab": None},
+                      "nvidia/broken": {"done": 0, "secs": None, "timeouts": 5, "limits": 0, "lab": None},
+                      "openrouter/vendor/new-model:free": {"done": 0, "secs": None, "timeouts": 0, "limits": 0,
+                                                           "lab": {"code": [150, 164, "150/164 HumanEval"]}}}
+            rec = bq.recommend_chain("code", p, record=record)
+            self.assertEqual([e["model"] for e in rec],
+                             ["openrouter/vendor/new-model:free", "nvidia/fast", "nvidia/slow", "nvidia/broken"])
+            self.assertEqual([e["on"] for e in rec], [True, True, True, False])   # never answered, 5 timeouts: off
+            lab = {"rows": [{"model": "New-Model:free", "humaneval": 150, "humaneval_of": 164}]}
+            self.assertEqual(bq.cloud_record(p, lab)["openrouter/vendor/new-model:free"]["lab"]["code"][0], 150)
+        finally:
+            mr.CONFIG = old
+            bq.set_queue_settings(models=[])
+        pc = dashboard.pc_stats()
+        pc = dashboard.pc_stats()                       # CPU use needs two readings
+        self.assertGreater(pc["mem_total"] or 1, 0)
+        for k in ("mem_avail", "cpu", "cpu_pressure", "mem_pressure", "load"):
+            self.assertIn(k, pc)
+
     def test_lane_limits_saved_checked_and_changed_from_the_page(self):
         import batch_queue as bq
-        D = {"cloud_parallel": 2, "pc": True, "ollama": True, "codex": False, "opencode": False, "cloud_wait": 300, "chains": {}}
+        D = {"cloud_parallel": 2, "pc": True, "ollama": True, "codex": False, "opencode": False, "cloud_wait": 300, "chains": {}, "models": []}
         self.assertEqual(bq.queue_settings(), D)   # defaults
         with open(os.path.join(bq.jobs_dir(), "settings.json"), "w") as f:
             f.write('{"cloud_parallel": 99, "pc": "no", "ollama": false}')       # odd values fall back
