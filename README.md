@@ -220,12 +220,14 @@ The GIF and both screenshots use demo data.
   `~/.config/model-router/dashboard-token` (made on first run, mode 600). The browser keeps an HttpOnly,
   SameSite=Strict cookie for 30 days. `--local-only` skips the tailnet address. If Tailscale comes up after the
   dashboard (common at login), the tailnet address is added within 30 s, with no restart.
-- **Shows:** what Strata and Lemonade have loaded; jobs (waiting and running, finished, all) with what each waits
-  for or where it ran, its prompt, answer and handoff note, and its chain (step N, which job it continues and
-  which jobs continue it); waiting jobs per model, with the loaded model marked, to judge
-  a switch; the cloud order and skip list. Refreshes every 4 s while the tab is visible.
-- **Strata activity:** who is using Strata right now (any strata-gate turn: batch jobs, AI Git Bot and other
-  strata-relay callers, model switches), who is waiting, and the last 15 turns that ended (how long each took, or
+- **Shows:** a top bar with Strata, Lemonade, the Ollama box and the cloud (short model names; the full ones on
+  hover); jobs (waiting and running, finished, all) with what each waits for or where it ran, live progress for jobs
+  on Strata and in the cloud, its prompt, answer and handoff note, and its chain (step N, which job it continues and
+  which jobs continue it). The side column starts with waiting jobs per model, with the loaded model marked, to
+  judge a switch (shown only when jobs wait for another model), then Strata activity, then Limits with the cloud
+  order folded under it. Refreshes every 4 s while the tab is visible.
+- **Strata activity:** the last hour as a bar chart; folded under it, who is waiting (any strata-gate turn: batch
+  jobs, AI Git Bot and other strata-relay callers, model switches) and the last 15 turns that ended (how long each took, or
   why it gave up) (details: wiki [Strata Gate and Activity](../../wiki/Strata-Gate-and-Activity)).
   The header shows "In use by …" while someone holds a turn. strata-gate keeps that history in
   its runtime folder (`history.jsonl`, last 200 turns, cleared on reboot). The MCP `queue` tool and
@@ -235,7 +237,8 @@ The GIF and both screenshots use demo data.
 - **Limits:** how many jobs each place may run at once. The cloud from 0 (off) to 5 (2 by default), this PC
   (Strata and Lemonade) on or off, and the Ollama box on or off. A change applies to the next job a place starts;
   jobs already running finish. With this PC off, jobs go to the Ollama box or the cloud (only jobs that allow it),
-  or wait until it's back on. Saved in `~/.local/state/model-router/batch/settings.json`.
+  or wait until it's back on. Saved in `~/.local/state/model-router/batch/settings.json`. Under it, the cloud
+  models in the order they are tried (full names), and a line for any model sitting out after a failure.
 - **Buttons per job:** waiting jobs have **Run next**, **Up**, **Down** and **Cancel** (the dispatcher takes waiting
   jobs in this order, among those the loaded model can run); running jobs have **Cancel**; finished jobs have
   **Run again** (submits a copy). It never switches models.
