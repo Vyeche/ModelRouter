@@ -174,6 +174,17 @@ def _alive(pid):
         return False
 
 
+def keep_draft(job, note):
+    """Finish a job that was handed on for a redo with its first draft: the redo never came, or it failed. A
+    weak answer that says so beats none."""
+    d = job["draft"]
+    ro = dict(d.get("ran_on") or {})
+    ro["notes"] = list(ro.get("notes") or []) + [note]
+    return update(job["id"], status="done", answer=d.get("answer") or "", finished=time.time(), ran_on=ro, error=None,
+                  draft=dict(d, kept=True), handoff_pending=False,
+                  handoff=plain_note(job, d.get("answer") or "", ro, why="the first draft was kept"))
+
+
 def _settle(job):
     """A running job whose worker died goes back to waiting (or fails after MAX_TRIES); an old one expires."""
     now = time.time()
@@ -190,11 +201,7 @@ def _settle(job):
     d = job.get("draft")
     if job.get("status") == "waiting" and isinstance(d, dict) and now - (d.get("at") or now) > REDO_WAIT_S \
             and (load(job["id"]) or {}).get("status") == "waiting":       # read again: the dispatcher may just have started it
-        # No stronger model took the redo in time: the helper's draft is the answer, and says so.
-        ro = dict(d.get("ran_on") or {})
-        ro["notes"] = list(ro.get("notes") or []) + [DRAFT_KEPT_NOTE]
-        job = update(job["id"], status="done", answer=d.get("answer") or "", finished=now, ran_on=ro, draft=dict(d, kept=True),
-                     handoff=plain_note(job, d.get("answer") or "", ro, why="the first draft was kept"), handoff_pending=False)
+        job = keep_draft(job, DRAFT_KEPT_NOTE)       # no stronger model took the redo in time
     if job.get("status") == "waiting" and now - job.get("created", now) > MAX_WAIT_S:
         job = update(job["id"], status="expired", finished=now,
                      error=f"no suitable model was loaded within {MAX_WAIT_S // 3600} h ({job.get('waiting_for')})")
@@ -1525,8 +1532,9 @@ def submit(prompt, who, think=False, yesno=False, files=(), images=(), max_token
     """combine: two models work on it. The job is submitted as a first draft, and a second job (the one returned)
     has a different model check the draft against the task and give the final answer. Both are ordinary jobs:
     each goes only where it would be allowed on its own, and each counts against the limits."""
-    if combine and (tools or yesno or model):
-        raise ValueError("combine doesn't go with tools, yesno or a named model: it needs two models free to choose")
+    if combine and (tools or yesno or model or images):
+        raise ValueError("combine doesn't go with tools, yesno, images or a named model: it needs two models free to "
+                         "choose, and the checking step gets text only")
     if combine:
         draft = submit(prompt, who, think, False, files, images, max_tokens, cloud_ok,
                        "First draft: " + short_description(description, prompt), continue_from, task, None, None, difficulty)
@@ -2049,6 +2057,7 @@ SECOND_LOOK_ASK = (
     "correct. Check only three things: it addresses the task that was asked; it is complete (not cut off part-way, "
     "not a placeholder, not a refusal); it does not say that a file or input was missing. Reply with exactly one "
     "line: PASS or FAIL, then a few words saying why.\n\n")
+DRAFT_REDO_FAILED_NOTE = "this is the first draft: it didn't pass a second look, and the stronger model's redo failed"
 DRAFT_KEPT_NOTE = "this is the first draft: it didn't pass a second look, and no stronger model was free to redo it in time"
 
 
@@ -3237,6 +3246,10 @@ def _run(job_id, where, model_id, think, inside_turn=None):
             update(job_id, status="waiting", pid=None, ran_on=None, fits={}, not_before=0, cloud_not_before=0,
                    provider_skipped=True, **_unpin(asked),
                    last_retry=f"{e}; handed to the cloud" if back else f"{where}/{model_id} gave an empty answer; handed to the cloud")
+            return 0
+        d = asked.get("draft")
+        if isinstance(d, dict) and not d.get("kept"):
+            keep_draft(asked, DRAFT_REDO_FAILED_NOTE)        # the redo failed: the sender still gets the first draft
             return 0
         update(job_id, status="failed", finished=time.time(), error=err)
         notify("failed", f"{where}/{model_id}" if model_id else where, f"job {job_id}: {err[:240]}")
