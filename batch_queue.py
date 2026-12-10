@@ -2258,7 +2258,9 @@ def tokens_about(text):
     return len(text or "") // 3          # a cautious guess: code and markup run about 3-4 characters a token
 
 
-QUIET_TOKENS_PER_S = 30    # how fast a cloud CLI that shows nothing until it's done is assumed to write, at the slowest
+# How fast a cloud CLI that shows nothing until it's done is assumed to write, at the slowest. OpenCode's free models
+# took 246 to 772 s for answers of up to 8,000 tokens (2026-12-10), so 30 a second stopped most of them early.
+QUIET_TOKENS_PER_S = 10
 
 
 def quiet_limit(model, wait, max_tokens=None):

@@ -1731,7 +1731,7 @@ class Dashboard(unittest.TestCase):
             self.assertFalse(timed_out)
             self.assertEqual(bq.quiet_limit("nvidia/vendor/m", 120, 8000), 120)
             self.assertEqual(bq.quiet_limit("codex/default", 120, 8000), 120)
-            self.assertEqual(bq.quiet_limit("opencode/opencode/m-free", 120, 8000), 120 + 8000 // 30)
+            self.assertEqual(bq.quiet_limit("opencode/opencode/m-free", 120, 4000), 120 + 4000 // 10)
             self.assertEqual(bq.quiet_limit("opencode/opencode/m-free", 120, 32000), 120 * bq.CLOUD_RUN_CAP)
         finally:
             if old_dir is None:
