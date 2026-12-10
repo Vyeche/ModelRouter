@@ -18,6 +18,7 @@ CFG = os.path.join(TMP, "config.json")
 with open(CFG, "w") as f:
     json.dump({"cloud": {"models": {"default": ["nvidia/vendor/m"]}}, "lab_path": "/nonexistent/lab.json"}, f)
 os.environ.setdefault("MODEL_ROUTER_CONFIG", os.devnull)   # never this machine's config.json; the class points at CFG
+os.environ["MODEL_ROUTER_BATCH_DIR"] = tempfile.mkdtemp(prefix="mr-test-queue-")  # never the real queue or its settings
 os.environ["MODEL_ROUTER_OLLAMA"] = "off"
 os.environ["MODEL_ROUTER_TOOLS"] = "off"
 sys.path.insert(0, ROOT)

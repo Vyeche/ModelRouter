@@ -20,6 +20,7 @@ CLI = os.path.join(ROOT, "model_router.py")
 MCP = os.path.join(ROOT, "mcp_server.py")
 GATE = os.environ.get("STRATA_GATE") or shutil.which("strata-gate")
 os.environ["MODEL_ROUTER_CONFIG"] = os.devnull  # never read this machine's config.json (real hosts, MCP commands)
+os.environ["MODEL_ROUTER_BATCH_DIR"] = tempfile.mkdtemp(prefix="mr-test-queue-")  # never the real queue or its settings
 os.environ["MODEL_ROUTER_OLLAMA"] = "off"     # never send test jobs to the real Ollama box (the policy enables it)
 os.environ["MODEL_ROUTER_TOOLS"] = "off"      # never start the real MCP servers (tools tests use tests/fake_mcp.py)
 FAKE_MCP = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fake_mcp.py")
