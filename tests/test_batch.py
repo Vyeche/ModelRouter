@@ -2245,6 +2245,11 @@ class StatsLedger(unittest.TestCase):
         self.assertFalse(bq.held_back(weak, "ollama", "small", chat, dict(qs, learn=False), pol))   # switched off
         self.assertFalse(bq.held_back(weak, "ollama", "small", dict(chat, override={"where": "provider"}), qs, pol))
         self.assertFalse(bq.held_back({}, "ollama", "small", chat, qs, pol))
+        only = {"models": {"ob": {"server": "ollama"}, "st": {"server": "strata"}}}
+        mine = {"task": "chat", "fits": {"ob": False}, "created": now - 60}       # the only fit is the helper itself
+        self.assertFalse(bq.held_back(weak, "ollama", "small", mine, qs, only))
+        self.assertTrue(bq.held_back(weak, "ollama", "small", dict(mine, fits={"ob": False, "st": False}), qs, only))
+        self.assertTrue(bq.held_back(weak, "ollama", "small", dict(mine, fallback={"st": False}), qs, only))
         late = dict(chat, created=now - bq.HELD_BACK_S - 5)
         self.assertFalse(bq.held_back(weak, "ollama", "small", late, qs, pol))               # it waited long enough
         n = [x for x in bq.notices() if x.get("kind") == "marks"]

@@ -1355,6 +1355,7 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
 .mixlist li { display: grid; grid-template-columns: 10px minmax(0, 1fr) auto 3.2em; gap: 8px; align-items: center; }
 .mixlist .nm { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--mono); font-size: .8rem; }
 .mixlist .n, .mixlist .pc { color: var(--muted); text-align: right; font-variant-numeric: tabular-nums; }
+.c-warn { background: var(--accent); } .c-bad { background: var(--bad); }
 .c0 { background: var(--wait); } .c1 { background: var(--relay); } .c2 { background: var(--switch); }
 .c3 { background: var(--ok); } .c4 { background: var(--accent); } .c5 { background: var(--faint); }
 @media (max-width: 960px) { .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } .kpi:nth-child(3) { border-left: 0; }
@@ -3166,11 +3167,11 @@ function renderStats() {
       r[0] + " done, " + r[1] + " failed, " + r[2] + " refused"}) : null)),
     busiest(rows, b));
   // mixes
-  const mix = (items, box) => {
+  const mix = (items, box, tone) => {     // tone(name) gives a colour class when the colour should mean something
     const sum = items.reduce((a, x) => a + x[1], 0);
     if (!sum) { box.replaceChildren(el("p", {class: "side", text: "Nothing in this range."})); return; }
-    box.replaceChildren(el("div", {class: "mixbar", "aria-hidden": "true"}, ...items.map(([k, n], i) => el("i", {class: "c" + (i % 6), style: "flex:" + n, title: k + ": " + n}))),
-      el("ul", {class: "mixlist"}, ...items.map(([k, n], i) => el("li", {}, el("span", {class: "kd c" + (i % 6)}), el("span", {class: "nm", text: k, title: k}),
+    box.replaceChildren(el("div", {class: "mixbar", "aria-hidden": "true"}, ...items.map(([k, n], i) => el("i", {class: tone ? tone(k) : "c" + (i % 6), style: "flex:" + n, title: k + ": " + n}))),
+      el("ul", {class: "mixlist"}, ...items.map(([k, n], i) => el("li", {}, el("span", {class: "kd " + (tone ? tone(k) : "c" + (i % 6))}), el("span", {class: "nm", text: k, title: k}),
         el("span", {class: "n", text: String(n)}), el("span", {class: "pc", text: Math.round(100 * n / sum) + "%"})))));
   };
   const SERVER = {strata: "Strata", lemonade: "Lemonade", ollama: "Ollama box", nvidia: "NVIDIA", openrouter: "OpenRouter",
@@ -3184,7 +3185,7 @@ function renderStats() {
   if (M.rated) {
     const WHY = {correct: "Correct", partly: "Partly right", wrong: "Wrong", made_things_up: "Made things up", missed_the_point: "Missed the point",
       false_finding: "False finding", empty: "Empty", cut_off: "Cut off", too_slow: "Too slow", not_verified: "Not verified"};
-    mix(M.bands.filter(x => x[1]), $("mix-band"));
+    mix(M.bands.filter(x => x[1]), $("mix-band"), k => k.startsWith("Poor") ? "c-bad" : k.startsWith("Mixed") ? "c-warn" : "c0");   // as the bars beside it
     if (M.reasons.length) mix(M.reasons.map(([k, n]) => [WHY[k] || k, n]), $("mix-why"));
     else $("mix-why").replaceChildren(el("p", {class: "side", text: "No reasons were given."}));
     const held = (m) => (data.marks || []).some(x => x.held_back && x.server === m.server && x.model === m.model && x.task === m.task);
