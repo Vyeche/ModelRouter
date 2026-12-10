@@ -235,6 +235,7 @@ def rate(job_id, rating, who, reason=None):
 MARKS_MIN = 5            # marks a model needs on one kind of job before they steer anything
 MARKS_BELOW = 4.0        # an average under this (of 10) holds a helper model back from that kind of job
 MARKS_DAYS = 30          # only marks this recent count: a model, or how it is loaded, can change
+HELD_BACK_S = 900        # a job is kept from a poorly marked helper this long; after that it may go there anyway
 
 
 def weak_models(records=None, now=None):
@@ -274,8 +275,10 @@ def held_back(weak, server, model, job, qs, policy):
     hit = weak.get((server, model, job.get("task")))
     if not hit or not other_route(job, qs, policy):
         return False
-    if not any(n.get("kind") == "marks" and n.get("model") == f"{server}/{model}" and not n.get("dismissed")
-               for n in notices()):
+    if time.time() - (job.get("created") or 0) > HELD_BACK_S:
+        return False                      # the better model never came (not loaded, busy): a weak answer beats none
+    if not any(n.get("kind") == "marks" and n.get("model") == f"{server}/{model}" for n in notices()):
+        # once per model, dismissed or not: dismissing it must not bring it straight back
         notify("marks", f"{server}/{model}", f"average mark {hit[0]} of 10 from {hit[1]} {job.get('task') or 'general'} "
                "jobs: those jobs now go to another model when one can take them (Limits: Learn from marks)")
     return True

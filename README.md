@@ -204,7 +204,7 @@ Lab scores say how a model did on tests. The queue also keeps how it did on your
   default; nothing is sent anywhere. Rows for Strata and Lemonade models carry the Lab's model key (`lab_key`).
 - **Marks steer the helper lanes.** A helper model (the Ollama box, a spare server) whose marks for one kind of
   job average under 4 of 10, over at least 5 jobs in the last 30 days, stops getting that kind of job while another
-  model can take it. A notice says when that starts, and `field-stats` shows it as `held_back`. Marks never make
+  model can take it. A job that has waited 15 minutes may go to it anyway. A notice says when that starts, and `field-stats` shows it as `held_back`. Marks never make
   a model fit a job, never touch Strata, Lemonade, the cloud order or a model named for the job, and never
   override Local only or `cloud_ok`. "Learn from marks" under Limits turns it off.
 - **Without AI Model Lab.** A fresh install has no test scores, so these marks are its own evidence of which
