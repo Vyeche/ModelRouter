@@ -377,6 +377,12 @@ def queue_settings():
 def set_queue_settings(**changes):
     """Change some of queue_settings() and save them. Raises ValueError for an unknown name or a bad value.
     Jobs already running finish; the new limits apply to the next job each lane starts."""
+    with open(os.path.join(jobs_dir(), "settings.lock"), "a") as lk:
+        fcntl.flock(lk, fcntl.LOCK_EX)              # two changes at once (two tabs): neither one is lost
+        return _change_settings(changes)
+
+
+def _change_settings(changes):
     s = queue_settings()
     for k, v in changes.items():
         if k == "cloud_parallel":
@@ -395,14 +401,14 @@ def set_queue_settings(**changes):
     return s
 
 
-def ollama_settings(policy):
+def ollama_settings(policy, qs=None):
     o = dict(policy.get("ollama") or {})
     o.setdefault("url", mr.OLLAMA)
     o.setdefault("enabled", False)
     if os.environ.get("MODEL_ROUTER_OLLAMA") == "off":     # the tests set this: never send to the real Ollama box
         o["enabled"] = False
     o["paused"] = os.path.exists(os.path.join(os.path.dirname(jobs_dir()), "ollama-paused"))
-    o["off"] = not queue_settings()["ollama"]           # turned off on the dashboard
+    o["off"] = not (qs or queue_settings())["ollama"]   # turned off on the dashboard
     return o
 
 
@@ -630,7 +636,7 @@ def dispatch():
             for j in jobs)
         state = mr.live_state(timeout=3) if waiting else {}
         now = time.time()
-        osets = ollama_settings(policy)
+        osets = ollama_settings(policy, qs)
         busy_nas = nas is not None or any(j.get("status") == "running" and (j.get("ran_on") or {}).get("server") == "ollama"
                                           for j in jobs)
         nas_loaded = mr.ollama_loaded() if (waiting and not busy_nas and osets["enabled"] and not osets["paused"]
