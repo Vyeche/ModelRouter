@@ -588,7 +588,7 @@ main { max-width: 1240px; margin: 0 auto; padding: 24px 24px 64px; display: grid
   grid-template-columns: minmax(0, 1fr) 340px; align-items: start; }
 @media (max-width: 960px) { main { grid-template-columns: minmax(0, 1fr); } aside { position: static; } .top { position: static; } }
 @media (max-width: 640px) {
-  .srv.strata .m { display: none; } .top-in { gap: 10px 16px; padding: 12px 16px; } main { padding: 16px 16px 48px; }
+  .srv.strata .m, .srv.cloud .m { display: none; } .top-in { gap: 10px 16px; padding: 12px 16px; } main { padding: 16px 16px 48px; }
   .servers { order: 3; flex-basis: 100%; } .fresh { margin-left: auto; }
 }
 
@@ -1082,10 +1082,36 @@ function renderServers() {
         nas.off ? el("span", {class: "c", text: "off"}) :
         name ? el("b", {text: name}) : el("span", {class: "c", text: "no model loaded"})));
   }
+  box.append(cloudChip());
   if (data.model_id && !data.loaded_key)
     box.append(el("div", {class: "srv"}, "Not in the lab data: only jobs with an unclear task run"));
 }
 
+const PROVIDER = {nvidia: "NVIDIA", openrouter: "OpenRouter"};
+function cloudChip() {
+  // The cloud lane: which model is tried first (skipping any sitting out), how many cloud jobs run now, and the limit.
+  const skips = data.cloud_skips || {}, order = data.cloud_order || [];
+  const next = order.find(m => !(m in skips)) || null;
+  const running = data.jobs.filter(j => j.status === "running" && j.ran_on && j.ran_on.server === "nvidia");
+  const waiting = data.jobs.filter(j => j.status === "waiting" && j.cloud_ok).length;
+  const limit = data.settings ? data.settings.cloud_parallel : null;
+  const prov = next ? (PROVIDER[next.split("/")[0]] || next.split("/")[0]) : "";
+  const model = next ? next.split("/").pop() : "";
+  let cls = "srv cloud", state;
+  if (limit === 0) { cls += " down"; state = "off"; }
+  else if (running.length) { cls += " busy"; state = running.length + (limit ? " of " + limit : "") + " running"; }
+  else if (!next) { cls += " down"; state = "every model sitting out"; }
+  else { cls += " free"; state = "idle"; }
+  return el("div", {class: cls,
+      title: "The cloud: jobs whose sender allowed it (cloud_ok) go here when no local model fits or they have waited 5 minutes. " +
+        (limit === 0 ? "Turned off under Limits. " : "Up to " + limit + " at once (Limits). ") +
+        (next ? "Tried first: " + next + ". " : "") +
+        (running.length ? "Running now: " + running.map(j => j.description).join("; ") + ". " : "") +
+        (waiting ? waiting + " waiting job" + (waiting > 1 ? "s allow" : " allows") + " the cloud." : "")},
+    el("span", {class: "dot"}), "Cloud", el("span", {class: "sep"}), el("span", {class: "state", text: state}),
+    next && limit !== 0 ? el("span", {class: "sep m"}) : null,
+    next && limit !== 0 ? el("b", {class: "m", text: (prov ? prov + " · " : "") + model}) : null);
+}
 function counts() {
   const c = {active: 0, finished: 0, all: data.jobs.length};
   for (const j of data.jobs) OPEN.has(j.status) ? c.active++ : c.finished++;
