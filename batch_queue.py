@@ -946,7 +946,7 @@ def _providers():
 
 
 PROVIDER_CTX_S = 60          # how often an added server is asked what context its models are loaded with
-PROVIDER_CTX_LEARNED_S = 1800    # a size learned from a refusal is trusted this long (the owner may reload it bigger)
+PROVIDER_CTX_LEARNED_S = 600     # a size learned from a refusal is trusted this long (the owner may reload it bigger)
 
 
 def _pctx_path():
@@ -1006,6 +1006,22 @@ def refresh_provider_ctx(provs, now=None):
             e["models"] = dict(keep, **{m: {"ctx": n, "at": now, "src": "server"} for m, n in (said or {}).items()})
         with contextlib.suppress(Exception):
             _save_provider_ctx(change)
+
+
+_pctx_thread = None
+
+
+def refresh_provider_ctx_soon():
+    """refresh_provider_ctx on a background thread, one at a time, so the dispatcher never waits on a server."""
+    global _pctx_thread
+    if _pctx_thread is not None and _pctx_thread.is_alive():
+        return
+
+    def work():
+        with contextlib.suppress(Exception):
+            refresh_provider_ctx(_providers())
+    _pctx_thread = threading.Thread(target=work, daemon=True)
+    _pctx_thread.start()
 
 
 def job_needs(job):
@@ -1392,7 +1408,7 @@ def dispatch():
         qs = queue_settings()
         lcache = {}
         if qs["spare"]:
-            refresh_provider_ctx(_providers())
+            refresh_provider_ctx_soon()            # in the background: a slow server never holds the line up
         provs = _providers()
         jobs = [local_view(j, policy, qs, _cache=lcache, provs=provs) for j in all_jobs()]   # Settings: local order
         waiting = sorted((j for j in jobs if j.get("status") == "waiting"), key=order_of)
