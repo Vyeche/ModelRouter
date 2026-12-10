@@ -1678,9 +1678,10 @@ def learn_context(model, why):
     m = CONTEXT_ERR.search(why or "")
     if not m:
         return False
-    d = cloud_context()
-    d[model] = int(m.group(1))
-    with contextlib.suppress(OSError):
+    with contextlib.suppress(OSError), open(_ctx_path() + ".lock", "a") as lk:
+        fcntl.flock(lk, fcntl.LOCK_EX)                  # two jobs learning at once both keep their entry
+        d = cloud_context()
+        d[model] = int(m.group(1))
         tmp = _ctx_path() + ".tmp"
         with open(tmp, "w") as f:
             json.dump(d, f)
@@ -1698,7 +1699,9 @@ def _stream_omp(cmd, text, workdir, on_event, timeout=None):
     CLOUD_TIMEOUT): a model that is visibly thinking or writing keeps going, up to CLOUD_RUN_CAP times that."""
     timeout = timeout or CLOUD_TIMEOUT
     with tempfile.TemporaryFile(mode="w+") as errf:
-        p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errf, text=True, cwd=workdir)
+        # Its own process group, so stopping it also stops any helper it started that still holds the pipe.
+        p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errf, text=True, cwd=workdir,
+                             start_new_session=True)
 
         def feed():
             try:
@@ -1716,7 +1719,7 @@ def _stream_omp(cmd, text, workdir, on_event, timeout=None):
                 if now - seen["last"] > timeout or now - start > timeout * CLOUD_RUN_CAP:
                     seen["killed"] = True
                     with contextlib.suppress(OSError):
-                        p.kill()
+                        os.killpg(p.pid, signal.SIGKILL)
                     return
         timer = threading.Thread(target=watch, daemon=True)
         timer.start()
