@@ -254,7 +254,7 @@ def docs_url():
 
 
 def state():
-    policy = mr.load_json(mr.POLICY)
+    policy = bq._policy()            # with the cloud models from config.json
     st = mr.live_state(timeout=2)
     jobs = [bq._settle(j) for j in bq.all_jobs()]
     per_model = {}
@@ -314,6 +314,9 @@ def state():
         "docs_url": docs_url(),
         "cloud_order": bq.cloud_models(None, policy),
         "backends": {k: bq.backend_ready(k) for k in bq.BACKENDS},
+        "chains": {t: bq.cloud_chain(t, policy) for t in bq.CHAIN_TASKS},
+        "chain_own": sorted(t for t in bq.CHAIN_TASKS if t in (policy.get("cloud") or {}) or t in bq.queue_settings()["chains"]),
+        "cloud_waits": list(bq.CLOUD_WAITS),
         "notices": bq.notices()[:50],
         "batch_rule": policy.get("batch_rule", ""),
         "jobs": out_jobs,
@@ -409,7 +412,7 @@ class Handler(BaseHTTPRequestHandler):
                 or not self._authed():
             return self._send(403, '{"error": "refused"}')
         try:
-            n = min(int(self.headers.get("Content-Length") or 0), 1000)
+            n = min(int(self.headers.get("Content-Length") or 0), 20000 if self.path == "/api/settings" else 1000)
             body = json.loads(self.rfile.read(n) or b"{}")
             if self.path == "/api/notices":
                 ids = body.get("ids") if isinstance(body, dict) else None
@@ -798,6 +801,55 @@ pre .nh.first { margin-top: 0; }
 .nbadge { display: inline-block; min-width: 18px; margin-left: 6px; padding: 0 5px; border-radius: 9px; background: var(--accent);
   color: #1a1a1a; font-size: .72rem; font-weight: 700; line-height: 18px; text-align: center; font-variant-numeric: tabular-nums; }
 .nbadge[hidden] { display: none; }
+.set-sec { margin-top: 16px; }
+.set-sec .box-head { flex-wrap: wrap; gap: 10px; }
+#chain-tasks { flex-wrap: wrap; max-width: 100%; }
+.set-backends { display: grid; gap: 10px; margin-top: 10px; }
+.set-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
+.set-row label b { margin-right: 6px; }
+.set-foot { display: flex; gap: 12px; align-items: center; margin-top: 14px; flex-wrap: wrap; }
+.flow { list-style: none; margin: 16px 0 0; padding: 0; display: flex; flex-wrap: wrap; align-items: center; row-gap: 14px; }
+.flow .node { border: 1px dashed var(--line-2); border-radius: 10px; padding: 10px 12px; display: grid; gap: 2px; max-width: 200px; font-size: .86rem; }
+.flow .node.start { border-color: rgba(230,126,0,.5); }
+.flow .conn { display: flex; flex-direction: column; align-items: center; min-width: 64px; color: var(--faint); font-size: .7rem; text-align: center; padding: 0 4px; }
+.flow .conn::before { content: ""; display: block; width: 100%; min-width: 48px; height: 2px; margin: 4px 0;
+  background: linear-gradient(90deg, var(--line-2), var(--line-2)) left / calc(100% - 7px) 2px no-repeat; clip-path: none; }
+.flow .conn::after { content: ""; position: relative; top: -9px; align-self: flex-end; width: 0; height: 0;
+  border-left: 7px solid var(--line-2); border-top: 5px solid transparent; border-bottom: 5px solid transparent; }
+.flow .conn span { order: -1; }
+.flow .step { width: 236px; border: 1px solid var(--line-2); border-radius: 10px; background: var(--panel); padding: 10px 12px;
+  display: grid; gap: 6px; cursor: grab; transition: border-color .15s, opacity .15s, transform .15s cubic-bezier(.16,1,.3,1); }
+.flow .step.s-on { border-color: rgba(108,199,136,.45); }
+.flow .step.s-warn { border-color: rgba(230,126,0,.55); }
+.flow .step.s-off { opacity: .55; border-style: dashed; }
+.flow .step.dragging { opacity: .4; }
+.flow .step.drop-before { box-shadow: -4px 0 0 var(--accent); }
+.flow .step.drop-after { box-shadow: 4px 0 0 var(--accent); }
+.step-top { display: flex; align-items: center; gap: 8px; font-size: .78rem; color: var(--muted); }
+.step-top .n { margin-left: auto; font-variant-numeric: tabular-nums; color: var(--faint); }
+.grip { width: 8px; height: 14px; background: radial-gradient(circle, var(--faint) 1.2px, transparent 1.4px) 0 0 / 4px 4px; }
+.step-name { font-size: .84rem; color: var(--text); overflow-wrap: anywhere; }
+.step-why { font-size: .76rem; color: var(--muted); }
+.step-ctl { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font-size: .8rem; }
+.step-ctl select { font-size: .78rem; }
+.sw { display: inline-flex; gap: 6px; align-items: center; cursor: pointer; }
+.moves { margin-left: auto; display: inline-flex; gap: 4px; }
+.btn.step-mv { padding: 2px 8px; line-height: 1.2; font-size: .9rem; }
+.set-row select, .step-ctl select { font: inherit; font-size: .8rem; color: var(--text); background: var(--panel-2); border: 1px solid var(--line-2);
+  border-radius: 7px; padding: 3px 6px; cursor: pointer; }
+.set-row select { min-width: 6em; font-size: .84rem; padding: 4px 8px; }
+.set-row select:hover:not(:disabled), .step-ctl select:hover { border-color: var(--accent); }
+.set-row select:disabled { opacity: .5; cursor: not-allowed; }
+.sw input { accent-color: var(--accent); width: 15px; height: 15px; }
+@media (max-width: 640px) {
+  .flow { flex-direction: column; align-items: stretch; }
+  .flow .step, .flow .node { width: auto; max-width: none; }
+  .flow .conn { min-height: 34px; flex-direction: row; justify-content: center; gap: 8px; }
+  .flow .conn::before { width: 2px; min-width: 2px; height: 28px; background: var(--line-2); }
+  .flow .conn::after { display: none; }
+  .flow .step.drop-before { box-shadow: 0 -4px 0 var(--accent); }
+  .flow .step.drop-after { box-shadow: 0 4px 0 var(--accent); }
+}
 .notices { list-style: none; margin: 16px 0 0; padding: 0; display: grid; gap: 10px; }
 .notice { border: 1px solid var(--line); border-left: 3px solid var(--wait); border-radius: 10px; background: var(--panel); padding: 12px 14px; display: grid; gap: 4px; }
 .notice.k-login, .notice.k-limit { border-left-color: var(--accent); }
@@ -932,7 +984,7 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
 <header class="top"><div class="top-in">
   <a class="brand" href="#" aria-label="Batch Queue: home"><img src="/favicon.svg" width="26" height="26" alt=""><h1>Batch Queue</h1></a>
   <nav class="views" aria-label="Views">
-    <a href="#" data-view="queue">Queue</a><a href="#stats" data-view="stats">Stats</a><a href="#notices" data-view="notices">Notices<span class="nbadge" id="nbadge" hidden></span></a><a href="#help" data-view="help">Help</a>
+    <a href="#" data-view="queue">Queue</a><a href="#stats" data-view="stats">Stats</a><a href="#notices" data-view="notices">Notices<span class="nbadge" id="nbadge" hidden></span></a><a href="#settings" data-view="settings">Settings</a><a href="#help" data-view="help">Help</a>
   </nav>
   <div class="servers" id="servers"></div>
   <div class="fresh" id="fresh">Loading…</div>
@@ -970,12 +1022,8 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
         <select id="lim-pc" data-k="pc"><option value="1">1 at a time</option><option value="0">Off</option></select>
         <label for="lim-ollama" id="lim-ollama-l" hidden>Ollama box</label>
         <select id="lim-ollama" data-k="ollama" hidden><option value="1">1 at a time</option><option value="0">Off</option></select>
-        <label for="lim-wait">Wait per cloud model</label>
+        <label for="lim-wait">Wait per cloud model <a class="faint-note" href="#settings">chain</a></label>
         <select id="lim-wait" data-k="cloud_wait"><option value="120">2 min</option><option value="180">3 min</option><option value="300">5 min</option><option value="600">10 min</option></select>
-        <label for="lim-codex" id="lim-codex-l" hidden>Codex <span class="faint-note">backup</span></label>
-        <select id="lim-codex" data-k="codex" hidden><option value="1">On</option><option value="0">Off</option></select>
-        <label for="lim-opencode" id="lim-opencode-l" hidden>OpenCode <span class="faint-note">backup</span></label>
-        <select id="lim-opencode" data-k="opencode" hidden><option value="1">On</option><option value="0">Off</option></select>
       </div>
       <p class="side lim-note" id="lim-note" hidden></p>
       <p class="side skips-line" id="skips" hidden></p>
@@ -1014,6 +1062,25 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
   <div class="pop-b"><button class="btn primary" type="button" id="pop-see">See notices</button>
     <button class="btn" type="button" id="pop-ok">Dismiss</button></div>
 </div>
+<main id="v-settings" class="single" hidden>
+  <div class="st-head"><div><h2 class="page">Settings</h2>
+    <p class="side">Which cloud models a job may use, and in what order. Only jobs whose sender allowed the cloud go
+      there; local models are still picked from the lab scores. Saved on this machine, never in the repo.</p></div></div>
+  <section class="box set-sec">
+    <h3 class="h">Backups</h3>
+    <p class="side">Cloud tools that run in a locked box on this PC, with your own sign-in. Off means they're skipped in
+      every chain.</p>
+    <div class="set-backends" id="set-backends"></div>
+  </section>
+  <section class="box set-sec">
+    <div class="box-head"><h3 class="h">Cloud chain</h3>
+      <div class="range" role="group" aria-label="Job type" id="chain-tasks"></div></div>
+    <p class="side" id="chain-sub"></p>
+    <ol class="flow" id="flow" aria-label="Cloud models in the order they are tried"></ol>
+    <div class="set-foot"><button class="btn" type="button" id="chain-reset" data-k="chain-reset">Use config.json's order</button>
+      <span class="side" id="chain-note" role="status"></span></div>
+  </section>
+</main>
 <main id="v-help" class="single help" hidden>
   <h2 class="page">Help</h2>
   <p class="lead">This page shows the <b>batch queue</b>: side jobs that chats (Claude Code, OMP, OpenCode) hand to the local
@@ -1503,7 +1570,10 @@ function renderGate() {
   const g = data.gate;
   if (!g) { tl.append(el("p", {class: "side", text: "strata-gate isn't installed here, so turns can't be shown."})); $("gate-more").hidden = true; return; }
   const inLine = g.now.filter(q => q.doing !== "using").length;
-  $("gate-sum").textContent = (inLine ? inLine + " in line · " : "") + "recent turns";
+  // Name the recent callers on the folded line, so AI Git Bot and the others show without opening it.
+  const last = g.recent.find(r => r.ended), who = [...new Set(g.recent.slice(0, 15).map(r => shortWho(r.who)))].slice(0, 3);
+  $("gate-sum").textContent = (inLine ? inLine + " in line · " : "") + (who.length ? "Recent: " + who.join(", ") +
+    (last ? " · last " + ago(last.ended) : "") : "Recent turns");
   if (!g.now.length) nowBox.append(el("li", {class: "side", text: "Nobody is using Strata right now."}));
   // Each caller keeps its own colour (as in the legend); who has Strata is said in words, not by colour.
   const holding = g.now.filter(q => q.doing === "using"), queued = g.now.filter(q => q.doing !== "using");
@@ -1594,7 +1664,6 @@ function renderLimits() {
     sel.classList.toggle("off", sel.value === "0");
   }
   $("lim-ollama").hidden = $("lim-ollama-l").hidden = !data.nas;
-  for (const k of ["codex", "opencode"]) $("lim-" + k).hidden = $("lim-" + k + "-l").hidden = !(data.backends || {})[k];
   const ollamaOn = !!data.nas && s.ollama;
   let note = "";
   if (!s.pc && !s.cloud_parallel && !ollamaOn) note = "Everything is off: new jobs wait until you turn something back on (up to 12 hours).";
@@ -1664,7 +1733,7 @@ function alertBanner(msg) { fetchMsg = msg; showBanner(); }
 function actionError(msg) { actMsg = msg; clearTimeout(actTimer); actTimer = setTimeout(() => { actMsg = ""; showBanner(); }, 10000); showBanner(); }
 function fromHash() {
   const h = location.hash.slice(1);
-  if (h === "stats" || h === "help" || h === "notices") view = h;
+  if (h === "stats" || h === "help" || h === "notices" || h === "settings") view = h;
   else { view = "queue"; tab = (h === "finished" || h === "all") ? h : "active"; }
 }
 function render(force) {
@@ -1678,7 +1747,7 @@ function render(force) {
 function renderAll(force) {
   const hash = view !== "queue" ? view : tab === "active" ? "" : tab;
   if (location.hash.slice(1) !== hash) history.replaceState(null, "", hash ? "#" + hash : location.pathname + location.search);
-  for (const v of ["queue", "stats", "help", "notices"]) $("v-" + v).hidden = view !== v;
+  for (const v of ["queue", "stats", "help", "notices", "settings"]) $("v-" + v).hidden = view !== v;
   for (const a of document.querySelectorAll(".views a"))
     if (a.dataset.view === view) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
   renderServers();
@@ -1686,9 +1755,117 @@ function renderAll(force) {
   if (view === "queue") { renderLemonReady(); renderToday(); renderTabs(); renderJobs(force); renderSide(); }
   else if (view === "stats") renderStats();
   else if (view === "notices") renderNotices();
+  else if (view === "settings") renderSettings();
   else renderHelp();
   renderNoticeBadge(); renderPop();
 }
+
+// ---------------------------------------------------------------- settings
+const TASK_NAME = {default: "Default", code: "Code", reasoning: "Reasoning", long: "Long", vision: "Vision", chat: "Chat", agent: "Agent", review: "Review"};
+let chainTask = "default", chainDraft = null, dragFrom = null, chainBusy = false, savesLeft = 0, saveLine = Promise.resolve();
+function saveSettings(body, what) {
+  // One save at a time, in the order they were made (quick drags in a row land in order); the draft stays on
+  // screen until the last one is in.
+  savesLeft++; chainBusy = true;
+  saveLine = saveLine.then(async () => {
+    try {
+      const r = await fetch("/api/settings", {method: "POST", headers: {"Content-Type": "application/json", "X-Batch-Dashboard": "1"}, body: JSON.stringify(body)});
+      if (r.status === 401 || r.status === 403) { location.href = "/login"; return; }
+      if (!r.ok) throw new Error((await r.json()).error || r.status);
+      $("chain-note").textContent = "Saved: " + what;
+    } catch (e) { actionError("Couldn't save the setting: " + e.message); }
+    if (--savesLeft === 0) { chainBusy = false; chainDraft = null; await refresh(); }
+  });
+  return saveLine;
+}
+function stepState(e) {
+  const k = e.model.split("/")[0], b = k === "codex" || k === "opencode" ? k : null, skips = data.cloud_skips || {};
+  if (!e.on) return ["off", "Switched off in this chain"];
+  if (b && !(data.backends || {})[b]) return ["warn", "Not installed here (or bubblewrap is missing)"];
+  if (b && !data.settings[b]) return ["warn", BACKEND_NAME[b] + " is switched off under Backups"];
+  if (e.model in skips) return ["warn", "Sitting out after a failure, back in " + until(skips[e.model])];
+  return ["on", b ? "Text only: jobs with images skip it" : ""];
+}
+function moveStep(from, to) {
+  const c = chainDraft || data.chains[chainTask].map(e => ({...e}));
+  if (to < 0 || to >= c.length || from === to) return;
+  const [e] = c.splice(from, 1); c.splice(to, 0, e);
+  chainDraft = c; renderFlow();
+  saveSettings({chains: {[chainTask]: c}}, TASK_NAME[chainTask] + " order");
+}
+function setStep(i, change, what) {
+  const c = (chainDraft || data.chains[chainTask]).map(e => ({...e}));
+  Object.assign(c[i], change); chainDraft = c; renderFlow();
+  saveSettings({chains: {[chainTask]: c}}, what);
+}
+function renderSettings() {
+  const be = $("set-backends"); be.replaceChildren();
+  for (const k of ["codex", "opencode"]) {
+    const ready = !!(data.backends || {})[k], on = !!data.settings[k];
+    const id = "set-" + k;
+    be.append(el("div", {class: "set-row"},
+      el("label", {for: id}, el("b", {text: BACKEND_NAME[k]}), el("span", {class: "side", text: ready ? (k === "codex" ? " your codex sign-in, no files from this PC" : " free models, read-only tools in an empty folder") : " not installed here (or bubblewrap is missing)"})),
+      el("select", {id, "data-k": id, disabled: ready ? null : "", onchange: (ev) => saveSettings({[k]: ev.target.value === "1"}, BACKEND_NAME[k] + " " + (ev.target.value === "1" ? "on" : "off"))},
+        el("option", {value: "1", text: "On", selected: on ? "" : null}), el("option", {value: "0", text: "Off", selected: on ? null : ""}))));
+  }
+  const tabs = $("chain-tasks"); tabs.replaceChildren();
+  for (const t of Object.keys(TASK_NAME)) tabs.append(el("button", {type: "button", "data-k": "task:" + t, text: TASK_NAME[t],
+    "aria-pressed": String(t === chainTask), onclick: () => { chainTask = t; chainDraft = null; renderSettings(); }}));
+  const own = (data.chain_own || []).includes(chainTask);
+  $("chain-sub").textContent = (chainTask === "default" ? "Used by every job type that has no chain of its own. " :
+    own ? "" : "Same as Default until you change something here. ") +
+    "Drag a model to change the order (or use its arrows). Each one gets its wait; if it fails or runs out of time, the next one takes over.";
+  $("chain-reset").hidden = !(data.settings.chains || {})[chainTask];
+  if (!chainBusy) renderFlow();
+}
+function renderFlow() {
+  const flow = $("flow"), c = chainDraft || data.chains[chainTask] || [];
+  flow.replaceChildren();
+  flow.append(el("li", {class: "node start"}, el("b", {text: "A job that allows the cloud"}), el("span", {class: "side", text: TASK_NAME[chainTask].toLowerCase() + " jobs"})));
+  if (!c.length) flow.append(el("li", {class: "node", text: "No cloud models are set up: list them in config.json's \"cloud\"."}));
+  const waits = data.cloud_waits || [];
+  c.forEach((e, i) => {
+    const [st, why] = stepState(e), cut = e.model.indexOf("/"), prov = e.model.slice(0, cut), name = e.model.split("/").pop();
+    flow.append(el("li", {class: "conn" + (st === "off" ? " skip" : ""), "aria-hidden": "true"}, el("span", {text: i ? "fails or times out" : "first"})));
+    const card = el("li", {class: "step s-" + st, draggable: "true", "data-i": String(i),
+        title: e.model + (why ? "\n" + why : "")},
+      el("div", {class: "step-top"}, el("span", {class: "grip", "aria-hidden": "true"}), el("span", {class: "prov", text: PROVIDER[prov] || prov}),
+        el("span", {class: "n", text: String(i + 1)})),
+      el("div", {class: "mono step-name", text: name}),
+      why ? el("div", {class: "step-why", text: why}) : null,
+      el("div", {class: "step-ctl"},
+        el("label", {class: "sw"}, el("input", {type: "checkbox", "data-k": "on:" + e.model, checked: e.on ? "" : null,
+          "aria-label": "Use " + e.model, onchange: (ev) => setStep(i, {on: ev.target.checked}, name + (ev.target.checked ? " on" : " off"))}),
+          el("span", {text: e.on ? "On" : "Off"})),
+        el("select", {"data-k": "wait:" + e.model, "aria-label": "Wait for " + e.model,
+            onchange: (ev) => setStep(i, {wait: ev.target.value ? Number(ev.target.value) : null}, name + " wait")},
+          el("option", {value: "", text: "Wait: " + secs(data.settings.cloud_wait) + " (Limits)", selected: e.wait ? null : ""}),
+          ...waits.map(w => el("option", {value: String(w), text: "Wait: " + secs(w), selected: e.wait === w ? "" : null}))),
+        el("span", {class: "moves"},
+          el("button", {class: "btn step-mv", type: "button", "data-k": "left:" + e.model, "aria-label": "Try " + name + " earlier", disabled: i ? null : "", onclick: () => moveStep(i, i - 1), text: "←"}),
+          el("button", {class: "btn step-mv", type: "button", "data-k": "right:" + e.model, "aria-label": "Try " + name + " later", disabled: i < c.length - 1 ? null : "", onclick: () => moveStep(i, i + 1), text: "→"}))));
+    card.addEventListener("dragstart", (ev) => { dragFrom = i; card.classList.add("dragging"); ev.dataTransfer.effectAllowed = "move"; ev.dataTransfer.setData("text/plain", e.model); });
+    card.addEventListener("dragend", () => { dragFrom = null; for (const n of flow.querySelectorAll(".step")) n.classList.remove("dragging", "drop-before", "drop-after"); });
+    card.addEventListener("dragover", (ev) => {
+      if (dragFrom === null) return;
+      ev.preventDefault();
+      const r = card.getBoundingClientRect(), vertical = getComputedStyle(flow).flexDirection === "column";
+      const after = vertical ? ev.clientY > r.top + r.height / 2 : ev.clientX > r.left + r.width / 2;
+      card.classList.toggle("drop-after", after); card.classList.toggle("drop-before", !after);
+    });
+    card.addEventListener("dragleave", () => card.classList.remove("drop-before", "drop-after"));
+    card.addEventListener("drop", (ev) => {
+      ev.preventDefault();
+      const after = card.classList.contains("drop-after"), from = dragFrom;
+      let to = i + (after ? 1 : 0); if (from < to) to--;
+      dragFrom = null; moveStep(from, to);
+    });
+    flow.append(card);
+  });
+  flow.append(el("li", {class: "conn", "aria-hidden": "true"}, el("span", {text: c.length ? "all failed" : ""})));
+  flow.append(el("li", {class: "node end"}, el("b", {text: "Back to waiting"}), el("span", {class: "side", text: "a local model may take it; the cloud is tried again later"})));
+}
+$("chain-reset").addEventListener("click", () => saveSettings({chains: {[chainTask]: null}}, TASK_NAME[chainTask] + " back to config.json's order"));
 
 // ---------------------------------------------------------------- notices
 const BACKEND_NAME = {codex: "Codex", opencode: "OpenCode", omp: "NVIDIA"};

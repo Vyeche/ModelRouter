@@ -356,7 +356,16 @@ def runnable_here(job, state, policy, fallback=False):  # noqa: D401
 CLOUD_MAX = 5                 # the most cloud jobs at once the dashboard offers
 CLOUD_WAITS = (120, 180, 300, 600)  # how long the dashboard lets one cloud model think before trying the next
 SETTINGS_DEFAULTS = {"cloud_parallel": CLOUD_PARALLEL, "pc": True, "ollama": True, "codex": False, "opencode": False,
-                     "cloud_wait": CLOUD_TIMEOUT}
+                     "cloud_wait": CLOUD_TIMEOUT, "chains": {}}
+CHAIN_MAX = 20                # models in one cloud chain
+
+
+def _chain_ok(chain):
+    """A saved cloud chain: a list of {model, on, wait}; wait is None (use cloud_wait) or one of CLOUD_WAITS."""
+    return isinstance(chain, list) and len(chain) <= CHAIN_MAX and all(
+        isinstance(e, dict) and isinstance(e.get("model"), str) and isinstance(e.get("on"), bool)
+        and (e.get("wait") is None or (not isinstance(e.get("wait"), bool) and e.get("wait") in CLOUD_WAITS))
+        for e in chain)
 
 
 def _settings_path():
@@ -384,6 +393,10 @@ def queue_settings():
     w = saved.get("cloud_wait")
     if isinstance(w, int) and not isinstance(w, bool) and w in CLOUD_WAITS:
         s["cloud_wait"] = w
+    ch = saved.get("chains")
+    if isinstance(ch, dict):
+        s["chains"] = {t: [{"model": e["model"], "on": e["on"], "wait": e.get("wait")} for e in c]
+                       for t, c in ch.items() if t in CHAIN_TASKS and _chain_ok(c)}
     return s
 
 
@@ -404,6 +417,22 @@ def _change_settings(changes):
         elif k in ("pc", "ollama", "codex", "opencode"):
             if not isinstance(v, bool):
                 raise ValueError(f"{k} must be on or off")
+        elif k == "chains":
+            # From the Settings page: {task: chain}; a task set to null goes back to config.json's order.
+            if not isinstance(v, dict) or any(t not in CHAIN_TASKS for t in v):
+                raise ValueError("chains must map job types to lists")
+            known = set(known_cloud_models(_policy()))
+            merged = dict(s.get("chains") or {})
+            for t, c in v.items():
+                if c is None:
+                    merged.pop(t, None)
+                    continue
+                if not _chain_ok(c):
+                    raise ValueError("each chain step needs a model, on or off, and a wait")
+                if any(e["model"] not in known for e in c) or len({e["model"] for e in c}) != len(c):
+                    raise ValueError("a chain can only list each cloud model from config.json once")
+                merged[t] = [{"model": e["model"], "on": e["on"], "wait": e.get("wait")} for e in c]
+            v = merged
         elif k == "cloud_wait":
             if isinstance(v, bool) or v not in CLOUD_WAITS:
                 raise ValueError("the wait per cloud model must be one of " + ", ".join(f"{w // 60} min" for w in CLOUD_WAITS))
@@ -443,18 +472,57 @@ def runnable_on_ollama(job, loaded, policy, fallback=False):
     return None
 
 
-def cloud_models(task, policy, qs=None, job=None):
-    """Cloud models in the order they are tried: the task's list, then the backups turned on under Limits
-    (Codex, OpenCode) that are installed here. Backups take text only, so a job with images skips them."""
-    c = policy.get("cloud") or {}
-    order = list(c.get(task or "default") or c.get("default") or DEFAULT_CLOUD)
-    if job is not None and job.get("images"):
-        return order
+CHAIN_TASKS = ("default",) + tuple(mr.TASKS)
+
+
+def known_cloud_models(policy):
+    """Every cloud model config.json names, task lists first, then the backups."""
+    out = []
+    for v in list((policy.get("cloud") or {}).values()) + list((policy.get("cloud_backups") or {}).values()):
+        if isinstance(v, list):
+            out += [m for m in v if isinstance(m, str) and m not in out]
+    return out
+
+
+def cloud_chain(task, policy, qs=None):
+    """The chain for a job type, every step with on/off and its wait: the one saved on the Settings page, or else
+    config.json's order (the task's list, then the backups). Models config.json names that the saved chain doesn't
+    yet come at the end, on; saved steps for models no longer in config.json are dropped."""
     qs = qs or queue_settings()
+    c = policy.get("cloud") or {}
+    base = list(c.get(task or "default") or c.get("default") or DEFAULT_CLOUD)
     for k, models in (policy.get("cloud_backups") or {}).items():
-        if k in BACKENDS and qs.get(k) and backend_ready(k):
-            order += [m for m in models if m not in order]
+        if k in BACKENDS and isinstance(models, list):
+            base += [m for m in models if isinstance(m, str) and m not in base]
+    saved = (qs.get("chains") or {}).get(task or "default") or (qs.get("chains") or {}).get("default")
+    if not saved:
+        return [{"model": m, "on": True, "wait": None} for m in base]
+    known = set(known_cloud_models(policy))
+    chain = [dict(e) for e in saved if e["model"] in known]
+    return chain + [{"model": m, "on": True, "wait": None} for m in base if m not in {e["model"] for e in chain}]
+
+
+def cloud_models(task, policy, qs=None, job=None):
+    """Cloud models in the order they are tried: the job type's chain (cloud_chain), steps that are on, skipping a
+    backup (Codex, OpenCode) that's switched off or not installed. Backups take text only: a job with images
+    skips them."""
+    qs = qs or queue_settings()
+    order = []
+    for e in cloud_chain(task, policy, qs):
+        k = backend_of(e["model"])
+        if not e["on"] or (k in BACKENDS and (not qs.get(k) or not backend_ready(k)
+                                              or (job is not None and job.get("images")))):
+            continue
+        order.append(e["model"])
     return order
+
+
+def cloud_wait_for(model, task, policy, qs):
+    """Seconds one cloud model gets: its own wait from the chain, else the Limits setting."""
+    for e in cloud_chain(task, policy, qs):
+        if e["model"] == model and e.get("wait"):
+            return e["wait"]
+    return qs["cloud_wait"]
 
 
 def waiting_for(job, policy, qs=None):
@@ -1460,7 +1528,6 @@ def run_cloud(job):
     policy = _policy()
     notes = []
     qs = queue_settings()
-    wait = qs["cloud_wait"]
     order = cloud_models(job.get("task"), policy, qs, job)
     if not _have(omp_cmd()) and all(backend_of(m) == "omp" for m in order):
         raise RuntimeError("omp is not installed here, so cloud jobs can't run")
@@ -1476,6 +1543,7 @@ def run_cloud(job):
                 notes.append(f"{model}: omp is not installed here")
                 continue
             cmd, stdin_text = cloud_call(model, job, text, workdir)
+            wait = cloud_wait_for(model, job.get("task"), policy, qs)
             live = {"model": model, "try": tries.index(model) + 1, "of": len(tries), "started": time.time(),
                     "timeout": wait, "phase": "waiting", "chars": 0}
             _cloud_live(job, live, force=True)

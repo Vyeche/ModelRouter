@@ -1158,9 +1158,43 @@ class Dashboard(unittest.TestCase):
         self.assertTrue(all(x["dismissed"] for x in state["notices"]))
         os.remove(os.path.join(bq.jobs_dir(), "notices.json"))
 
+    def test_cloud_chain_saved_from_the_settings_page(self):
+        import batch_queue as bq, model_router as mr
+        old = mr.CONFIG
+        mr.CONFIG = {"cloud": {"models": {"default": ["nvidia/a", "nvidia/b"]}, "backups": {"codex": ["codex/default"]}}}
+        try:
+            p = bq._policy()
+            self.assertEqual([e["model"] for e in bq.cloud_chain("review", p)], ["nvidia/a", "nvidia/b", "codex/default"])
+            self.assertEqual(bq.cloud_models("review", p), ["nvidia/a", "nvidia/b"])          # Codex off under Backups
+            bq.set_queue_settings(chains={"default": [{"model": "nvidia/b", "on": True, "wait": 120},
+                                                      {"model": "nvidia/a", "on": False, "wait": None}]})
+            self.assertEqual(bq.cloud_models("code", p), ["nvidia/b"])                        # order and off kept
+            self.assertEqual(bq.cloud_wait_for("nvidia/b", "code", p, bq.queue_settings()), 120)
+            self.assertEqual(bq.cloud_wait_for("codex/default", "code", p, bq.queue_settings()), 300)
+            self.assertEqual(bq.cloud_chain("code", p)[-1]["model"], "codex/default")         # new ones come last
+            for bad in ({"default": [{"model": "nvidia/zzz", "on": True, "wait": None}]},      # not in config.json
+                        {"default": [{"model": "nvidia/a", "on": True, "wait": None}] * 2},    # twice
+                        {"default": [{"model": "nvidia/a", "on": "yes", "wait": None}]},
+                        {"default": [{"model": "nvidia/a", "on": True, "wait": 7}]},
+                        {"nonsense": []}):
+                with self.assertRaises(ValueError):
+                    bq.set_queue_settings(chains=bad)
+            # The page shows the chain from config.json, and saves through the same checks.
+            status, _, cookie, _ = self.req("POST", "/login", "token=" + self.tok, {"Content-Type": "application/x-www-form-urlencoded"})
+            jar = {"Cookie": cookie.split(";")[0]}
+            ok = dict(jar, **{"X-Batch-Dashboard": "1", "Origin": f"http://127.0.0.1:{self.port}"})
+            state = json.loads(self.req("GET", "/api/state", headers=jar)[3])
+            self.assertEqual([e["model"] for e in state["chains"]["default"]], ["nvidia/b", "nvidia/a", "codex/default"])
+            self.assertEqual(state["cloud_order"], ["nvidia/b"])
+            r = self.req("POST", "/api/settings", '{"chains": {"default": null}}', ok)
+            self.assertEqual((r[0], json.loads(r[3])["chains"]), (200, {}))                   # back to config.json's order
+        finally:
+            mr.CONFIG = old
+            bq.set_queue_settings(chains={"default": None})
+
     def test_lane_limits_saved_checked_and_changed_from_the_page(self):
         import batch_queue as bq
-        D = {"cloud_parallel": 2, "pc": True, "ollama": True, "codex": False, "opencode": False, "cloud_wait": 300}
+        D = {"cloud_parallel": 2, "pc": True, "ollama": True, "codex": False, "opencode": False, "cloud_wait": 300, "chains": {}}
         self.assertEqual(bq.queue_settings(), D)   # defaults
         with open(os.path.join(bq.jobs_dir(), "settings.json"), "w") as f:
             f.write('{"cloud_parallel": 99, "pc": "no", "ollama": false}')       # odd values fall back
