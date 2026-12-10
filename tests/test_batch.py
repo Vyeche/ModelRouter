@@ -2236,7 +2236,7 @@ class StatsLedger(unittest.TestCase):
         weak = bq.weak_models(recs, now)
         self.assertEqual(weak, {("ollama", "small", "chat"): (2.8, 5), ("strata", "big", "chat"): (1.0, 6)})
         qs = dict(bq.queue_settings(), pc=True)
-        pol = {"models": {}}
+        pol = {"models": {"lemonade-x": {"server": "lemonade"}, "iq3s": {"server": "strata"}}}
         chat = {"task": "chat", "fits": {"lemonade-x": False}, "fallback": {"iq3s": False}, "created": now - 60}
         self.assertTrue(bq.held_back(weak, "ollama", "small", chat, qs, pol))                # Strata can still do it
         self.assertFalse(bq.held_back(weak, "ollama", "small", dict(chat, task="code"), qs, pol))   # marked well there
@@ -2245,6 +2245,13 @@ class StatsLedger(unittest.TestCase):
         self.assertFalse(bq.held_back(weak, "ollama", "small", chat, dict(qs, learn=False), pol))   # switched off
         self.assertFalse(bq.held_back(weak, "ollama", "small", dict(chat, override={"where": "provider"}), qs, pol))
         self.assertFalse(bq.held_back({}, "ollama", "small", chat, qs, pol))
+        only = {"models": {"ob": {"server": "ollama"}, "st": {"server": "strata"}}}
+        mine = {"task": "chat", "fits": {"ob": False}, "created": now - 60}       # the only fit is the helper itself
+        self.assertFalse(bq.held_back(weak, "ollama", "small", mine, qs, only))
+        self.assertTrue(bq.held_back(weak, "ollama", "small", dict(mine, fits={"ob": False, "st": False}), qs, only))
+        self.assertTrue(bq.held_back(weak, "ollama", "small", dict(mine, fallback={"st": False}), qs, only))
+        self.assertFalse(bq.held_back(weak, "ollama", "small", dict(mine, fits={"gone": False}), qs, only))   # unknown model
+        self.assertFalse(bq.held_back(weak, "ollama", "small", dict(mine, fits=["st"]), qs, only))            # odd shape
         late = dict(chat, created=now - bq.HELD_BACK_S - 5)
         self.assertFalse(bq.held_back(weak, "ollama", "small", late, qs, pol))               # it waited long enough
         n = [x for x in bq.notices() if x.get("kind") == "marks"]

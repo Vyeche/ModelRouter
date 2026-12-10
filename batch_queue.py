@@ -278,7 +278,11 @@ def other_route(job, qs, policy):
     """Whether a waiting job can still run somewhere besides a helper lane (the Ollama box as a fallback, an added
     server): a model on this PC fits it, or the cloud may take it. Without one, a poorly marked helper still
     gets the job: a weak answer beats none."""
-    if job.get("fits") or job.get("fallback") or job.get("fits") is None:
+    models = policy.get("models") or {}
+    here = lambda keys: isinstance(keys, dict) and any(      # a key the policy doesn't know is not a route
+        isinstance(models.get(k), dict) and models[k].get("server") in ("strata", "lemonade") for k in keys)
+    # fits can name the Ollama box's own model: that is the helper itself, not another route
+    if job.get("fits") is None or here(job.get("fits")) or here(job.get("fallback")):
         return bool(qs.get("pc"))
     return bool(job.get("cloud_ok") and not job.get("images") and not qs.get("local_only") and cloud_cap(qs)
                 and cloud_models(job.get("task"), policy, qs, job))
