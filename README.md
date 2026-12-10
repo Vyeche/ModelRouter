@@ -307,6 +307,8 @@ The GIF and both screenshots use demo data.
     `result`. A local one goes to the cloud when that's allowed (the part is kept meanwhile). Strata's replies come
     through strata-gate, which doesn't say yet whether they were cut off.
   - Cloud jobs show the provider that answered (NVIDIA, OpenRouter, Codex, OpenCode), and so does the Stats page.
+- **Filter the list:** "From" and "Status" under the tabs show one caller's jobs, or only failed ones. The tab
+  counts follow the filter, and the address keeps it (for example `#all&who=AIModelLab&status=failed`).
 - **Model for one job:** open a job to choose the model its next try uses, local or cloud, or "Automatic". A local
   model still runs only once it is loaded (never a swap). A cloud model goes first, then the rest of the chain. If
   the sender didn't allow the cloud, you have to tick "Allow the cloud" first. A finished job runs again with the

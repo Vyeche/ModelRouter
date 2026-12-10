@@ -787,6 +787,11 @@ h2 { margin: 0 0 10px; font-size: .95rem; font-weight: 600; color: var(--text); 
 .tab { background: none; border: 0; padding: 8px 12px 10px; color: var(--muted); cursor: pointer; font-size: .9rem;
   border-bottom: 2px solid transparent; margin-bottom: -1px; transition: color .15s ease-out, border-color .15s ease-out; }
 .tab:hover { color: var(--text); }
+.filters { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; margin: -4px 0 12px; font-size: .82rem; }
+.filters:empty { display: none; }
+.filter { display: inline-flex; gap: 6px; align-items: center; }
+.filter select { font: inherit; color: var(--text); background: var(--panel-2); border: 1px solid var(--line-2);
+  border-radius: 8px; padding: 4px 8px; max-width: 220px; }
 .tab[aria-selected="true"] { color: var(--text); border-bottom-color: var(--accent); }
 .tab .n { margin-left: 6px; font-size: .78rem; color: var(--faint); font-variant-numeric: tabular-nums; }
 
@@ -1247,6 +1252,7 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
     <p class="today" id="today"></p>
     <section class="box lemon-ready" id="lemon-ready" hidden aria-live="polite"></section>
     <div class="tabs" role="tablist" id="tabs"></div>
+    <div class="filters" id="filters"></div>
     <div class="jobs" id="jobs" role="tabpanel"><div class="empty">Loading jobs…</div></div>
   </section>
   <aside>
@@ -1435,6 +1441,7 @@ model-router batch result &lt;job id&gt;</pre>
 "use strict";
 const $ = (id) => document.getElementById(id);
 const OPEN = new Set(["waiting", "running"]);
+let filt = {who: "", status: ""};          // the queue list's filter, kept in the hash: #all&who=X&status=failed
 let tipFor = null, view = "queue", data = null, tab = "active", openIds = new Set(), lastOk = 0, timer = null;
 
 function el(tag, attrs, ...kids) {
@@ -1563,8 +1570,8 @@ function cloudChip() {
 new ResizeObserver(([e]) => document.documentElement.style.setProperty("--head-h", Math.round(e.borderBoxSize[0].blockSize) + "px"))
   .observe(document.querySelector(".top"));
 function counts() {
-  const c = {active: 0, finished: 0, all: data.jobs.length};
-  for (const j of data.jobs) OPEN.has(j.status) ? c.active++ : c.finished++;
+  const c = {active: 0, finished: 0, all: 0};
+  for (const j of data.jobs) if (filtered(j)) { c.all++; OPEN.has(j.status) ? c.active++ : c.finished++; }
   return c;
 }
 function renderTabs() {
@@ -1580,7 +1587,23 @@ function renderTabs() {
         e.preventDefault(); tab = next; render(true); $("tab-" + next).focus();
       }}, label, el("span", {class: "n", text: c[k]})));
   $("jobs").setAttribute("aria-labelledby", "tab-" + tab);
+  renderFilters();
 }
+function renderFilters() {
+  const box = $("filters");
+  if (box.contains(document.activeElement) && document.activeElement.tagName === "SELECT") return;   // a list is open
+  const whos = [...new Set(data.jobs.map(j => shortWho(j.who)).filter(Boolean).concat(filt.who ? [filt.who] : []))].sort();
+  const statuses = FILTER_STATUS.filter(st => st === filt.status || data.jobs.some(j => j.status === st));
+  const pick = (k, label, all, items, name) => el("label", {class: "filter"}, el("span", {class: "k", text: label}),
+    el("select", {"data-k": "filter:" + k, "aria-label": "Show jobs " + name, onchange: (e) => setFilter(k, e.target.value)},
+      el("option", {value: "", text: all, selected: !filt[k] ? "" : null}),
+      ...items.map(v => el("option", {value: v, text: v, selected: filt[k] === v ? "" : null}))));
+  box.replaceChildren(pick("who", "From", "every caller", whos, "from one caller"),
+    pick("status", "Status", "any", statuses, "with one status"),
+    filt.who || filt.status ? el("button", {class: "link", type: "button", "data-k": "filter:clear", text: "Clear filter",
+      onclick: () => { filt = {who: "", status: ""}; render(true); }}) : null);
+}
+const filtered = (j) => (!filt.who || shortWho(j.who) === filt.who) && (!filt.status || j.status === filt.status);
 
 const VERB = {cancel: "cancel", top: "move", up: "move", down: "move", bottom: "move", retry: "run again"};
 async function act(id, action, btn) {
@@ -1912,7 +1935,14 @@ function renderJobs(force) {
 }
 function fillJobs(box) {
   box.replaceChildren();
-  const list = data.jobs.filter(j => tab === "all" || (tab === "active") === OPEN.has(j.status));
+  const list = data.jobs.filter(j => (tab === "all" || (tab === "active") === OPEN.has(j.status)) && filtered(j));
+  if (!list.length && (filt.who || filt.status)) {
+    box.append(el("div", {class: "empty"}, "No jobs here match the filter (" +
+      [filt.who && "from " + filt.who, filt.status && filt.status].filter(Boolean).join(", ") + "). ",
+      el("button", {class: "link", type: "button", "data-k": "filter:clear-empty", text: "Clear filter",
+        onclick: () => { filt = {who: "", status: ""}; render(true); }})));
+    return;
+  }
   if (!list.length) {
     box.append(tab === "active"
       ? el("div", {class: "empty"}, "Nothing waiting or running. Jobs arrive from chats (the model-router ",
@@ -2121,10 +2151,19 @@ function showBanner() {
 function alertBanner(msg) { fetchMsg = msg; showBanner(); }
 function actionError(msg) { actMsg = msg; clearTimeout(actTimer); actTimer = setTimeout(() => { actMsg = ""; showBanner(); }, 10000); showBanner(); }
 function fromHash() {
-  const h = location.hash.slice(1);
+  const [h, q] = location.hash.slice(1).split(/&(.*)/s), p = new URLSearchParams(q || "");
   if (h === "stats" || h === "help" || h === "notices" || h === "settings") view = h;
-  else { view = "queue"; tab = (h === "finished" || h === "all") ? h : "active"; }
+  else { view = "queue"; tab = (h === "finished" || h === "all") ? h : "active";
+    filt = {who: (p.get("who") || "").slice(0, 80), status: FILTER_STATUS.includes(p.get("status")) ? p.get("status") : ""}; }
 }
+const FILTER_STATUS = ["waiting", "running", "done", "failed", "cancelled", "expired", "refused"];
+function filterHash() {
+  const p = new URLSearchParams();
+  if (filt.who) p.set("who", filt.who);
+  if (filt.status) p.set("status", filt.status);
+  return p.toString();
+}
+function setFilter(k, v) { filt[k] = v; render(true); }
 function render(force) {
   const act = document.activeElement, focusKey = act && act !== document.body && act.dataset ? act.dataset.k : null;
   renderAll(force);
@@ -2134,7 +2173,8 @@ function render(force) {
   }
 }
 function renderAll(force) {
-  const hash = view !== "queue" ? view : tab === "active" ? "" : tab;
+  const fh = view === "queue" ? filterHash() : "";
+  const hash = view !== "queue" ? view : (tab === "active" && !fh ? "" : tab + (fh ? "&" + fh : ""));
   if (location.hash.slice(1) !== hash) history.replaceState(null, "", hash ? "#" + hash : location.pathname + location.search);
   for (const v of ["queue", "stats", "help", "notices", "settings"]) $("v-" + v).hidden = view !== v;
   for (const a of document.querySelectorAll(".views a"))
