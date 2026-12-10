@@ -506,6 +506,23 @@ class BatchUnits(unittest.TestCase):
             bq.submit("Step three", "unit", cloud_ok=True, continue_from="1" * 12)
         self.assertIn("without cloud_ok", str(e.exception))
 
+    def test_cloud_jobs_get_a_plain_note_without_a_second_cloud_call(self):
+        bq = self.bq
+        self.job(id="3" * 12, status="running", prompt="Sum up the release notes", cloud_ok=True,
+                 description="Sum up the release notes", ran_on={"server": "nvidia", "model": ""})
+        calls = []
+        old = bq.run_cloud
+        bq.run_cloud = lambda job: (calls.append(job.get("writing_note")), ("The summary " * 40, "nvidia/vendor/m", []))[1]
+        try:
+            bq._run("3" * 12, "nvidia", "", False)
+        finally:
+            bq.run_cloud = old
+        j = bq.load("3" * 12)
+        self.assertEqual(calls, [None])                     # the answer only: no call for the note
+        self.assertEqual((j["status"], j["handoff_pending"], j["handoff"]["by"]), ("done", False, bq.CLOUD_NOTE_BY))
+        self.assertIn("Task: Sum up the release notes", j["handoff"]["note"])
+        self.assertIn("The summary", bq.chain_prompt({"continue_from": "3" * 12, "prompt": "Now shorten it"}))
+
     def test_nas_ollama_runs_only_its_loaded_model(self):
         bq, mr = self.bq, self.mr
         nas = serve("ollama")

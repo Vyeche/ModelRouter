@@ -191,8 +191,9 @@ So the next model can take the work on:
 - **Handoff note.** After answering, the same model (on the same server) writes a short note: Task, Done, Key
   results, Files, Left to do, Open questions (at most about 200 words). It's saved in the job file under `handoff`,
   shown by `result` and on the dashboard. If the model can't write one (switched, busy, failed, or the worker
-  died), a plain note is made from the job itself (description, model, files, start of the answer). Yes/no jobs
-  get no note.
+  died), a plain note is made from the job itself (description, model, files, start of the answer). Cloud jobs
+  always get the plain note: a second cloud call would cost quota, and a follow-up job gets the answer anyway.
+  Yes/no jobs get no note.
 - **Follow-up job.** `submit` with `continue_from` (CLI `--continue-from ID`) takes the work further. Any caller
   can do it, and it can run on any server. It can be submitted while the earlier job is still waiting. It waits
   until that job is done and its note is written, then runs with the note, the earlier task and the earlier
