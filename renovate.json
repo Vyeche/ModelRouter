@@ -15,5 +15,6 @@
       "groupName": "workflow actions",
       "separateMajorMinor": false
     }
-  ]
+  ],
+  "prHeader": "**In plain words:** a routine update of a tool this project's checks use. No change you should notice unless a check fails."
 }

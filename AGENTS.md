@@ -34,6 +34,11 @@ the pieces do.
   so no test reaches a real server or reads the home folder. `tests/fake_mcp.py` stands in for MCP servers.
 - Keep tests independent of the machine: no real servers, no files from the home folder.
 - Write plain, short English in docs and UI text. Keep the README in step with any behaviour change.
+- Every issue and pull request body you write (with `gh`, the API, MCP tools or the web form) follows the
+  templates' order: **In plain words** (1–2 sentences, no code names or acronyms), **Type** (Bug fix, New feature,
+  Improvement, Docs, Maintenance or Security), **Who notices**, **Why**, **What changed** (or what you'd like, or
+  steps to see it), **How it was checked**, then **Technical details**, the only place for jargon. Titles say the
+  outcome in plain words, not the function you changed.
 - Kill only processes you started; never a broad `pkill`.
 
 ## The checks guard themselves (GitHub)
