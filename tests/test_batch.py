@@ -298,6 +298,8 @@ class BatchE2E(unittest.TestCase):
         self.assertEqual([l.split()[0] for l in p.stdout.splitlines()], ["advise", "submit", "result", "queue", "cancel"])
         sys.path.insert(0, ROOT)
         import mcp_server
+        for odd in ([], "x", 1):                               # not a JSON-RPC object: an error reply, not a crash
+            self.assertEqual(mcp_server.handle(odd)["error"]["code"], -32600)
         spec = next(t for t in mcp_server.TOOLS if t["name"] == "submit")
         self.assertEqual(spec["inputSchema"]["required"], ["prompt", "description"])
         os.environ["MODEL_ROUTER_BATCH_DIR"] = os.path.join(self.tmp, "jobs")
@@ -1269,6 +1271,18 @@ class Dashboard(unittest.TestCase):
         self.assertEqual(self.req("POST", "/api/job", act, jar)[0], 403)                    # no custom header
         state = json.loads(self.req("GET", "/api/state", headers=jar)[3])
         self.assertIn("waiting_count", state)
+        # Odd bodies get a clear 400, not a crash: JSON that isn't an object, and a negative length (which would
+        # otherwise read until the other side hangs up and hold a server thread).
+        for path in ("/api/job", "/api/notices", "/api/settings", "/api/providers"):
+            self.assertEqual(self.req("POST", path, "[]", ok)[0], 400, path)
+        import socket
+        for path, extra in (("/login", ""), ("/api/job", "X-Batch-Dashboard: 1\r\nOrigin: http://127.0.0.1:%d\r\nCookie: %s\r\n"
+                                                % (self.port, cookie.split(";")[0]))):
+            s = socket.create_connection(("127.0.0.1", self.port), timeout=10)
+            s.sendall(("POST %s HTTP/1.1\r\nHost: 127.0.0.1:%d\r\nContent-Length: -1\r\n%s\r\n" % (path, self.port, extra)).encode())
+            s.settimeout(5)        # the connection stays open: an answer must come without it closing
+            self.assertIn(s.recv(64).split(b" ")[1], (b"400", b"401"), path)
+            s.close()
 
 
     def test_cloud_call_streams_events_and_stops_at_the_timeout(self):

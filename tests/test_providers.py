@@ -41,6 +41,8 @@ class Fake(BaseHTTPRequestHandler):
             if self.headers.get("Authorization") == "Bearer wrong":
                 return self._send(401, {"error": "bad key wrong"})
             return self._send(200, {"data": [{"id": "qwen2.5-7b-instruct"}, {"id": "llama-3.2-3b"}]})
+        if self.path == "/odd/models":
+            return self._send(200, {"data": 1})
         if self.path == "/moved/models":
             self.send_response(302)
             self.send_header("Location", "http://192.168.1.51/steal")
@@ -144,6 +146,9 @@ class Providers(unittest.TestCase):
         self.assertNotIn("api_key", prov.providers()[0])
         with self.assertRaises(ValueError):
             prov.save({"name": "Second", "base_url": "http://192.168.1.60:1234/v1", "models": []})   # same URL
+        for odd in ([{}], [["a"]], "llama"):                   # not a list of ids: a clear error, not a crash
+            with self.assertRaises(ValueError):
+                prov.save({"name": "Third", "base_url": "http://192.168.1.61:1234/v1", "models": odd})
         self.assertEqual(prov.remove(p["id"]), "LM Studio")
         self.assertEqual(prov.providers(), [])
 
@@ -163,6 +168,9 @@ class Providers(unittest.TestCase):
         ok, _, why = prov.check("http://127.0.0.1:9/v1")
         self.assertFalse(ok)
         self.assertFalse(prov.check("http://api.example.com/v1")[0])     # cloud over http: refused before sending
+        ok, ids, why = prov.check(f"http://127.0.0.1:{self.srv.server_port}/odd")   # "data" that isn't a list
+        self.assertEqual(ids, [])
+        self.assertIn("no models", why)
 
     def test_ollama_address_and_config_reload(self):
         prov.set_ollama_url("http://192.168.1.70:11434")

@@ -621,7 +621,7 @@ class Handler(BaseHTTPRequestHandler):
         if not self._host_ok() or not self._origin_ok():
             return self._send(403, '{"error": "refused"}')
         if self.path == "/login":
-            n = min(int(self.headers.get("Content-Length") or 0), 2000)
+            n = max(0, min(int(self.headers.get("Content-Length") or 0), 2000))
             got = (parse_qs(self.rfile.read(n).decode("utf-8", "replace")).get("token") or [""])[0].strip()
             if got and hmac.compare_digest(got.encode(), self.server.token.encode()):
                 return self._redirect("/", f"{COOKIE}={self.server.token}; Path=/; Max-Age={30 * 86400}; "
@@ -632,9 +632,11 @@ class Handler(BaseHTTPRequestHandler):
                 or not self._authed():
             return self._send(403, '{"error": "refused"}')
         try:
-            n = min(int(self.headers.get("Content-Length") or 0),
-                    20000 if self.path in ("/api/settings", "/api/providers") else 1000)
+            n = max(0, min(int(self.headers.get("Content-Length") or 0),
+                           20000 if self.path in ("/api/settings", "/api/providers") else 1000))
             body = json.loads(self.rfile.read(n) or b"{}")
+            if not isinstance(body, dict):
+                raise ValueError("the request must be a JSON object")
             if self.path == "/api/notices":
                 ids = body.get("ids") if isinstance(body, dict) else None
                 if ids is not None and not (isinstance(ids, list) and all(isinstance(i, str) for i in ids)):

@@ -1121,7 +1121,7 @@ ENDED_BADLY = ("failed", "expired", "cancelled", "refused")
 def submit(prompt, who, think=False, yesno=False, files=(), images=(), max_tokens=None, cloud_ok=False,
            description=None, continue_from=None, task=None, tools=None, model=None):
     prompt = str(prompt or "").strip()
-    tools = str(tools).strip() if tools else None
+    tools = (str(tools).strip() or None) if tools else None      # blank: no tools, the same as leaving it out
     if tools:
         if tools not in tb.GROUPS:
             raise ValueError(f"tools must be one of {', '.join(tb.GROUPS)} (one group per job), not {tools!r}")
