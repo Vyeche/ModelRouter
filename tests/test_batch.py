@@ -668,7 +668,7 @@ class BatchUnits(unittest.TestCase):
         os.chmod(omp, 0o755)
         log = os.path.join(self.tmp, "omp.log")
         os.environ.update(MODEL_ROUTER_OMP=omp, FAKE_OMP_LOG=log)
-        bq.set_queue_settings(local_only=True)        # this test's own folder (setUp); turned off again below
+        bq.set_queue_settings(local_only=True, spare=True)   # this test's own folder (setUp); Local only off below
         self.job(prompt="Say hi please", task="code", cloud_ok=True, fits={},
                  ran_on={"server": "provider", "provider": pid, "name": "LM Studio", "model": "qwen-7b"})
         try:
@@ -687,6 +687,13 @@ class BatchUnits(unittest.TestCase):
         self.assertFalse(os.path.exists(log) and open(log).read().strip())    # omp was never started
         self.assertIn("LM Studio (an added server)", bq.describe(j))
         self.assertEqual(bq.stats_line(j)["provider"], "LM Studio")
+        # Spare servers switched off after the job was handed over: never sent, back to waiting.
+        bq.set_queue_settings(spare=False)
+        self.job(prompt="Say hi", task="code")
+        bq._run("a" * 12, "provider", f"{pid}/qwen-7b", False)
+        self.assertEqual(bq.load("a" * 12)["status"], "waiting")
+        self.assertEqual(len(seen), 1)
+        bq.set_queue_settings(spare=True)
         # A model the provider no longer lists: never sent (no load, no switch), back to waiting.
         self.job(prompt="Say hi", task="code")
         bq._run("a" * 12, "provider", f"{pid}/other-model", False)
@@ -743,7 +750,7 @@ class BatchUnits(unittest.TestCase):
         with self.assertRaises(ValueError):
             bq.set_model("c" * 12, f"prov-{pid}/qwen-7b")
         prov.save({"id": pid, "name": "LM Studio", "base_url": f"http://127.0.0.1:{srv.server_port}/v1",
-                   "models": ["qwen-7b"], "jobs": False})                 # ticked off: no longer offered
+                   "models": ["qwen-7b"], "on": False})                   # switched off: no longer offered
         with self.assertRaises(ValueError):
             bq.submit("Write a function", "unit", model=f"prov-{pid}/qwen-7b")
 
@@ -1791,7 +1798,7 @@ class Dashboard(unittest.TestCase):
 
     def test_lane_limits_saved_checked_and_changed_from_the_page(self):
         import batch_queue as bq
-        D = {"cloud_parallel": 2, "pc": True, "ollama": True, "codex": False, "opencode": False, "cloud_wait": 300, "chains": {}, "models": [], "local": {}, "cloud_after": bq.CLOUD_AFTER_S, "cloud_spread": True, "cloud_rounds": 3, "cloud_spill": 3, "cloud_ctx": {}, "local_only": False}
+        D = {"cloud_parallel": 2, "pc": True, "ollama": True, "codex": False, "opencode": False, "cloud_wait": 300, "chains": {}, "models": [], "local": {}, "cloud_after": bq.CLOUD_AFTER_S, "cloud_spread": True, "cloud_rounds": 3, "cloud_spill": 3, "cloud_ctx": {}, "local_only": False, "spare": False}
         self.assertEqual(bq.queue_settings(), D)   # defaults
         with open(os.path.join(bq.jobs_dir(), "settings.json"), "w") as f:
             f.write('{"cloud_parallel": 99, "pc": "no", "ollama": false}')       # odd values fall back
