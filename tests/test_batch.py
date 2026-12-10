@@ -2118,6 +2118,11 @@ class StatsLedger(unittest.TestCase):
         ph = rows[("provider", "phone-model", "chat")]
         self.assertEqual((ph["rated"], ph["rating_avg"], ph["median_tok_s"], ph["lab_key"]), (1, 8.0, 21.5, None))
         self.assertEqual(fs["schema"], 1)
+        odd = [{"model": "m", "server": None, "task": None, "status": "done", "started": "soon", "finished": None},
+               {"model": "m", "server": "strata", "task": "code", "status": "done", "started": 5.0, "finished": 5.0},
+               {"model": 7, "status": "done"}, "not a row"]
+        rows = bq.field_stats(odd, policy={"models": {}})["rows"]         # odd or old lines: counted, never a crash
+        self.assertEqual([(r["jobs"], r["median_s"]) for r in rows], [(1, None), (1, 0.0)])
         # The connection is off unless a path is set; with one, the file is written whole.
         self.assertIsNone(bq.write_field_stats())
         out = os.path.join(self.tmp, "sub", "field.json")

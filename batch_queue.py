@@ -249,7 +249,8 @@ def field_stats(records=None, policy=None):
     policy = policy or _policy()
     groups = {}
     for r in (stats_records() if records is None else records):
-        if r.get("external") or not r.get("model") or r.get("status") == "cancelled":
+        if not isinstance(r, dict) or r.get("external") or not isinstance(r.get("model"), str) or not r["model"] \
+                or r.get("status") == "cancelled":
             continue
         server = "cloud" if r.get("server") == "nvidia" else r.get("server")
         groups.setdefault((server, r["model"], r.get("task")), []).append(r)
@@ -261,8 +262,11 @@ def field_stats(records=None, policy=None):
         for r in rs:
             if r.get("rating_reason") in RATING_REASONS:
                 reasons[r["rating_reason"]] = reasons.get(r["rating_reason"], 0) + 1
-        secs = [r["finished"] - r["started"] for r in done if r.get("started") and r.get("finished")]
-        speeds = [r["tok_s"] for r in done if isinstance(r.get("tok_s"), (int, float))]
+        num = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool)     # a hand-edited or old line
+        secs = [r["finished"] - r["started"] for r in done if num(r.get("started")) and num(r.get("finished"))
+                and r["finished"] >= r["started"] > 0]
+        speeds = [r["tok_s"] for r in done if num(r.get("tok_s"))]
+        rnd = lambda v: None if v is None else round(v, 1)
         key = None
         if server in ("strata", "lemonade"):
             with contextlib.suppress(Exception):
@@ -271,12 +275,11 @@ def field_stats(records=None, policy=None):
                      "done": len(done), "failed": sum(1 for r in rs if r.get("status") == "failed"),
                      "cut_off": sum(1 for r in done if r.get("cut_off")),
                      "with_thinking": sum(1 for r in rs if r.get("think")),
-                     "median_s": _median(secs) and round(_median(secs), 1),
-                     "median_tok_s": _median(speeds) and round(_median(speeds), 1),
+                     "median_s": rnd(_median(secs)), "median_tok_s": rnd(_median(speeds)),
                      "rated": len(marks), "rating_avg": round(sum(marks) / len(marks), 2) if marks else None,
                      "ratings": {str(n): marks.count(n) for n in range(1, 11) if marks.count(n)},
                      "reasons": reasons,
-                     "last": max((r.get("finished") or 0) for r in rs) or None})
+                     "last": max((r["finished"] if num(r.get("finished")) else 0) for r in rs) or None})
     return {"schema": FIELD_STATS_SCHEMA, "source": "model-router", "generated": time.time(),
             "rating_scale": "1 (useless) to 10 (used as it was), given by the chat that sent the job",
             "rows": rows}
