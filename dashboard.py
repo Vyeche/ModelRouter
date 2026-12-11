@@ -1405,6 +1405,10 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
   .lonly { min-height: 44px; }
   .tab, .range button, .filter select, .filter input, .linkish, .filters .link, .empty .link { min-height: 44px; }
   .linkish, .filters .link, .empty .link { display: inline-flex; align-items: center; }
+  .filters { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px 10px; align-items: end; }
+  .filter { display: flex; flex-direction: column; align-items: stretch; gap: 2px; min-width: 0; }
+  .filter.search, .filters .link { grid-column: 1 / -1; max-width: none; }
+  .filter select, .filter input { width: 100%; min-width: 0; }
   .kpi .val { font-size: 1.3rem; }
   .minis { grid-template-columns: repeat(2, minmax(0, 1fr)); } .mini:nth-child(4) { border-left: 1px solid var(--line); }
   .mini:nth-child(odd) { border-left: 0; } .mini:nth-child(n+3) { border-top: 1px solid var(--line); } }
