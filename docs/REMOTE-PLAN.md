@@ -83,6 +83,19 @@ PC owns everything that touches the GPU, and the front door sends it work over t
 - Private prompts cross the network, inside the tailnet (Tailscale encryption; TLS can be added).
 - Phase 2 adds a worker protocol and more ways to fail.
 
+## Later: an OpenAI-style route for other apps
+
+Not part of phase 1, but phase 1 must not rule it out. The owner wants the blog's AI features (a WordPress plugin
+in a container on the home server) to use Model Router later. Such plugins expect an OpenAI-compatible API: a base URL and a
+key.
+
+- **Route:** `POST /v1/chat/completions` (and `GET /v1/models`) on the same server as the HTTP MCP endpoint. A
+  request becomes a queue job and the reply waits for its answer, local models only unless the key allows the cloud.
+- **Who can reach it:** the home server has to reach the endpoint. So the listener needs the home server's address on an allow list
+  (LAN or tailnet), never the whole LAN and never the internet, plus its own key for each app.
+- **Limits:** a per-key rate limit and size cap, so a busy plugin can't fill the queue; plugin jobs show under their
+  own caller name on the dashboard.
+
 ## Decisions for the owner
 
 1. Phase 1 (HTTP MCP on the GPU PC, queue stays there): yes or no?
