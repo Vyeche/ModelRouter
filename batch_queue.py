@@ -798,6 +798,12 @@ def spill_ready(job, waiting, qs, now=None):
             ahead += 1
     return False
 MODEL_ID = re.compile(r"[a-z0-9][a-z0-9-]*/[A-Za-z0-9._:/@+-]{1,160}")   # provider/model, as omp, codex or opencode take it
+MODEL_ID_MAX = 200           # no real id is longer; the pattern is never run on more than this
+
+
+def model_id_ok(x):
+    """A string shaped like provider/model, and short: the length is checked before the pattern runs."""
+    return isinstance(x, str) and len(x) <= MODEL_ID_MAX and bool(MODEL_ID.fullmatch(x))
 MODELS_MAX = 30               # cloud models added on the Settings page
 CLOUD_PROVIDERS = ("nvidia", "openrouter", "codex", "opencode")
 LOCAL_SERVERS = ("strata", "lemonade", "ollama")
@@ -813,7 +819,7 @@ def cloud_provider_ok(m, policy=None):
     """An added model must name a cloud provider (or one config.json's cloud models use): never a local one (Strata,
     Lemonade, Ollama), which would skip strata-gate, run a review locally, or make the Ollama box swap."""
     have = {x.split("/")[0] for x in known_cloud_models(policy or _policy(), {"models": []})}
-    return bool(MODEL_ID.fullmatch(m)) and m.split("/")[0] in set(CLOUD_PROVIDERS) | have - {"strata", "lemonade", "ollama", "local"}
+    return model_id_ok(m) and m.split("/")[0] in set(CLOUD_PROVIDERS) | have - {"strata", "lemonade", "ollama", "local"}
 CHAIN_MAX = 20                # models in one cloud chain
 
 
@@ -865,7 +871,7 @@ def queue_settings():
         s["cloud_wait"] = w
     m = saved.get("models")
     if isinstance(m, list):
-        s["models"] = [x for x in m if isinstance(x, str) and MODEL_ID.fullmatch(x)
+        s["models"] = [x for x in m if model_id_ok(x)
                        and x.split("/")[0] not in ("strata", "lemonade", "ollama", "local")][:MODELS_MAX]
     lc = saved.get("local")
     if isinstance(lc, dict):
@@ -1000,7 +1006,7 @@ def _change_settings(changes):
         elif k == "models":
             # Cloud models added on the Settings page, beside config.json's. Each runs like one listed there.
             if not isinstance(v, list) or len(v) > MODELS_MAX or len(set(v)) != len(v) \
-                    or not all(isinstance(x, str) and MODEL_ID.fullmatch(x) for x in v):
+                    or not all(model_id_ok(x) for x in v):
                 raise ValueError("a cloud model is written provider/model, e.g. nvidia/vendor/model-name")
             if not all(cloud_provider_ok(x) for x in v):
                 raise ValueError("an added model must be a cloud one: " + ", ".join(CLOUD_PROVIDERS))
