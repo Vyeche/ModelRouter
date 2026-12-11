@@ -2219,6 +2219,7 @@ class StatsLedger(unittest.TestCase):
         self.assertIsNone(bq.stats_line({"id": "a" * 12})["difficulty"])
 
     def test_model_id_is_short_and_well_formed(self):
+        import batch_queue as bq
         self.assertTrue(bq.model_id_ok("nvidia/vendor/model-name"))
         for bad in ("no-slash", "0" * 5000, "nvidia/" + "a" * 400, None, 7, "Upper/x"):
             self.assertFalse(bq.model_id_ok(bad), bad)
