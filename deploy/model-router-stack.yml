@@ -1,0 +1,70 @@
+# Model Router's front door on the home server (Portainer stack "model-router"). See docs/REMOTE.md.
+# It holds no jobs and touches no model: the worker on the GPU PC (remote_worker.py) dials in and runs every request.
+# The sync service reads main from Gitea's repository on the home server every 2 minutes and copies front_door.py out;
+# the front door restarts itself when that file changes.
+#
+# Set these in Portainer (never in this file):
+#   MR_BIND         the home server's tailnet address: the only address the port is published on
+#   MR_PORT         the port on that address
+#   MR_DIR          a folder on the home server for this stack: code/ is written by sync, secrets/ is yours
+#   GITEA_REPOS     Gitea's repositories folder on the home server (read-only)
+#
+# secrets/clients:  one line per client, "<name> <token> [cloud]" (tokens at least 24 characters)
+# secrets/worker:   the worker's token, one line
+services:
+  sync:
+    image: alpine/git:2.54.0
+    restart: unless-stopped
+    user: "0:0"
+    volumes:
+      - ${MR_DIR}/code:/code
+      - ${GITEA_REPOS}:/repos:ro
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        while :; do
+          REPO=$$(ls -d /repos/*/modelrouter.git 2>/dev/null | head -1)
+          if [ -z "$$REPO" ]; then echo "SYNC ERROR: no modelrouter.git under /repos"; sleep 120; continue; fi
+          sha=$$(git -c safe.directory='*' --git-dir="$$REPO" rev-parse --verify main 2>/dev/null)
+          if [ -n "$$sha" ] && [ "$$sha" != "$$(cat /code/.deployed 2>/dev/null)" ]; then
+            if git -c safe.directory='*' --git-dir="$$REPO" show "main:front_door.py" > /code/front_door.py.new; then
+              chmod 644 /code/front_door.py.new && mv -f /code/front_door.py.new /code/front_door.py
+              printf '%s' "$$sha" > /code/.deployed; echo "deployed $$sha"
+            else
+              rm -f /code/front_door.py.new; echo "sync FAILED for $$sha"
+            fi
+          fi
+          sleep 120
+        done
+    mem_limit: 64m
+
+  front-door:
+    image: python:3.13.18-alpine3.25
+    container_name: model-router
+    restart: unless-stopped
+    user: "65534:65534"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      MR_PORT: "8180"
+      MR_CLIENTS_FILE: /secrets/clients
+      MR_WORKER_TOKEN_FILE: /secrets/worker
+      PYTHONDONTWRITEBYTECODE: "1"
+    volumes:
+      - ${MR_DIR}/code:/code:ro
+      - ${MR_DIR}/secrets:/secrets:ro
+    ports:
+      - "${MR_BIND}:${MR_PORT}:8180"
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        until [ -s /code/front_door.py ]; do echo "waiting for the first sync"; sleep 2; done
+        exec python3 -I /code/front_door.py
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8180/health', timeout=3)"]
+      interval: 60s
+      timeout: 5s
+    mem_limit: 128m
+    labels:
+      com.centurylinklabs.watchtower.enable: "false"
