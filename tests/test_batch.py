@@ -2221,7 +2221,10 @@ class StatsLedger(unittest.TestCase):
     def test_model_id_is_short_and_well_formed(self):
         import batch_queue as bq
         self.assertTrue(bq.model_id_ok("nvidia/vendor/model-name"))
-        for bad in ("no-slash", "0" * 5000, "nvidia/" + "a" * 400, None, 7, "Upper/x"):
+        for ok in ("a/b", "open-router/vendor/model:free", "x1/Model_v2.5@beta+q4", "n/" + "a" * 160):
+            self.assertTrue(bq.model_id_ok(ok), ok)
+        for bad in ("no-slash", "0" * 5000, "nvidia/" + "a" * 400, None, 7, "Upper/x", "-x/y", "/y", "x/", "x/a b",
+                    "x/a\n", "é/y", "n/" + "a" * 161):
             self.assertFalse(bq.model_id_ok(bad), bad)
 
     def test_a_combined_job_is_a_draft_and_a_check_by_a_different_model(self):

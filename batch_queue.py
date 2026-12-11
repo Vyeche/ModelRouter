@@ -821,13 +821,20 @@ def spill_ready(job, waiting, qs, now=None):
         if w.get("fits") != {} and not w.get("local_all_off"):     # waiting for a local model too
             ahead += 1
     return False
-MODEL_ID = re.compile(r"[a-z0-9][a-z0-9-]*/[A-Za-z0-9._:/@+-]{1,160}")   # provider/model, as omp, codex or opencode take it
-MODEL_ID_MAX = 200           # no real id is longer; the pattern is never run on more than this
+MODEL_ID_MAX = 200           # no real id is longer
+_ID_HEAD = frozenset("abcdefghijklmnopqrstuvwxyz0123456789-")
+_ID_TAIL = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._:/@+-")
 
 
 def model_id_ok(x):
-    """A string shaped like provider/model, and short: the length is checked before the pattern runs."""
-    return isinstance(x, str) and len(x) <= MODEL_ID_MAX and bool(MODEL_ID.fullmatch(x))
+    """A string shaped like provider/model, as omp, codex or opencode take it: a lower-case provider (letters,
+    digits, hyphens, not starting with a hyphen), a slash, then 1 to 160 characters of the model's name. Checked
+    character by character, with no pattern, so a long or odd string costs no more than its length."""
+    if not isinstance(x, str) or len(x) > MODEL_ID_MAX:
+        return False
+    head, slash, tail = x.partition("/")
+    return bool(slash) and bool(head) and head[0] != "-" and _ID_HEAD.issuperset(head) \
+        and 1 <= len(tail) <= 160 and _ID_TAIL.issuperset(tail)
 MODELS_MAX = 30               # cloud models added on the Settings page
 CLOUD_PROVIDERS = ("nvidia", "openrouter", "codex", "opencode")
 LOCAL_SERVERS = ("strata", "lemonade", "ollama")
