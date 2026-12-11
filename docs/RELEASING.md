@@ -14,11 +14,13 @@ Release when a set of changes has run on a real queue for at least a day with no
 ## 2. Release steps
 
 1. The work is merged on Gitea, each change through its own pull request with checks passing.
-2. Copy it to GitHub through a sync pull request (see `AGENTS.md`, "The public copy on GitHub"). Its body lists the
-   changes it carries; the release notes come from it.
-3. Add the version's section to `CHANGELOG.md`: New, Fixed, and "What is still early" with the real numbers.
-4. Update the docs in the same change: README, the wiki, and any picture that no longer matches the page.
-5. The maintainer tags the release on GitHub and publishes the notes.
+2. Still on Gitea, add the version's section to `CHANGELOG.md`: New, Fixed, and "What is still early" with the
+   real numbers.
+3. In the same change, update the docs: README and any picture that no longer matches the page.
+4. Copy all of it to GitHub through a sync pull request (see `AGENTS.md`, "The public copy on GitHub"). Its body
+   lists the changes it carries; the release notes come from it. Update the wiki.
+5. The maintainer tags the release on GitHub, on the commit that sync brought, and publishes the notes. Nothing is
+   tagged before the changelog and docs for that version are on GitHub.
 
 ## 3. What gets made for each kind of release
 
@@ -30,11 +32,11 @@ Release when a set of changes has run on a real queue for at least a day with no
 | Short posts (X, Bluesky, Mastodon) | no | yes | yes |
 | LinkedIn post | no | yes | yes |
 | Blog post | no | if there is a story to tell | yes |
-| Video | no | see below | yes |
+| Video | only if the current one would mislead | see below | yes |
 
 ## 4. When a video is needed
 
-Make a new video when **any** of these is true:
+Make a new video when **any** of these is true, whatever the kind of release:
 
 - the current video shows a page or a flow that has since changed, so it would mislead a new user;
 - the release's main feature is something you have to watch to understand (a flow across several screens), and a

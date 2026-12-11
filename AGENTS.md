@@ -76,12 +76,14 @@ the pieces do.
   1. Push the scrubbed, scanned commits to a branch named `sync/YYYY-MM-DD` and open a pull request to `main` with
      the usual template. List the Gitea pull requests it carries.
   2. Wait for the checks and the review. Fix what the review finds on Gitea (branch and PR there as usual), scrub
-     again and update the sync branch with a plain push: its new commits sit on top of the old ones. If the tripwire
-     asks for `gauntlet-ok`, the maintainer adds it.
+     again and update the sync branch with a plain push: its new commits sit on top of the old ones. Then wait
+     again: the checks and the review must have seen the latest commit, and come back clean, before `main` moves.
+     Repeat until they do. If the tripwire asks for `gauntlet-ok`, the maintainer adds it.
   3. Post one short comment in plain words: what the sync brings and what was fixed from the review.
   4. **Never press a merge button on a sync pull request.** Merge, squash and rebase all make new commit ids, and
-     GitHub `main` would no longer be a fast-forward of the scrubbed Gitea history. Instead push the branch's tip to
-     `main` (`git push <github> HEAD:main`, no `--force`); GitHub then marks the pull request as merged. Delete the
-     sync branch afterwards.
+     GitHub `main` would no longer be a fast-forward of the scrubbed Gitea history. Instead push the exact commit
+     the pull request shows as its latest, by its id, to `main` (`git push <github> <that commit id>:main`, no
+     `--force`), never whatever `HEAD` happens to be. GitHub then marks the pull request as merged. Check that
+     `main` and the sync branch name the same commit, and only then delete the sync branch.
 - Releases and announcements follow `docs/RELEASING.md`: what is made for each kind of release, when a video is
   needed, the order posts go out in, and that every post needs the maintainer's own yes.
