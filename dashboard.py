@@ -849,9 +849,9 @@ PAGE = r"""<!DOCTYPE html>
 :root {
   --bg: #1b1b1b; --panel: #242424; --panel-2: #2b2b2b; --line: #383838; --line-2: #464646;
   --text: #e8e8e8; --muted: #a9a9a9; --faint: #9a9a9a;
-  --accent: #e67e00; --accent-soft: rgba(230,126,0,.14); --accent-text: #ffa53d; --on-accent: #1b1b1b;
-  --ok: #6cc788; --ok-soft: rgba(108,199,136,.13);
-  --bad: #f07a6e; --bad-text: #f58a7f; --bad-soft: rgba(240,122,110,.13);
+  --accent: #e67e00; --accent-soft: rgba(230,126,0,.14); --accent-line: rgba(230,126,0,.55); --accent-text: #ffa53d; --on-accent: #1b1b1b;
+  --ok: #6cc788; --ok-soft: rgba(108,199,136,.13); --ok-line: rgba(108,199,136,.45);
+  --bad: #f07a6e; --bad-text: #f58a7f; --bad-soft: rgba(240,122,110,.13); --bad-line: rgba(240,122,110,.45);
   --wait: #9fb4d6; --wait-soft: rgba(159,180,214,.12);
   --relay: #c49be8; --switch: #e8c76a;
   --radius: 10px;
@@ -875,7 +875,7 @@ h1 { margin: 0; font-size: 1.2rem; font-weight: 600; letter-spacing: -.01em; }
   border-radius: 999px; background: var(--panel); font-size: .87rem; color: var(--muted); }
 .srv b { color: var(--text); font-weight: 500; font-family: var(--mono); font-size: .82rem;
   min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.srv.on { border-color: rgba(230,126,0,.55); background: var(--accent-soft); }
+.srv.on { border-color: var(--accent-line); background: var(--accent-soft); }
 .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--faint); flex: none; }
 .srv.on .dot { background: var(--accent); box-shadow: 0 0 0 3px rgba(230,126,0,.22); }
 .fresh { font-size: .82rem; color: var(--faint); font-variant-numeric: tabular-nums; white-space: nowrap; margin-left: auto; }
@@ -1064,8 +1064,7 @@ h4.mk-h { margin: 0 0 8px; font-size: .84rem; font-weight: 600; color: var(--mut
 .list .t { color: var(--faint); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .list .t.on { color: var(--accent-text); }
 .list .t.warn { color: var(--bad, #f07a6e); }
-.srv.busy { border-color: rgba(230,126,0,.55); }
-.srv.busy { background: var(--accent-soft); color: var(--text); }
+.srv.busy { border-color: var(--accent-line); background: var(--accent-soft); color: var(--text); }
 .srv.busy .dot { background: var(--accent); animation: blink 1.6s ease-in-out infinite; }
 @keyframes blink { 50% { opacity: .35; } }
 @media (prefers-reduced-motion: reduce) { .srv.busy .dot { animation: none; } }
@@ -1078,9 +1077,9 @@ a.srv { color: inherit; text-decoration: none; } a.srv:hover { border-color: var
 .srv .c { color: var(--muted); font-variant-numeric: tabular-nums; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .srv .sep { width: 1px; height: 14px; background: var(--line-2); }
 @media (max-width: 1439px) { .srv .m, .srv .sep.m { display: none; } }
-.srv.free { border-color: rgba(108,199,136,.45); background: var(--ok-soft); }
+.srv.free { border-color: var(--ok-line); background: var(--ok-soft); }
 .srv.free .dot { background: var(--ok); }
-.srv.down { border-color: rgba(240,122,110,.45); }
+.srv.down { border-color: var(--bad-line); }
 .srv.down .dot { background: var(--bad); }
 .srv.lemon.on { border-color: var(--line-2); background: var(--panel); }
 .srv.lemon.on .dot { background: var(--wait); box-shadow: none; }
@@ -1133,7 +1132,7 @@ pre .nh.first { margin-top: 0; }
 .set-foot { display: flex; gap: 12px; align-items: center; margin-top: 14px; flex-wrap: wrap; }
 .flow { list-style: none; margin: 16px 0 0; padding: 0; display: flex; flex-wrap: wrap; align-items: center; row-gap: 14px; }
 .flow .node { border: 1px dashed var(--line-2); border-radius: 10px; padding: 10px 12px; display: grid; gap: 2px; max-width: 200px; font-size: .86rem; }
-.flow .node.start { border-color: rgba(230,126,0,.5); }
+.flow .node.start { border-color: var(--accent-line); }
 .flow .conn { display: flex; flex-direction: column; align-items: center; min-width: 64px; color: var(--faint); font-size: .7rem; text-align: center; padding: 0 4px; }
 .flow .conn::before { content: ""; display: block; width: 100%; min-width: 48px; height: 2px; margin: 4px 0;
   background: linear-gradient(90deg, var(--line-2), var(--line-2)) left / calc(100% - 7px) 2px no-repeat; clip-path: none; }
@@ -1142,8 +1141,8 @@ pre .nh.first { margin-top: 0; }
 .flow .conn span { order: -1; }
 .flow .step { width: 236px; border: 1px solid var(--line-2); border-radius: 10px; background: var(--panel); padding: 10px 12px;
   display: grid; gap: 6px; cursor: grab; transition: border-color .15s, opacity .15s, transform .15s cubic-bezier(.16,1,.3,1); }
-.flow .step.s-on { border-color: rgba(108,199,136,.45); }
-.flow .step.s-warn { border-color: rgba(230,126,0,.55); }
+.flow .step.s-on { border-color: var(--ok-line); }
+.flow .step.s-warn { border-color: var(--accent-line); }
 .flow .step.s-off { opacity: .55; border-style: dashed; }
 .flow .step.dragging { opacity: .4; }
 .flow .step.drop-before { box-shadow: -4px 0 0 var(--accent); }
@@ -1211,7 +1210,7 @@ pre .nh.first { margin-top: 0; }
 .node .after { display: flex; gap: 6px; align-items: center; margin: 4px 0 2px; }
 .node .spill { display: block; width: max-content; margin-top: 4px; }
 .step-rec { font-size: .74rem; color: var(--faint); }
-.rec { margin-top: 14px; border: 1px solid rgba(230,126,0,.45); border-radius: 10px; background: var(--accent-soft); padding: 12px 14px; display: grid; gap: 8px; }
+.rec { margin-top: 14px; border: 1px solid var(--accent-line); border-radius: 10px; background: var(--accent-soft); padding: 12px 14px; display: grid; gap: 8px; }
 .rec[hidden] { display: none; }
 .rec-head { display: flex; gap: 10px; flex-wrap: wrap; align-items: baseline; }
 .rec-list { margin: 0; padding-left: 22px; display: grid; gap: 4px; font-size: .84rem; }
@@ -1254,7 +1253,7 @@ pre .nh.first { margin-top: 0; }
   .node .after select, .node .spill, #rounds { min-width: 7em; }
   .sw { min-height: 44px; padding-right: 8px; }
   .btn.step-mv { min-width: 44px; min-height: 44px; }
-  .flow .step > .link, .flow .step-why .link, .hist .link { display: inline-flex; align-items: center; min-height: 44px; }
+  .flow .step > .link, .flow .step-why .link, .hist .link, .notice .link { display: inline-flex; align-items: center; min-height: 44px; }
   .flow .step > .link { justify-self: start; }
   .hist .link, .flow .step-why .link { min-width: 44px; }
   #chain-tasks button, #local-tasks button { min-height: 44px; }
