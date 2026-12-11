@@ -83,3 +83,5 @@ the pieces do.
      GitHub `main` would no longer be a fast-forward of the scrubbed Gitea history. Instead push the branch's tip to
      `main` (`git push <github> HEAD:main`, no `--force`); GitHub then marks the pull request as merged. Delete the
      sync branch afterwards.
+- Releases and announcements follow `docs/RELEASING.md`: what is made for each kind of release, when a video is
+  needed, the order posts go out in, and that every post needs the maintainer's own yes.
