@@ -3162,6 +3162,9 @@ def cloud_round_failed(job_id, job, e):
         return "again"
     why = f"the cloud chain failed {rounds} time" + ("s" if rounds > 1 else "") + f" ({str(e)[:300]})"
     if job.get("fits") == {} or job.get("task") == "review":
+        if keep_unchecked(dict(job, id=job_id)):       # a two-model job: the sender still gets the first draft
+            update(job_id, pid=None, cloud_rounds=rounds)
+            return "kept the draft"
         update(job_id, status="failed", pid=None, finished=time.time(), cloud_rounds=rounds,
                error=f"Stopped: {why}. No answer came back; do the work yourself, or submit it again later.")
         notify("failed", "cloud", f"job {job_id}: stopped after {rounds} cloud tries")

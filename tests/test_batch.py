@@ -2259,6 +2259,14 @@ class StatsLedger(unittest.TestCase):
         bq.save(gone)
         self.assertFalse(bq.keep_unchecked(gone))              # a cancelled job stays cancelled
         self.assertEqual(bq.load(gone["id"])["status"], "cancelled")
+        # ...and so does one whose cloud tries ran out: the draft, not a failure
+        left = bq.queue_settings()["cloud_rounds"]
+        bq.update(check["id"], status="running", cloud_rounds=max(0, left - 1), fits={})
+        if left:
+            self.assertEqual(bq.cloud_round_failed(check["id"], bq.load(check["id"]), bq.CloudBusy("x")), "kept the draft")
+            self.assertEqual((bq.load(check["id"])["status"], bq.load(check["id"])["answer"]), ("done", "a"))
+            bq.update(check["id"], status="waiting", answer=None, ran_on=None, combine_unchecked=None, finished=None)
+            check = bq.load(check["id"])
         self.assertTrue(bq.keep_unchecked(check))
         kept = bq.load(check["id"])
         self.assertEqual((kept["status"], kept["answer"], kept["ran_on"]["model"]), ("done", "a", "Big-Model"))
