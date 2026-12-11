@@ -430,6 +430,8 @@ The GIF and both screenshots use demo data.
   description, id, or words in the prompt and answer. Every word typed must be in the job. **Model type** (This
   PC, Ollama box, Added server, Cloud), **Model** and **Kind** narrow it further, so you can see what one model
   did. The choice is kept in the page address, so it can be bookmarked.
+  On a phone the lists fold away behind a **Filters** button, so the jobs start higher up; the Search box always
+  shows.
 - **Filter the list:** "From" and "Status" under the tabs show one caller's jobs, or only failed ones. The tab
   counts follow the filter, and the address keeps it (for example `#all&who=AIModelLab&status=failed`).
 - **When jobs finish:** while the tab is in the background its title counts jobs that finish, for example
