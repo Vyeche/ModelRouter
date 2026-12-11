@@ -483,6 +483,7 @@ The GIF and both screenshots use demo data.
 | Where | How | What you see |
 |---|---|---|
 | **Claude Code, OMP, OpenCode** | The MCP server `mcp_server.py` (name `model-router`): `advise`, `submit`, `result`, `queue`, `cancel` (details: wiki [Clients](../../wiki/Clients)) | A job id at once; the answer later from `result`. |
+| **Chats on other machines** | The front door on the home server (`front_door.py`, MCP over HTTP with a token per machine) and a worker on the GPU PC (`remote_worker.py`): [docs/REMOTE.md](docs/REMOTE.md) | The same tools; the queue stays on the GPU PC. |
 | **A prompt hook** | Your agent's start-of-turn hook runs `model-router suggest` | One line before the model starts, or nothing. |
 | **Your own scripts** | `model-router hint` / `suggest` / `advise --json` | One line, or full advice as JSON. |
 | **Terminal** | `model-router …` | See Commands. |
@@ -562,12 +563,16 @@ The [wiki](../../wiki) has the how-to pages, for you and for the AI agents that 
 - [Dashboard](../../wiki/Dashboard): URLs, sign-in, service commands, what it shows.
 - [Troubleshooting](../../wiki/Troubleshooting): symptoms and what to check.
 
+In the repo: [docs/REMOTE.md](docs/REMOTE.md) (using the queue from other machines) and
+[docs/REMOTE-PLAN.md](docs/REMOTE-PLAN.md) (why it's split that way).
+
 ## Tests
 `python3 -W ignore -I -m unittest discover -s tests` (66 tests). They never touch real servers or files in the home
 folder: `MODEL_ROUTER_CONFIG` points at an empty file, and the lab is a small test lab.
 - `test_router.py` (26): scoring, denylist, context limits, thinking variants, switch target, task guessing, and a check that the router itself never runs commands.
 - `test_batch.py` story (1 ordered end-to-end story with a fake Strata, a fake Lemonade and a fake omp): runs on Strata; refuses a review; waits for the right model while Lemonade is loaded and runs an unplaced job on Lemonade by exact name with thinking off; a guard 503 sends a job back to waiting; cancel; thinking on where the good score needs it; cloud only with `cloud_ok`, skipping a 410 model and remembering it; images never to the cloud; `@` neutralised for omp; bad ids; the per-caller limit; the MCP server.
 - `test_batch.py` dashboard (1): sign-in redirect, wrong token, wrong Host, cookie flags, and cancel refused without the custom header, from another Origin, or when not signed in.
+- `test_remote.py` (11): the front door and worker end to end on 127.0.0.1: tokens (short, wrong and worker tokens never work as client tokens), Origin, the MCP basics (202, 400, 405, no batches), the caller name comes from the token, file paths and unapproved `cloud_ok` refused, no worker means a quick plain answer, and a follow-up of a job that has files on the GPU PC is refused.
 - `test_batch.py` units (4): description fallback, moving jobs (top, up, down, bottom; only waiting jobs); a Lemonade job never posts to a model that isn't loaded; a waiting job expires; a cloud chain that fails sends the job back to waiting.
 
 ## Contributors

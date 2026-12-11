@@ -1,0 +1,15 @@
+[Unit]
+Description=Model Router worker: runs requests from the front door on the home server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+# Set MR_FRONT_DOOR_URL in ~/.config/model-router/worker.env (the front door's tailnet address and port).
+EnvironmentFile=%h/.config/model-router/worker.env
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/usr/bin/python3 -I %h/ModelRouter/remote_worker.py
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target

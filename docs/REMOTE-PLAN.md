@@ -1,6 +1,8 @@
 # Running Model Router for other machines
 
-Plan only. Nothing is deployed yet.
+**Status:** the owner chose the Portainer version. It is built as a front door on the home server plus a worker on the GPU
+PC that dials out to it, cut at the MCP tool boundary: the queue files stay on the GPU PC for now. How to use it:
+[REMOTE.md](REMOTE.md).
 
 The ask: run Model Router on the home server (Portainer) instead of only on the GPU PC, so other machines, such as a second
 workstation, can use it too.
