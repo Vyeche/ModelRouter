@@ -1440,7 +1440,7 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
     <section class="box lemon-ready" id="lemon-ready" hidden aria-live="polite"></section>
     <div class="tabs" role="tablist" id="tabs" aria-label="Job lists"></div>
     <div class="filters" id="filters"></div>
-    <div class="jobs" id="jobs" role="tabpanel"><div class="empty">Loading jobs…</div></div>
+    <div class="jobs" id="jobs" role="tabpanel" aria-label="Jobs"><div class="empty">Loading jobs…</div></div>
   </section>
   <aside>
     <div class="box" id="wpm-box" hidden>
