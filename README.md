@@ -20,9 +20,9 @@ turn that always puts your Strata model back (see below).
 
 ![A tour of the ModelRouter dashboard on demo data, zooming into each feature with a short caption. The Strata status chip shows Review bot using the model, so jobs wait their turn. A running job shows live progress as it writes. The finished list shows a new two-model job: one model drafts and another checks. Last, the page on a phone, with the filters opened from one button.](docs/images/tour.gif)
 
-[![Watch the 34-second intro on YouTube: the ModelRouter dashboard on demo data, with jobs waiting, running and finishing](https://img.youtube.com/vi/M7HnxjN9wsY/maxresdefault.jpg)](https://youtu.be/M7HnxjN9wsY)
+[![Watch the one-minute tour on YouTube: the ModelRouter dashboard on demo data, zooming into each feature, with music](https://img.youtube.com/vi/BiXVcGNvogo/maxresdefault.jpg)](https://youtu.be/BiXVcGNvogo)
 
-▶ [Watch the 34-second intro on YouTube](https://youtu.be/M7HnxjN9wsY) · [Read the launch post](https://vyechi.com/2026/12/09/modelrouter-open-source/)
+▶ [Watch the one-minute tour on YouTube](https://youtu.be/BiXVcGNvogo) · [Read the launch post](https://vyechi.com/2026/12/09/modelrouter-open-source/)
 
 ## Install it with an AI agent
 
