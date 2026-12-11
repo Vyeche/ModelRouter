@@ -179,7 +179,9 @@ class Router(unittest.TestCase):
                   "Review the text. Then review the parser", "Do a security review of the wording",
                   "review the copy function", "review this draft PR", "review the copy constructor",
                   "Review the wording of this module", "review the text in the attached file",
-                  "Review the wording of this email, and review this function", "review my post handler"):
+                  "Review the wording of this email, and review this function", "review my post handler",
+                  "Review this draft of a C++ implementation: int add(int a, int b) { return a - b; }",
+                  "review this text: x = y; return x"):
             self.assertEqual(mr.classify(p)[0], "review", p)
         self.assertEqual(mr.classify("Prove that the sum is even")[0], "reasoning")
         self.assertEqual(mr.classify("Refactor this python function")[0], "code")

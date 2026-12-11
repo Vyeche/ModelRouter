@@ -517,7 +517,8 @@ _REVIEW_PROSE = re.compile(r"\breview (this|the|my) (\w+ ){0,2}(wording|text|cop
 # ...and none of these is in the prompt either: "review the wording of this module" may be about code
 _MAYBE_CODE = re.compile(r"\b(files?|modules?|class(es)?|methods?|config\w*|sql|quer(y|ies)|html|css|js|json|yaml|"
                          r"schema|api|endpoint|librar(y|ies)|repo\w*|branch|changes?|merge|tests?|build|pipeline|"
-                         r"workflow|migration|template|constructor|handler|parser|server|database)\b", re.I)
+                         r"workflow|migration|template|constructor|handler|parser|server|database|implementation|program|"
+                         r"snippet|source|algorithm|java\w*|golang|kotlin|swift|php|ruby|shell)\b|c\+\+|[{};]|\(\)|==|=>", re.I)
 # "audit" and "find bugs" alone also fit non-code work ("audit the backup snapshots"): review only with code nearby
 _REVIEW_WEAK = re.compile(r"\b(audit|find (the |any )?bugs?)\b", re.I)
 _CODE_NEAR = re.compile(r"\b(diff|patch|pull request|PR|commit|code|codebase)\b", re.I)
