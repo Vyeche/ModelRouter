@@ -174,6 +174,28 @@ def _alive(pid):
         return False
 
 
+COMBINE_UNCHECKED_NOTE = "this is the first draft, unchecked: the checking step of this two-model job failed"
+
+
+def keep_unchecked(job):
+    """The checking step of a two-model job failed: finish it with the first draft and say so, rather than fail a
+    job that already has an answer. False when there is no finished draft to fall back on."""
+    if job.get("combine") != "check":
+        return False
+    try:
+        parent = load(job.get("other_than") or "")
+    except (OSError, ValueError):
+        return False
+    if parent.get("status") != "done" or not parent.get("answer"):
+        return False
+    ro = dict(parent.get("ran_on") or {})
+    ro["notes"] = list(ro.get("notes") or []) + [COMBINE_UNCHECKED_NOTE]
+    update(job["id"], status="done", answer=parent["answer"], finished=time.time(), ran_on=ro, error=None,
+           combine_unchecked=True, handoff_pending=False,
+           handoff=plain_note(job, parent["answer"], ro, why="the first draft was kept"))
+    return True
+
+
 def keep_draft(job, note):
     """Finish a job that was handed on for a redo with its first draft: the redo never came, or it failed. A
     weak answer that says so beats none."""
@@ -3263,6 +3285,8 @@ def _run(job_id, where, model_id, think, inside_turn=None):
         if isinstance(d, dict) and not d.get("kept"):
             keep_draft(asked, DRAFT_REDO_FAILED_NOTE)        # the redo failed: the sender still gets the first draft
             return 0
+        if keep_unchecked(asked):                            # a two-model job: the sender still gets the first draft
+            return 0
         update(job_id, status="failed", finished=time.time(), error=err)
         notify("failed", f"{where}/{model_id}" if model_id else where, f"job {job_id}: {err[:240]}")
     return 0
@@ -3467,7 +3491,10 @@ def describe(job):
                         else f" (a guess: {job.get('difficulty_why') or 'nothing stood out'})]"))
     if job.get("cloud_ok_by") == "the dashboard":
         lines.append("[the cloud was allowed by the person at the dashboard; the sender hadn't allowed it]")
-    if job.get("combine") == "check":
+    if job.get("combine") == "check" and job.get("combine_unchecked"):
+        lines.append(f"[combined: the checking step failed, so this is job {job.get('other_than')}'s first draft, "
+                     "unchecked]")
+    elif job.get("combine") == "check":
         lines.append(f"[combined: job {job.get('other_than')} wrote a first draft; this step checked it against the "
                      "task and wrote the final answer]")
     elif job.get("combine") == "draft":
