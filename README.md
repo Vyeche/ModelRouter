@@ -18,7 +18,7 @@ model only for jobs that allow it.
 GET requests. The queue runs jobs on the model that is loaded, with one built-in exception: a short, batched Lemonade
 turn that always puts your Strata model back (see below).
 
-![The ModelRouter dashboard on demo data. One job waits in line while Review bot has Strata. A second job, "Summarise this week's release notes" from docs-chat, joins the line. Review bot finishes and the first job runs on Strata, with its progress shown as it writes. It finishes and the next job moves up. The Finished tab lists each job with the model that answered, among them a two-model job and its first draft. The Stats page shows the day's numbers and the average mark. Last, the page at phone width, with the filters folded behind one button.](docs/images/tour.gif)
+![A tour of the ModelRouter dashboard on demo data, zooming into each feature with a short caption. The Strata status chip shows Review bot using the model, so jobs wait their turn. A running job shows live progress as it writes. The finished list shows a new two-model job: one model drafts and another checks. The Stats page shows the average mark that teaches the router which model to trust. Last, the page on a phone, with the filters opened from one button.](docs/images/tour.gif)
 
 [![Watch the 34-second intro on YouTube: the ModelRouter dashboard on demo data, with jobs waiting, running and finishing](https://img.youtube.com/vi/M7HnxjN9wsY/maxresdefault.jpg)](https://youtu.be/M7HnxjN9wsY)
 
