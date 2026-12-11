@@ -899,9 +899,11 @@ h2 { margin: 0 0 10px; font-size: .95rem; font-weight: 600; color: var(--text); 
 .tab:hover { color: var(--text); }
 .filters { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; margin: -4px 0 12px; font-size: .82rem; }
 .filters:empty { display: none; }
+.filters .filt-more { display: none; } .filt-more .faint-note { color: var(--muted); font-size: .78rem; }
 .filter { display: inline-flex; gap: 6px; align-items: center; }
 .filter input { font: inherit; color: var(--text); background: var(--panel-2); border: 1px solid var(--line-2);
   border-radius: 8px; padding: 4px 8px; width: 220px; max-width: 100%; }
+::placeholder { color: var(--muted); opacity: 1; }
 .filter.search { flex: 1 1 260px; max-width: 340px; } .filter.search input { flex: 1; min-width: 0; }
 .match-n { margin: 0 0 10px; }
 .filter select { font: inherit; color: var(--text); background: var(--panel-2); border: 1px solid var(--line-2);
@@ -943,7 +945,7 @@ h2 { margin: 0 0 10px; font-size: .95rem; font-weight: 600; color: var(--text); 
 .btn:hover:not(:disabled) { border-color: var(--accent); background: var(--accent-soft); }
 .btn.danger:hover:not(:disabled) { border-color: var(--bad); background: var(--bad-soft); }
 .btn:disabled { opacity: .35; cursor: default; }
-@media (pointer: coarse) { .btn { min-height: 40px; min-width: 40px; } .limits select { min-height: 40px; } }
+@media (pointer: coarse) { .btn { min-height: 44px; min-width: 44px; } .limits select { min-height: 44px; } }
 .btn.icon { padding: 4px 6px; line-height: 0; }
 .btn.icon svg { width: 14px; height: 14px; stroke: currentColor; fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .acts { display: flex; gap: 6px; } .acts .danger:not(:first-child) { margin-left: 6px; }
@@ -1071,7 +1073,7 @@ h4.mk-h { margin: 0 0 8px; font-size: .84rem; font-weight: 600; color: var(--mut
 .srv { white-space: nowrap; min-width: 0; max-width: 100%; }
 a.srv { color: inherit; text-decoration: none; } a.srv:hover { border-color: var(--line-2); }
 .srv .state { overflow: hidden; text-overflow: ellipsis; min-width: 3ch; }
-@media (max-width: 640px) { .srv .state { max-width: 18ch; } }   /* phones: a long state word gives way to the name (the tip has it all) */
+@media (max-width: 640px) { .srv .state { white-space: normal; overflow: visible; } }   /* phones: a long state wraps; nothing is cut off */
 .srv .state { font-weight: 600; }
 .srv .c { color: var(--muted); font-variant-numeric: tabular-nums; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .srv .sep { width: 1px; height: 14px; background: var(--line-2); }
@@ -1173,6 +1175,7 @@ pre .nh.first { margin-top: 0; }
 .dlg-head { display: flex; justify-content: space-between; gap: 12px; padding: 18px 20px 6px; }
 .dlg-head h3 { margin: 0 0 2px; font-size: 1.05rem; }
 .icon-x { font-size: 1.1rem; line-height: 1; padding: 2px 9px; }
+@media (pointer: coarse) { .icon-x { min-width: 44px; min-height: 44px; } }
 .dlg-body { padding: 8px 20px; overflow: auto; display: grid; gap: 14px; }
 .fld { display: grid; gap: 6px; font-size: .86rem; } .fld .lbl { font-weight: 500; }
 .fld input[type=text], .fld input[type=password], .fld input[type=search] { width: 100%; min-width: 0; font: inherit; font-size: .86rem;
@@ -1409,6 +1412,8 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
   .filter { display: flex; flex-direction: column; align-items: stretch; gap: 2px; min-width: 0; }
   .filter.search, .filters .link { grid-column: 1 / -1; max-width: none; }
   .filter select, .filter input { width: 100%; min-width: 0; }
+  .filters .filt-more { display: inline-flex; grid-column: 1 / -1; justify-content: space-between; align-items: center; min-height: 44px; }
+  .filters.shut .filter:not(.search) { display: none; }
   .kpi .val { font-size: 1.3rem; }
   .minis { grid-template-columns: repeat(2, minmax(0, 1fr)); } .mini:nth-child(4) { border-left: 1px solid var(--line); }
   .mini:nth-child(odd) { border-left: 0; } .mini:nth-child(n+3) { border-top: 1px solid var(--line); } }
@@ -1421,9 +1426,9 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
     <a href="#" data-view="queue">Queue<span class="nbadge qbadge" id="qbadge" hidden></span></a><a href="#stats" data-view="stats">Stats</a><a href="#notices" data-view="notices">Notices<span class="nbadge" id="nbadge" hidden></span></a><a href="#settings" data-view="settings">Settings</a><a href="#help" data-view="help">Help</a>
   </nav>
   <button class="lonly" id="local-only" type="button" aria-pressed="false" hidden
-    data-tip="Privacy switch. While it's on, nothing goes to the cloud, whatever a job allows: jobs run on this PC and the home network only, and jobs that need the cloud (code reviews, jobs no local model fits) wait until it's off. A cloud call already under way finishes (its prompt has already gone); the job stops before trying another model."><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3" y="7" width="10" height="7" rx="1.5"/><path class="shackle" d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/></svg><span id="local-only-t">Local only</span></button>
+    data-tip="Privacy switch. While it's on, nothing new goes to the cloud, whatever a job allows. Jobs run on this PC and the home network only; jobs that need the cloud (code reviews, jobs no local model fits) wait. A cloud call already sent finishes, then the job stops."><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3" y="7" width="10" height="7" rx="1.5"/><path class="shackle" d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/></svg><span id="local-only-t">Local only</span></button>
   <button class="lonly spare" id="spare" type="button" aria-pressed="false" hidden
-    data-tip="Spare servers. While it's on, the servers you added under Settings, Providers that are on this PC or your network (LM Studio, a phone running a local model) help the queue like the Ollama box: each takes one chat or code job at a time while it's idle, with the model you listed for it, and never gets code reviews, tools jobs or images. Off, no job goes to them."><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="2.5" width="11" height="4.5" rx="1"/><rect x="2.5" y="9" width="11" height="4.5" rx="1"/><path d="M5 4.75h.01M5 11.25h.01"/></svg><span id="spare-t">Spare servers</span></button>
+    data-tip="Spare servers. While it's on, servers you added in Settings that are on this PC or your network (LM Studio, a phone running a local model) take jobs while idle: one chat or code job at a time, with the model you listed. They never get code reviews, tools jobs or images. Off, no job goes to them."><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="2.5" width="11" height="4.5" rx="1"/><rect x="2.5" y="9" width="11" height="4.5" rx="1"/><path d="M5 4.75h.01M5 11.25h.01"/></svg><span id="spare-t">Spare servers</span></button>
   <div class="fresh loading" id="fresh">Loading…</div>
   <div class="servers" id="servers"></div>
   <div id="sr" class="sr-only" aria-live="polite"></div>
@@ -1892,6 +1897,7 @@ function renderTabs() {
   renderFilters();
 }
 let lastFilt = null;
+let filtOpen = false;            // phones: the five lists stay folded until asked for (the search box always shows)
 function renderFilters() {
   const box = $("filters"), fk = JSON.stringify(filt);
   if (fk !== lastFilt) {       // say it when the filter changes, not on every redraw
@@ -1919,11 +1925,17 @@ function renderFilters() {
   const named = (k, label, all, items, name, text) => { const p = pick(k, label, all, items, name);
     for (const o of p.querySelectorAll("option")) if (o.value) o.textContent = text(o.value);
     return p; };
+  const picked = ["type", "model", "task", "who", "status"].filter(k => filt[k]).length;
+  box.classList.toggle("shut", !filtOpen);
   box.replaceChildren(
     el("label", {class: "filter search"}, el("span", {class: "k", text: "Search"}),
       el("input", {type: "search", "data-k": "filter:q", value: filt.q, maxlength: "80", placeholder: "model, task, caller, words…",
         "aria-label": "Search jobs by model, task, caller, description or text", autocomplete: "off", spellcheck: "false",
         oninput: (e) => { filt.q = e.target.value; render(true); }})),
+    el("button", {class: "btn filt-more", type: "button", "aria-expanded": filtOpen ? "true" : "false", "aria-controls": "filters",
+      onclick: () => { filtOpen = !filtOpen; render(true); }},
+      el("span", {text: filtOpen ? "Hide filters" : "Filters"}),
+      el("span", {class: "faint-note", text: picked ? picked + " on" : "model, kind, caller, status"})),
     named("type", "Model type", "any", types, "answered by one type of model", (v) => MODEL_TYPE[v]),
     pick("model", "Model", "any", models, "answered by one model"),
     named("task", "Kind", "any", tasks, "of one kind", (v) => TASK_NAME[v] || v),
