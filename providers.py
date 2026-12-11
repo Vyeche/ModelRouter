@@ -290,13 +290,15 @@ def public_address(text):
         return False
     ip = getattr(ip, "ipv4_mapped", None) or ip
     return not (any(ip in n for n in PRIVATE) or ip.is_private or ip.is_loopback or ip.is_link_local
-                or ip.is_multicast or ip.is_unspecified or ip.is_reserved)
+                or ip.is_multicast or ip.is_unspecified or ip.is_reserved
+                or getattr(ip, "is_site_local", False))        # fec0::/10: retired, but still a private range
 
 
 class _PublicOnly(http.client.HTTPSConnection):
     """An https connection for a cloud provider that refuses to go on when the name turned out to lead to a
-    private address. It looks at the address actually connected to, after connecting and before anything is sent,
-    so a name that changes its answer between a check and the call gains nothing. Through a proxy the other end is
+    private address. It looks at the address actually connected to, on the bare connection: before the encrypted
+    session is set up and before anything at all is sent, so a private machine gets no traffic, and a name that
+    changes its answer between a check and the call gains nothing. Through a proxy the other end is
     the proxy, which does the looking-up itself; the best that can be done here is to look the name up first and
     refuse when this machine already sees it leading somewhere private."""
 
@@ -310,7 +312,7 @@ class _PublicOnly(http.client.HTTPSConnection):
             if any(not public_address(a) for a in found):
                 raise PrivateTarget(PRIVATE_TARGET)
             return super().connect()
-        super().connect()
+        http.client.HTTPConnection.connect(self)           # the bare connection only: no TLS yet
         try:
             peer = self.sock.getpeername()[0]
         except OSError:
@@ -318,6 +320,7 @@ class _PublicOnly(http.client.HTTPSConnection):
         if not public_address(peer):
             self.close()
             raise PrivateTarget(PRIVATE_TARGET)
+        self.sock = self._context.wrap_socket(self.sock, server_hostname=self.host)   # as HTTPSConnection does
 
 
 class _PublicHTTPS(urllib.request.HTTPSHandler):
