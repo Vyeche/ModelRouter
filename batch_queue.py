@@ -183,8 +183,10 @@ def keep_unchecked(job):
     if job.get("combine") != "check":
         return False
     try:
-        parent = load(job.get("other_than") or "")
+        parent, now = load(job.get("other_than") or ""), load(job["id"])
     except (OSError, ValueError):
+        return False
+    if now.get("status") not in OPEN:          # cancelled or already ended meanwhile: leave it as it is
         return False
     if parent.get("status") != "done" or not parent.get("answer"):
         return False

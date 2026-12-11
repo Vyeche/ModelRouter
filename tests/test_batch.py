@@ -2255,6 +2255,10 @@ class StatsLedger(unittest.TestCase):
         self.assertFalse(bq.same_as_draft(dict(check, other_than="0" * 12), "strata", "big-model", now))
         # the checking step failed: the job ends with the first draft, marked unchecked, not as a failure
         self.assertFalse(bq.keep_unchecked(draft))
+        gone = dict(check, id="c" * 12, status="cancelled")
+        bq.save(gone)
+        self.assertFalse(bq.keep_unchecked(gone))              # a cancelled job stays cancelled
+        self.assertEqual(bq.load(gone["id"])["status"], "cancelled")
         self.assertTrue(bq.keep_unchecked(check))
         kept = bq.load(check["id"])
         self.assertEqual((kept["status"], kept["answer"], kept["ran_on"]["model"]), ("done", "a", "Big-Model"))
