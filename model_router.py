@@ -508,6 +508,16 @@ def render(res):
 # ---------- automatic task guess (no model involved) ----------
 
 _REVIEW = re.compile(r"\b(code review|review (this|the|my)\b|security review|look for bugs)", re.I)
+# "Review the wording of these labels" is not a code review. Only when what is reviewed is plainly prose and no code
+# word is anywhere in the prompt; anything unsure stays a review (reviews never run on a local model).
+_REVIEW_SURE = re.compile(r"\b(code review|security review|look for bugs)", re.I)
+_REVIEW_PROSE = re.compile(r"\breview (this|the|my) (\w+ ){0,2}(wording|text|copy|labels?|grammar|spelling|tone|"
+                           r"e-?mail|letter|essay|draft|post|announcement|sentences?|paragraphs?|translation)"
+                           r"(?=\s*(?:$|[.,:;!?]|(?:of|for|in|on|and|to|below|above|here)\b))", re.I)
+# ...and none of these is in the prompt either: "review the wording of this module" may be about code
+_MAYBE_CODE = re.compile(r"\b(files?|modules?|class(es)?|methods?|config\w*|sql|quer(y|ies)|html|css|js|json|yaml|"
+                         r"schema|api|endpoint|librar(y|ies)|repo\w*|branch|changes?|merge|tests?|build|pipeline|"
+                         r"workflow|migration|template|constructor|handler|parser|server|database)\b", re.I)
 # "audit" and "find bugs" alone also fit non-code work ("audit the backup snapshots"): review only with code nearby
 _REVIEW_WEAK = re.compile(r"\b(audit|find (the |any )?bugs?)\b", re.I)
 _CODE_NEAR = re.compile(r"\b(diff|patch|pull request|PR|commit|code|codebase)\b", re.I)
@@ -527,8 +537,11 @@ def classify(prompt, images=0, extra_chars=0):
         return "vision", tokens or None, f"{images} image(s) attached"
     if tokens >= LONG_TOKENS:
         return "long", tokens, f"about {tokens // 1000}K tokens of input"
-    if _REVIEW.search(prompt or "") or (_REVIEW_WEAK.search(prompt or "")
-                                        and (_CODE.search(prompt or "") or _CODE_NEAR.search(prompt or ""))):
+    p = prompt or ""
+    codey = _CODE.search(p) or _CODE_NEAR.search(p)
+    prose = _REVIEW_PROSE.search(p) and not codey and not _MAYBE_CODE.search(p) and not _REVIEW_SURE.search(p) \
+        and len(_REVIEW.findall(p)) == len(_REVIEW_PROSE.findall(p))       # every "review the ..." is about prose
+    if (_REVIEW.search(p) and not prose) or (_REVIEW_WEAK.search(p) and codey):
         return "review", tokens or None, "asks for a review"
     if _REASON.search(prompt or ""):
         return "reasoning", tokens or None, "looks like reasoning or maths"
