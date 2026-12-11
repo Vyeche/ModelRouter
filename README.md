@@ -227,7 +227,8 @@ Lab scores say how a model did on tests. The queue also keeps how it did on your
   second job. Each step goes only where the job would be allowed anyway (the cloud only with `cloud_ok`), and each
   counts against the limits. If no other model is free within 10 minutes, the same model checks its own draft. If an
   added server was tried first and gave nothing back, it does so one minute after that (or at the ten-minute mark,
-  whichever comes first).
+  whichever comes first). If the checking step itself fails, the job still finishes: with the first draft, marked
+  as unchecked.
   It is slower, so it is for hard jobs, and only when asked: not with tools, images, yes/no jobs or a named model. Mark
   both jobs so the numbers can show whether combining helps.
 - **Marks steer the helper lanes.** A helper model (the Ollama box, a spare server) whose marks for one kind of

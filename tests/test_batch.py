@@ -2253,6 +2253,19 @@ class StatsLedger(unittest.TestCase):
         self.assertFalse(bq.same_as_draft(check, "strata", "big-model", now + bq.COMBINE_WAIT_S + 1))
         self.assertFalse(bq.same_as_draft(draft, "strata", "big-model", now))
         self.assertFalse(bq.same_as_draft(dict(check, other_than="0" * 12), "strata", "big-model", now))
+        # the checking step failed: the job ends with the first draft, marked unchecked, not as a failure
+        self.assertFalse(bq.keep_unchecked(draft))
+        gone = dict(check, id="c" * 12, status="cancelled")
+        bq.save(gone)
+        self.assertFalse(bq.keep_unchecked(gone))              # a cancelled job stays cancelled
+        self.assertEqual(bq.load(gone["id"])["status"], "cancelled")
+        self.assertTrue(bq.keep_unchecked(check))
+        kept = bq.load(check["id"])
+        self.assertEqual((kept["status"], kept["answer"], kept["ran_on"]["model"]), ("done", "a", "Big-Model"))
+        self.assertIn("first draft, unchecked", bq.describe(kept))
+        self.assertNotIn("wrote the final answer", bq.describe(kept))
+        bq.update(check["id"], status="waiting", answer=None, ran_on=None, combine_unchecked=None, finished=None)
+        check = bq.load(check["id"])
         # another model was tried and gave nothing: the drafting model may check after a minute, not ten
         tried = dict(check, handed_back_at=now)
         self.assertTrue(bq.same_as_draft(tried, "strata", "big-model", now + bq.COMBINE_RETRY_S - 1))
