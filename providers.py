@@ -26,6 +26,7 @@ import ipaddress
 import json
 import os
 import re
+import socket
 import tempfile
 import urllib.error
 import urllib.parse
@@ -272,10 +273,64 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None                       # a redirect could carry the key to another host
 
 
+class PrivateTarget(OSError):
+    """A cloud provider's name led to an address on this PC or a private network."""
+
+
+PRIVATE_TARGET = ("that name leads to an address on this PC or a private network; for a server of your own, type "
+                  "its address (numbers) instead of a name")
+
+
+def public_address(text):
+    """True for an address out on the internet: not this PC, a home or tailnet range, link-local, multicast or
+    reserved. Anything that can't be read as an address is not public."""
+    try:
+        ip = ipaddress.ip_address(str(text).split("%")[0])
+    except ValueError:
+        return False
+    ip = getattr(ip, "ipv4_mapped", None) or ip
+    return not (any(ip in n for n in PRIVATE) or ip.is_private or ip.is_loopback or ip.is_link_local
+                or ip.is_multicast or ip.is_unspecified or ip.is_reserved)
+
+
+class _PublicOnly(http.client.HTTPSConnection):
+    """An https connection for a cloud provider that refuses to go on when the name turned out to lead to a
+    private address. It looks at the address actually connected to, after connecting and before anything is sent,
+    so a name that changes its answer between a check and the call gains nothing. Through a proxy the other end is
+    the proxy, which does the looking-up itself; the best that can be done here is to look the name up first and
+    refuse when this machine already sees it leading somewhere private."""
+
+    def connect(self):
+        via = getattr(self, "_tunnel_host", None)
+        if via:
+            try:
+                found = {a[4][0] for a in socket.getaddrinfo(via, None)}
+            except OSError:
+                found = set()               # this machine can't look it up (the proxy can): nothing to go on
+            if any(not public_address(a) for a in found):
+                raise PrivateTarget(PRIVATE_TARGET)
+            return super().connect()
+        super().connect()
+        try:
+            peer = self.sock.getpeername()[0]
+        except OSError:
+            peer = ""
+        if not public_address(peer):
+            self.close()
+            raise PrivateTarget(PRIVATE_TARGET)
+
+
+class _PublicHTTPS(urllib.request.HTTPSHandler):
+    def https_open(self, req):
+        return self.do_open(_PublicOnly, req, context=getattr(self, "_context", None))
+
+
 def _opener(kind):
     # A local server is asked directly, never through a proxy from the environment (which would send the key and
-    # the request elsewhere); a cloud one may use the proxy this machine is set up with.
-    return urllib.request.build_opener(*([_NoRedirect] + ([urllib.request.ProxyHandler({})] if kind == "local" else [])))
+    # the request elsewhere); a cloud one may use the proxy this machine is set up with, and must be out on the
+    # internet: a public-looking name that leads to this PC or the home network is refused (_PublicOnly).
+    return urllib.request.build_opener(*([_NoRedirect] + ([urllib.request.ProxyHandler({})] if kind == "local"
+                                                          else [_PublicHTTPS()])))
 
 
 def on_this_pc(url):
@@ -437,6 +492,8 @@ def chat(p, model, messages, max_tokens, timeout=900, think=None, on_progress=No
         raise RuntimeError(f"it answered HTTP {e.code}") from None
     except urllib.error.URLError as e:
         r = getattr(e, "reason", None)
+        if isinstance(r, PrivateTarget):
+            raise RuntimeError(PRIVATE_TARGET) from None
         raise NotNow("connection refused: is it running?" if isinstance(r, ConnectionRefusedError)
                      else "no answer in time" if "timed out" in str(r) else "can't reach it") from None
     except (TimeoutError, OSError):
@@ -470,7 +527,8 @@ def check(base_url, api_key=None, timeout=6):
         return False, [], why.get(e.code, f"the server answered {e.code}")
     except urllib.error.URLError as e:
         r = getattr(e, "reason", None)
-        return False, [], ("connection refused: is it running?" if isinstance(r, ConnectionRefusedError)
+        return False, [], (PRIVATE_TARGET if isinstance(r, PrivateTarget)
+                           else "connection refused: is it running?" if isinstance(r, ConnectionRefusedError)
                            else "no answer in time" if "timed out" in str(r) else "can't reach it")
     except (TimeoutError, OSError):
         return False, [], "no answer in time"

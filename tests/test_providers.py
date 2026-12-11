@@ -152,6 +152,49 @@ class Providers(unittest.TestCase):
             with self.assertRaises(ValueError, msg=bad):
                 prov.kind_of(bad)
 
+    def test_a_cloud_name_that_leads_to_a_private_address_is_refused(self):
+        for ip in ("93.184.216.34", "2606:2800:220:1:248:1893:25c8:1946"):
+            self.assertTrue(prov.public_address(ip), ip)
+        for ip in ("127.0.0.1", "10.0.0.5", "192.168.1.50", "172.16.0.9", "100.64.0.1", "169.254.1.1", "0.0.0.0", "::1",
+                   "fe80::1%eth0", "fd00::1", "::ffff:192.168.1.50", "224.0.0.1", "", "not-an-address"):
+            self.assertFalse(prov.public_address(ip), ip)
+        # the cloud opener checks the address it really connected to; the local one is left as it was
+        kinds = lambda k: [type(h).__name__ for h in prov._opener(k).handlers]
+        self.assertIn("_PublicHTTPS", kinds("cloud"))
+        self.assertNotIn("_PublicHTTPS", kinds("local"))
+
+        class Sock:
+            def __init__(self, ip): self.ip = ip
+            def getpeername(self): return (self.ip, 443)
+            def close(self): pass
+        real = prov.http.client.HTTPSConnection.connect
+        try:
+            for ip, ok in (("192.168.1.50", False), ("127.0.0.1", False), ("93.184.216.34", True)):
+                c = prov._PublicOnly("api.example.com")
+                prov.http.client.HTTPSConnection.connect = lambda self, ip=ip: setattr(self, "sock", Sock(ip))
+                if ok:
+                    c.connect()
+                else:
+                    with self.assertRaises(prov.PrivateTarget, msg=ip):
+                        c.connect()
+            # through a proxy: the name is looked up first, and a private answer stops it before connecting
+            reached = []
+            prov.http.client.HTTPSConnection.connect = lambda self: reached.append(1)
+            look, prov.socket.getaddrinfo = prov.socket.getaddrinfo, lambda h, p: [(0, 0, 0, "", ("10.0.0.5", 0))]
+            try:
+                c = prov._PublicOnly("proxy.example.com")
+                c._tunnel_host = "api.example.com"
+                with self.assertRaises(prov.PrivateTarget):
+                    c.connect()
+                self.assertEqual(reached, [])
+                prov.socket.getaddrinfo = lambda h, p: [(0, 0, 0, "", ("93.184.216.34", 0))]
+                c.connect()
+                self.assertEqual(reached, [1])
+            finally:
+                prov.socket.getaddrinfo = look
+        finally:
+            prov.http.client.HTTPSConnection.connect = real
+
     def test_built_in_servers_cant_be_added_again(self):
         for u in ("http://127.0.0.1:8160/v1", "http://localhost:8080/v1", "http://192.168.1.50:11434/v1",
                   mr.LEMONADE + "/v1"):

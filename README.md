@@ -357,7 +357,8 @@ The GIF and both screenshots use demo data.
   llama.cpp server, vLLM, or a cloud API): a name, its base URL (e.g. `http://192.168.1.50:1234/v1`), an optional
   API key, and the models to use, typed in or picked after **Test** lists them. The address decides what it is: this
   PC, the home network or Tailscale (an IP, or localhost) is local; any other address is cloud, must use https, and
-  only ever gets jobs whose sender allowed the cloud. A provider at Strata's, Lemonade's or the Ollama box's address
+  only ever gets jobs whose sender allowed the cloud. A cloud name that turns out to lead to this PC or a private
+  network is refused when it is contacted: for a server of your own, type its IP address. A provider at Strata's, Lemonade's or the Ollama box's address
   is refused. Saved in `config.json` (`"providers"`, owner-only, other keys kept); the key is never shown again or
   sent to the page, and moving a provider to a new address drops its key. Each one is checked every minute
   (Working / Check failed). Every change also goes to Notices.
