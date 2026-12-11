@@ -14,7 +14,8 @@ GPU PC: remote_worker.py --dials out, takes requests, answers----+   (the GPU PC
   client, refuses web pages from other origins, and hands every request to the worker. It keeps no jobs.
 - **The worker** (`remote_worker.py`) runs on the GPU PC as a user service. It asks the front door for the next
   request, runs it against this PC's queue (the same code as the local MCP server) and sends the answer back.
-- **The tailnet encrypts the traffic.** The port is published on the home server's tailnet address only, never the LAN or
+- **The tailnet encrypts the traffic** (plain HTTP inside WireGuard, so tokens never cross the wire in the clear).
+  The port is published on the home server's tailnet address only, never the LAN or
   the internet.
 - **If the GPU PC is asleep or off,** callers get a plain "isn't connected right now" answer at once, never a hang.
 
@@ -25,6 +26,7 @@ GPU PC: remote_worker.py --dials out, takes requests, answers----+   (the GPU PC
   So is `continue_from` a job that has files, because a follow-up reads its parent's files again.
 - `cloud_ok` works only for clients marked `cloud` in the clients file. Everything else stays local.
 - Every rule of the queue still holds: reviews never on local models, tools jobs on Strata only, and so on.
+- Only the six MCP tools run remotely, at most 8 calls at once per client (32 in all) and 16 at once on the GPU PC.
 - Any client can read any job's result by its id, as on the GPU PC itself. Only give tokens to your own machines.
 
 ## Set it up

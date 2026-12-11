@@ -34,6 +34,9 @@ ms.who = lambda: getattr(_local, "who", None) or "remote"    # tool functions lo
 
 FILES_REFUSED = ("file_paths and image_paths can't be used from another machine: they name files on the GPU PC. "
                  "Put the text in the prompt instead (images aren't supported remotely yet).")
+METHODS = {"initialize", "ping", "tools/list", "tools/call"}
+TOOLS = {"advise", "submit", "result", "queue", "cancel", "rate"}
+MAX_RUNNING = 16            # requests running here at once; more are answered "busy" at once
 CLOUD_REFUSED = ("cloud_ok isn't allowed for this client. Ask the owner to mark it `cloud` in the front door's "
                  "clients file, or leave cloud_ok off.")
 
@@ -48,6 +51,11 @@ def run(item):
     msg = item.get("msg")
     if not isinstance(msg, dict):
         return {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "invalid request"}}
+    if msg.get("method") not in METHODS:                # only what the MCP tools need, whatever handle() grows
+        return {"jsonrpc": "2.0", "id": msg.get("id"),
+                "error": {"code": -32601, "message": "method not available remotely"}}
+    if msg.get("method") == "tools/call" and (msg.get("params") or {}).get("name") not in TOOLS:
+        return _refusal(msg.get("id"), "that tool isn't available remotely")
     if msg.get("method") == "tools/call":
         args = ms.unwrap((msg.get("params") or {}).get("arguments"))
         if args.get("file_paths") or args.get("image_paths"):
@@ -78,7 +86,10 @@ def run(item):
 
 class Worker:
     def __init__(self, base, token):
+        if not base.startswith(("http://", "https://")):
+            raise ValueError("MR_FRONT_DOOR_URL must start with http:// or https://")
         self.base, self.token = base.rstrip("/"), token
+        self.slots = threading.BoundedSemaphore(MAX_RUNNING)
         # The front door is on the home server's tailnet address: never through a proxy.
         self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
@@ -91,12 +102,19 @@ class Worker:
             raw = resp.read()
             return resp.status, (json.loads(raw) if raw else None)
 
-    def _answer(self, item):
+    def _answer(self, item, slot=True):
         try:
-            reply = run(item)
+            if not slot:
+                reply = {"jsonrpc": "2.0", "id": (item.get("msg") or {}).get("id"),
+                         "error": {"code": -32000, "message": "the GPU PC is busy with other remote calls: try again"}}
+            else:
+                reply = run(item)
         except Exception as e:                  # never leave a caller hanging
             reply = {"jsonrpc": "2.0", "id": (item.get("msg") or {}).get("id"),
                      "error": {"code": -32603, "message": f"worker error: {type(e).__name__}"}}
+        finally:
+            if slot:
+                self.slots.release()
         for _ in range(3):
             try:
                 self._req("POST", "/worker/reply", {"rid": item["rid"], "reply": reply}, timeout=30)
@@ -108,7 +126,8 @@ class Worker:
         """Take at most one request and start it. True if one was taken."""
         status, item = self._req("GET", "/worker/next")
         if status == 200 and isinstance(item, dict) and isinstance(item.get("rid"), int):
-            threading.Thread(target=self._answer, args=(item,), daemon=True).start()
+            got = self.slots.acquire(blocking=False)
+            threading.Thread(target=self._answer, args=(item, got), daemon=True).start()
             return True
         return False
 

@@ -38,6 +38,9 @@ CONNECTED_S = 60            # a worker seen within this many seconds counts as c
 PICKUP_S = 30               # a request no worker picks up in time is answered "not connected"
 CALL_S = 660                # a `result` may wait 600 s on the worker side
 KEEPALIVE_S = 15            # SSE comment while a long call runs, so proxies and clients don't give up
+PER_CLIENT = 8              # calls one client may have open at once
+ALL_CLIENTS = 32            # calls open at once, all clients together
+RELOAD_S = 10               # token files are read again at least this often, changed or not
 
 
 def _digest(s):
@@ -50,6 +53,7 @@ class Tokens:
     def __init__(self, clients_path, worker_path):
         self.clients_path, self.worker_path = clients_path, worker_path
         self._stamp, self._clients, self._worker = None, [], None
+        self._loaded_at = 0.0
         self._lock = threading.Lock()
 
     def _load(self):
@@ -61,7 +65,7 @@ class Tokens:
             except OSError:
                 stamp.append(None)
         with self._lock:
-            if stamp == self._stamp:
+            if stamp == self._stamp and time.time() - self._loaded_at < RELOAD_S:
                 return
             clients = []
             try:
@@ -80,6 +84,7 @@ class Tokens:
             except OSError:
                 pass
             self._stamp, self._clients, self._worker = stamp, clients, worker
+            self._loaded_at = time.time()
 
     def client(self, token):
         """(name, cloud allowed) for a client token, else None. Compares every entry, in constant time each."""
@@ -105,8 +110,25 @@ class Hub:
         self.waiting = []                   # items not yet picked up
         self.answers = {}                   # rid -> reply
         self.open = set()                   # rids someone is still waiting for; a late reply is dropped
+        self.busy = {}                      # client name -> calls open now
         self.ids = itertools.count(1)
         self.last_seen = 0.0
+
+    def enter(self, caller):
+        """Count one open call for `caller`; False when that client or everyone together is at the limit."""
+        with self.cond:
+            if self.busy.get(caller, 0) >= PER_CLIENT or sum(self.busy.values()) >= ALL_CLIENTS:
+                return False
+            self.busy[caller] = self.busy.get(caller, 0) + 1
+            return True
+
+    def leave(self, caller):
+        with self.cond:
+            n = self.busy.get(caller, 1) - 1
+            if n > 0:
+                self.busy[caller] = n
+            else:
+                self.busy.pop(caller, None)
 
     def connected(self, now=None):
         return (now or time.time()) - self.last_seen < CONNECTED_S
@@ -161,7 +183,7 @@ class Hub:
     def reply(self, rid, answer):
         with self.cond:
             self.last_seen = time.time()
-            if rid in self.open:
+            if rid in self.open and rid not in self.answers:    # one answer per request, and only if awaited
                 self.answers[rid] = answer
                 self.cond.notify_all()
 
@@ -213,6 +235,8 @@ class Handler(BaseHTTPRequestHandler):
         return h[7:].strip() if h[:7].lower() == "bearer " else ""
 
     def _body(self, limit):
+        if self.headers.get("Transfer-Encoding"):          # only Content-Length framing: no smuggling room
+            return None
         try:
             n = int(self.headers.get("Content-Length") or 0)
         except ValueError:
@@ -260,9 +284,19 @@ class Handler(BaseHTTPRequestHandler):
         if method == "ping":
             self._log(name, what, 200, t0)
             return self._send(200, {"jsonrpc": "2.0", "id": msg["id"], "result": {}})
-        accept = self.headers.get("Accept") or ""
-        if method == "tools/call" and "text/event-stream" in accept:
-            return self._stream(name, cloud, msg, what, t0)
+        if not self.server.hub.enter(name):
+            self._log(name, what, 429, t0)
+            return self._send(429, _err(msg["id"], -32000, "too many calls at once from this client: wait for some "
+                                                            "to finish (a `result` with a long wait counts)"))
+        try:
+            accept = self.headers.get("Accept") or ""
+            if method == "tools/call" and "text/event-stream" in accept:
+                return self._stream(name, cloud, msg, what, t0)
+            self._forward_json(name, cloud, msg, what, t0)
+        finally:
+            self.server.hub.leave(name)
+
+    def _forward_json(self, name, cloud, msg, what, t0):
         reply = self.server.hub.ask(name, cloud, msg)
         if reply is None:
             reply = _err(msg["id"], -32000, NOT_CONNECTED)

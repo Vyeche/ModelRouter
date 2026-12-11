@@ -89,6 +89,30 @@ class FrontDoor(unittest.TestCase):
         self.assertEqual(self.post(msg, headers={"Origin": "http://evil.example.com"})[0], 403)
         self.assertEqual(self.post(msg, headers={"Origin": "http://ok.example.com"})[0], 200)
 
+    def test_only_the_mcp_tools_run_remotely(self):
+        r = rw.run({"rid": 1, "caller": "x", "cloud": False, "msg": {"jsonrpc": "2.0", "id": 3, "method": "shutdown"}})
+        self.assertEqual(r["error"]["code"], -32601)
+        r = rw.run({"rid": 1, "caller": "x", "cloud": False,
+                    "msg": {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "_dispatch"}}})
+        self.assertTrue(r["result"]["isError"])
+        self.assertEqual(rw.TOOLS, {t["name"] for t in ms.TOOLS})        # the allow list keeps up with the tools
+
+    def test_limits_framing_and_one_answer_per_request(self):
+        hub = fd.Hub()
+        self.assertTrue(all(hub.enter("a") for _ in range(fd.PER_CLIENT)))
+        self.assertFalse(hub.enter("a"))
+        self.assertTrue(hub.enter("b"))
+        for _ in range(fd.PER_CLIENT):
+            hub.leave("a")
+        hub.leave("b")
+        self.assertEqual(hub.busy, {})
+        hub.open.add(5)
+        hub.reply(5, {"first": 1})
+        hub.reply(5, {"second": 2})
+        self.assertEqual(hub.answers, {5: {"first": 1}})
+        st, _, _ = self.post({"jsonrpc": "2.0", "id": 1, "method": "ping"}, headers={"Transfer-Encoding": "chunked"})
+        self.assertEqual(st, 400)
+
     def test_log_names_are_cleaned(self):
         self.assertEqual(fd._safe("tools/call\nFAKE 200"), "tools/callFAKE200")
         self.assertEqual(fd._safe(None), "None")
