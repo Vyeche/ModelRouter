@@ -172,6 +172,15 @@ class Router(unittest.TestCase):
         self.assertEqual(mr.classify("what is this?", images=1)[0], "vision")
         self.assertEqual(mr.classify("x" * 300000)[0], "long")
         self.assertEqual(mr.classify("Please review this diff for bugs")[0], "review")
+        # prose is not a code review; anything unsure, or with a code word, still is
+        for p in ("Review the wording of these labels", "Please review my draft email", "review this text for tone"):
+            self.assertNotEqual(mr.classify(p)[0], "review", p)
+        for p in ("review this", "Can you review this change?", "review my code", "Review the wording of this diff",
+                  "Review the text. Then review the parser", "Do a security review of the wording",
+                  "review the copy function", "review this draft PR", "review the copy constructor",
+                  "Review the wording of this module", "review the text in the attached file",
+                  "Review the wording of this email, and review this function", "review my post handler"):
+            self.assertEqual(mr.classify(p)[0], "review", p)
         self.assertEqual(mr.classify("Prove that the sum is even")[0], "reasoning")
         self.assertEqual(mr.classify("Refactor this python function")[0], "code")
         self.assertIsNone(mr.classify("hi, how are you?")[0])

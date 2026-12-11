@@ -1662,6 +1662,7 @@ def submit(prompt, who, think=False, yesno=False, files=(), images=(), max_token
 
 
 COMBINE_WAIT_S = 600              # how long the checking step waits for a model other than the one that drafted
+COMBINE_RETRY_S = 60              # ...or this long after another model was tried and gave nothing back
 COMBINE_ASK = ("Another model wrote the earlier answer above. Compare it with the earlier task, point by point: fix "
                "what is wrong, add what is missing and drop what is off task. Then write the complete final answer "
                "to that task, ready to use, not a list of comments. If the earlier answer is already right, write it "
@@ -1670,7 +1671,8 @@ COMBINE_ASK = ("Another model wrote the earlier answer above. Compare it with th
 
 def same_as_draft(job, server, model, now=None):
     """True when this job is the checking step of a combined job and (server, model) is the model that wrote the
-    draft: a second model should check it. After COMBINE_WAIT_S without another model, the same one may."""
+    draft: a second model should check it. After COMBINE_WAIT_S without another model, the same one may; so may
+    it COMBINE_RETRY_S after another model was tried and handed the job back (waiting longer gains nothing)."""
     pid = job.get("other_than")
     if not pid:
         return False
@@ -1681,7 +1683,11 @@ def same_as_draft(job, server, model, now=None):
     ro = parent.get("ran_on") or {}
     if (ro.get("server"), str(ro.get("model") or "").lower()) != (server, str(model or "").lower()):
         return False
-    return (now or time.time()) - (parent.get("finished") or 0) < COMBINE_WAIT_S
+    now = now or time.time()
+    back = job.get("handed_back_at")
+    if back and now - back >= COMBINE_RETRY_S:
+        return False
+    return now - (parent.get("finished") or 0) < COMBINE_WAIT_S
 
 
 # ---------------------------------------------------------------- dispatcher ----
@@ -3233,7 +3239,7 @@ def _run(job_id, where, model_id, think, inside_turn=None):
             # max_tokens): give the job back to this PC and the Ollama box (when a model there fits it) rather than
             # failing it; with none, the cloud rule below or a plain failure says so at once. provider_skipped
             # keeps it off added servers from now on; the cloud rules stay as they were.
-            update(job_id, status="waiting", pid=None, ran_on=None, provider_skipped=True,
+            update(job_id, status="waiting", pid=None, ran_on=None, provider_skipped=True, handed_back_at=time.time(),
                    last_retry=(f"{e}; handed back to the other local models" if back else
                                f"{model_id} (an added server) gave an empty answer (its thinking may have used the "
                                "whole budget); handed back to the other local models"))

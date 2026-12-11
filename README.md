@@ -225,7 +225,8 @@ Lab scores say how a model did on tests. The queue also keeps how it did on your
 - **Two models on one job.** `combine` in `submit` (`--combine` in the terminal) makes two jobs: one model writes a
   first draft, then a different model checks it against the task and writes the final answer. You collect the
   second job. Each step goes only where the job would be allowed anyway (the cloud only with `cloud_ok`), and each
-  counts against the limits. If no other model is free within 10 minutes, the same model checks its own draft.
+  counts against the limits. If no other model is free within 10 minutes, the same model checks its own draft; if another model was tried
+  and gave nothing back, it does so after one minute.
   It is slower, so it is for hard jobs, and only when asked: not with tools, images, yes/no jobs or a named model. Mark
   both jobs so the numbers can show whether combining helps.
 - **Marks steer the helper lanes.** A helper model (the Ollama box, a spare server) whose marks for one kind of
