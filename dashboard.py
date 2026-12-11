@@ -1931,7 +1931,7 @@ function renderFilters() {
       el("input", {type: "search", "data-k": "filter:q", value: filt.q, maxlength: "80", placeholder: "model, task, caller, words…",
         "aria-label": "Search jobs by model, task, caller, description or text", autocomplete: "off", spellcheck: "false",
         oninput: (e) => { filt.q = e.target.value; render(true); }})),
-    el("button", {class: "btn filt-more", type: "button", "aria-expanded": filtOpen ? "true" : "false", "aria-controls": "filters",
+    el("button", {class: "btn filt-more", type: "button", "data-k": "filter:toggle", "aria-expanded": filtOpen ? "true" : "false", "aria-controls": "filters",
       onclick: () => { filtOpen = !filtOpen; render(true); }},
       el("span", {text: filtOpen ? "Hide filters" : "Filters"}),
       el("span", {class: "faint-note", text: picked ? picked + " on" : "model, kind, caller, status"})),
@@ -2479,7 +2479,10 @@ for (const sel of document.querySelectorAll(".limits select")) sel.addEventListe
     if (r.status === 401 || r.status === 403) { location.href = "/login"; return; }
     if (!r.ok) throw new Error((await r.json()).error || r.status);
     data.settings = await r.json();
-    $("sr").textContent = "Saved: " + sel.labels[0].firstChild.textContent.trim() + " " + sel.selectedOptions[0].text;
+    // the label's own words, without its help button or the quiet note beside it
+    const lab = sel.labels[0].cloneNode(true);
+    for (const x of lab.querySelectorAll("button, .faint-note")) x.remove();
+    $("sr").textContent = "Saved: " + lab.textContent.replace(/\s+/g, " ").trim() + " " + sel.selectedOptions[0].text;
   } catch (e) { actionError("Couldn't change the limit: " + e.message); }
   sel.disabled = false;
   renderLimits(); refresh();
