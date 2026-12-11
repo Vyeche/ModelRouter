@@ -177,6 +177,21 @@ class Providers(unittest.TestCase):
                 else:
                     with self.assertRaises(prov.PrivateTarget, msg=ip):
                         c.connect()
+            # through a proxy: the name is looked up first, and a private answer stops it before connecting
+            reached = []
+            prov.http.client.HTTPSConnection.connect = lambda self: reached.append(1)
+            look, prov.socket.getaddrinfo = prov.socket.getaddrinfo, lambda h, p: [(0, 0, 0, "", ("10.0.0.5", 0))]
+            try:
+                c = prov._PublicOnly("proxy.example.com")
+                c._tunnel_host = "api.example.com"
+                with self.assertRaises(prov.PrivateTarget):
+                    c.connect()
+                self.assertEqual(reached, [])
+                prov.socket.getaddrinfo = lambda h, p: [(0, 0, 0, "", ("93.184.216.34", 0))]
+                c.connect()
+                self.assertEqual(reached, [1])
+            finally:
+                prov.socket.getaddrinfo = look
         finally:
             prov.http.client.HTTPSConnection.connect = real
 

@@ -26,6 +26,7 @@ import ipaddress
 import json
 import os
 import re
+import socket
 import tempfile
 import urllib.error
 import urllib.parse
@@ -296,12 +297,20 @@ class _PublicOnly(http.client.HTTPSConnection):
     """An https connection for a cloud provider that refuses to go on when the name turned out to lead to a
     private address. It looks at the address actually connected to, after connecting and before anything is sent,
     so a name that changes its answer between a check and the call gains nothing. Through a proxy the other end is
-    the proxy, which does the looking-up itself: nothing to check here."""
+    the proxy, which does the looking-up itself; the best that can be done here is to look the name up first and
+    refuse when this machine already sees it leading somewhere private."""
 
     def connect(self):
+        via = getattr(self, "_tunnel_host", None)
+        if via:
+            try:
+                found = {a[4][0] for a in socket.getaddrinfo(via, None)}
+            except OSError:
+                found = set()               # this machine can't look it up (the proxy can): nothing to go on
+            if any(not public_address(a) for a in found):
+                raise PrivateTarget(PRIVATE_TARGET)
+            return super().connect()
         super().connect()
-        if getattr(self, "_tunnel_host", None):
-            return
         try:
             peer = self.sock.getpeername()[0]
         except OSError:
