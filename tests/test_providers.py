@@ -156,7 +156,7 @@ class Providers(unittest.TestCase):
         for ip in ("93.184.216.34", "2606:2800:220:1:248:1893:25c8:1946"):
             self.assertTrue(prov.public_address(ip), ip)
         for ip in ("127.0.0.1", "10.0.0.5", "192.168.1.50", "172.16.0.9", "100.64.0.1", "169.254.1.1", "0.0.0.0", "::1",
-                   "fe80::1%eth0", "fd00::1", "::ffff:192.168.1.50", "224.0.0.1", "", "not-an-address"):
+                   "fe80::1%eth0", "fd00::1", "fec0::1", "::ffff:192.168.1.50", "224.0.0.1", "", "not-an-address"):
             self.assertFalse(prov.public_address(ip), ip)
         # the cloud opener checks the address it really connected to; the local one is left as it was
         kinds = lambda k: [type(h).__name__ for h in prov._opener(k).handlers]
@@ -167,16 +167,25 @@ class Providers(unittest.TestCase):
             def __init__(self, ip): self.ip = ip
             def getpeername(self): return (self.ip, 443)
             def close(self): pass
-        real = prov.http.client.HTTPSConnection.connect
+        class Ctx:                                     # stands in for TLS: records what it was asked to wrap
+            def __init__(self): self.wrapped = []
+            def wrap_socket(self, sock, server_hostname=None):
+                self.wrapped.append((sock.ip, server_hostname))
+                return sock
+        real, bare = prov.http.client.HTTPSConnection.connect, prov.http.client.HTTPConnection.connect
         try:
             for ip, ok in (("192.168.1.50", False), ("127.0.0.1", False), ("93.184.216.34", True)):
                 c = prov._PublicOnly("api.example.com")
-                prov.http.client.HTTPSConnection.connect = lambda self, ip=ip: setattr(self, "sock", Sock(ip))
+                c._context = Ctx()
+                prov.http.client.HTTPConnection.connect = lambda self, ip=ip: setattr(self, "sock", Sock(ip))
                 if ok:
                     c.connect()
+                    self.assertEqual(c._context.wrapped, [(ip, "api.example.com")])
                 else:
                     with self.assertRaises(prov.PrivateTarget, msg=ip):
                         c.connect()
+                    self.assertEqual(c._context.wrapped, [], ip)      # refused before any TLS was started
+            prov.http.client.HTTPConnection.connect = bare
             # through a proxy: the name is looked up first, and a private answer stops it before connecting
             reached = []
             prov.http.client.HTTPSConnection.connect = lambda self: reached.append(1)
@@ -194,6 +203,7 @@ class Providers(unittest.TestCase):
                 prov.socket.getaddrinfo = look
         finally:
             prov.http.client.HTTPSConnection.connect = real
+            prov.http.client.HTTPConnection.connect = bare
 
     def test_built_in_servers_cant_be_added_again(self):
         for u in ("http://127.0.0.1:8160/v1", "http://localhost:8080/v1", "http://192.168.1.50:11434/v1",
