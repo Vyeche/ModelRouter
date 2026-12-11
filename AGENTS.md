@@ -71,3 +71,17 @@ the pieces do.
   the sync is a plain fast-forward push. If the patterns change, scrub only the new commits and add them on top of
   GitHub `main`. Never rewrite what is already public: ids are what links, forks and review tasks point at. If a
   push isn't a fast-forward, stop: never force-push GitHub `main` without the maintainer's yes.
+- **Every sync goes through a GitHub pull request**, so GitHub has a record of what arrived, the checks and the
+  review bot run before `main` moves, and the release notes drafter has something to list:
+  1. Push the scrubbed, scanned commits to a branch named `sync/YYYY-MM-DD` and open a pull request to `main` with
+     the usual template. List the Gitea pull requests it carries.
+  2. Wait for the checks and the review. Fix what the review finds on Gitea (branch and PR there as usual), scrub
+     again and update the sync branch with a plain push: its new commits sit on top of the old ones. If the tripwire
+     asks for `gauntlet-ok`, the maintainer adds it.
+  3. Post one short comment in plain words: what the sync brings and what was fixed from the review.
+  4. **Never press a merge button on a sync pull request.** Merge, squash and rebase all make new commit ids, and
+     GitHub `main` would no longer be a fast-forward of the scrubbed Gitea history. Instead push the branch's tip to
+     `main` (`git push <github> HEAD:main`, no `--force`); GitHub then marks the pull request as merged. Delete the
+     sync branch afterwards.
+- Releases and announcements follow `docs/RELEASING.md`: what is made for each kind of release, when a video is
+  needed, the order posts go out in, and that every post needs the maintainer's own yes.
