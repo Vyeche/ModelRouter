@@ -636,6 +636,141 @@ def hint(res):
     return ""
 
 
+NUDGE_TEXT = ("Model Router reminder: if this is a self-contained side job (a first draft, a summary, a rewrite, "
+              "extracting or classifying text, or reading a page to sum it up), hand it to the model-router MCP tools "
+              "instead: advise, submit, then result; check the answer and rate it. Keep it yourself if it needs your "
+              "tools or live judgment, holds secrets, is a code review, or is only a few tool calls.")
+NUDGE_DOCS = (".md", ".txt", ".rst")
+NUDGE_AGENTS = ("claude", "codex", "agy", "omp")
+# Tool names in Claude Code, Codex, Antigravity CLI (agy) and oh-my-pi (omp)
+_SUBAGENT = {"Agent", "Task", "task", "spawn_agent", "invoke_subagent"}
+_WRITE = {"Write", "write", "write_file"}
+_EDIT = {"Edit", "MultiEdit", "edit", "edit_file"}
+_PATCH_FILE = re.compile(r"^\*\*\* (Add|Update) File: (.+)$", re.M)
+
+
+def _tool_call(event):
+    """(tool name, its arguments) from a before-tool hook's JSON: Claude Code, Codex and our omp extension send
+    tool_name and tool_input; agy sends toolCall with name and args."""
+    if not isinstance(event, dict):
+        return None, {}
+    tc = event.get("toolCall") if isinstance(event.get("toolCall"), dict) else None
+    name = tc.get("name") if tc else event.get("tool_name")
+    args = tc.get("args") if tc else event.get("tool_input")
+    return (name if isinstance(name, str) else None), (args if isinstance(args, dict) else {})
+
+
+def _is_notes(path):
+    return "/.claude/" in path or "/memory/" in path        # the agent's own notes are not side jobs
+
+
+def nudge_kind(event):
+    """What kind of side job a tool call looks like ("agent", "doc", "page"), or None."""
+    name, args = _tool_call(event)
+    if not name:
+        return None
+    if name in _SUBAGENT:
+        return "agent"
+    path = args.get("file_path") or args.get("path") or args.get("Path") or ""
+    path = path if isinstance(path, str) else ""
+    if name == "WebFetch" or name.endswith("__fetch_content") or (name == "read" and path.startswith(("http://",
+                                                                                                    "https://"))):
+        return "page"
+    if name == "call_mcp_tool" and "fetch" in json.dumps(args)[:400].lower():
+        return "page"
+    if name == "apply_patch":                       # Codex: the patch text names the files
+        patch = str(args.get("command") or args.get("patch") or args.get("input") or "")
+        files = [(m.group(1), m.group(2).strip()) for m in _PATCH_FILE.finditer(patch)]
+        docs = [(op, f) for op, f in files if f.lower().endswith(NUDGE_DOCS) and not _is_notes(f)]
+        if docs and (any(op == "Add" for op, _ in docs) or len(patch) >= 1500):
+            return "doc"
+        return None
+    if (name in _WRITE or name in _EDIT) and path.lower().endswith(NUDGE_DOCS) and not _is_notes(path):
+        size = len(str(args.get("content") or args.get("Content") or args.get("new_string") or args.get("Replacement")
+                       or args.get("edits") or ""))
+        if name in _WRITE or size >= 1500:          # a small fix to a doc isn't worth a job
+            return "doc"
+    return None
+
+
+def _session(event):
+    return str(event.get("session_id") or event.get("conversationId") or "")[:80] or "?"
+
+
+def _nudge_state(state_dir):
+    try:
+        with open(os.path.join(state_dir, "nudge-state.json")) as f:
+            st = json.load(f)
+    except (OSError, ValueError):
+        st = {}
+    st = st if isinstance(st, dict) else {}
+    for k in ("seen", "pending"):
+        st[k] = st[k] if isinstance(st.get(k), dict) else {}
+    return st
+
+
+def _save_nudge_state(state_dir, st, now):
+    st["seen"] = {k: v for k, v in st["seen"].items() if isinstance(v, (int, float)) and now - v < 86400}
+    st["pending"] = {k: v for k, v in st["pending"].items() if isinstance(v, (int, float)) and now - v < 3600}
+    sp = os.path.join(state_dir, "nudge-state.json")
+    with open(sp + ".tmp", "w") as f:
+        json.dump(st, f)
+    os.replace(sp + ".tmp", sp)
+
+
+def nudge(event, now=None, every=None, state_dir=None):
+    """The reminder for this tool call, or None. At most one per session every `every` seconds (default 300,
+    MODEL_ROUTER_NUDGE_EVERY). Each reminder is recorded (time, caller, kind; never the prompt or a file's text) in
+    nudges.jsonl beside decisions.jsonl, so the dashboard can show who is reminded and who sends jobs."""
+    kind = nudge_kind(event)
+    if not kind:
+        return None
+    now = time.time() if now is None else now
+    every = float(os.environ.get("MODEL_ROUTER_NUDGE_EVERY", 300)) if every is None else every
+    state_dir = state_dir or os.path.dirname(LOG)
+    os.makedirs(state_dir, exist_ok=True)
+    st, session = _nudge_state(state_dir), _session(event)
+    last = st["seen"].get(session)
+    if isinstance(last, (int, float)) and now - last < every:
+        return None
+    st["seen"][session] = now
+    _save_nudge_state(state_dir, st, now)
+    cwd = event.get("cwd")
+    if not (isinstance(cwd, str) and cwd) and isinstance(event.get("workspacePaths"), list) and event["workspacePaths"]:
+        cwd = str(event["workspacePaths"][0])
+    who = os.environ.get("MODEL_ROUTER_WHO") or (os.path.basename(os.path.normpath(cwd)) if isinstance(cwd, str)
+                                                 and cwd else "?")
+    with open(os.path.join(state_dir, "nudges.jsonl"), "a") as f:
+        f.write(json.dumps({"t": round(now), "who": who[:60], "kind": kind}) + "\n")
+    return NUDGE_TEXT
+
+
+def nudge_output(event, agent="claude", now=None, state_dir=None):
+    """What the `nudge` command prints for each agent, or None to print nothing (the tool always goes ahead).
+    claude, codex: PreToolUse JSON with additionalContext. omp: the plain line (our extension adds it to the tool's
+    result). agy: its PreToolUse can't add a note, so the reminder waits for its next PreInvocation as injectSteps."""
+    if agent == "agy":
+        state_dir = state_dir or os.path.dirname(LOG)
+        now = time.time() if now is None else now
+        if event.get("hookEventName") == "PreInvocation":
+            st = _nudge_state(state_dir)
+            if st["pending"].pop(_session(event), None) is None:
+                return None
+            _save_nudge_state(state_dir, st, now)
+            return json.dumps({"injectSteps": [{"systemMessage": {"systemMessage": NUDGE_TEXT}}]})
+        if nudge(event, now=now, state_dir=state_dir):
+            st = _nudge_state(state_dir)
+            st["pending"][_session(event)] = now
+            _save_nudge_state(state_dir, st, now)
+        return None
+    line = nudge(event, now=now, state_dir=state_dir)
+    if not line:
+        return None
+    if agent == "omp":
+        return line
+    return json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": line}})
+
+
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else list(argv)
     if argv[:1] == ["batch"]:
@@ -662,6 +797,8 @@ def main(argv=None):
     sg.add_argument("--think", dest="thinking", action="store_true", default=None)
     sg.add_argument("--no-think", dest="thinking", action="store_false")
     sg.add_argument("--no-log", action="store_true")
+    nd = sub.add_parser("nudge", help="read an agent's hook JSON on stdin; remind it of the queue, or stay quiet")
+    nd.add_argument("--agent", choices=NUDGE_AGENTS, default="claude")
     t = sub.add_parser("table")
     t.add_argument("--context", type=int, default=None)
     sub.add_parser("status").add_argument("--json", action="store_true")
@@ -674,6 +811,14 @@ def main(argv=None):
             return 0            # never get in the caller's way
         if line:
             print(line)
+        return 0
+    if a.cmd == "nudge":
+        try:
+            out = nudge_output(json.loads(sys.stdin.read() or "{}"), a.agent)
+        except Exception:
+            return 0            # never get in the caller's way
+        if out:
+            print(out)
         return 0
     if a.cmd != "hint":
         for path, what in ((LAB, "AI Model Lab scores (MODEL_ROUTER_LAB)"), (POLICY, "policy (MODEL_ROUTER_POLICY)")):

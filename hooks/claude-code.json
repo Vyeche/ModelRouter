@@ -1,0 +1,12 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Agent|Task|Write|Edit|MultiEdit|WebFetch|mcp__.*fetch_content",
+        "hooks": [
+          { "type": "command", "command": "model-router nudge --agent claude", "timeout": 5 }
+        ]
+      }
+    ]
+  }
+}

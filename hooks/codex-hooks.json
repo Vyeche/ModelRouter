@@ -1,0 +1,13 @@
+{
+  "description": "Model Router: remind the agent to hand side jobs to the queue.",
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "spawn_agent|Agent|apply_patch|mcp__.*fetch_content",
+        "hooks": [
+          { "type": "command", "command": "model-router nudge --agent codex", "timeout": 5 }
+        ]
+      }
+    ]
+  }
+}
