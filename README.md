@@ -484,11 +484,34 @@ The GIF and both screenshots use demo data.
 |---|---|---|
 | **Claude Code, OMP, OpenCode** | The MCP server `mcp_server.py` (name `model-router`): `advise`, `submit`, `result`, `queue`, `cancel` (details: wiki [Clients](../../wiki/Clients)) | A job id at once; the answer later from `result`. |
 | **Chats on other machines** | The front door on the home server (`front_door.py`, MCP over HTTP with a token per machine) and a worker on the GPU PC (`remote_worker.py`): [docs/REMOTE.md](docs/REMOTE.md) | The same tools; the queue stays on the GPU PC. |
+| **Reminder hooks** | Before a side-job-shaped tool call, the agent's hook runs `model-router nudge`: see [Reminders to use the queue](#reminders-to-use-the-queue) | A one-line reminder to the agent at most every 5 minutes, or nothing. |
 | **A prompt hook** | Your agent's start-of-turn hook runs `model-router suggest` | One line before the model starts, or nothing. |
 | **Your own scripts** | `model-router hint` / `suggest` / `advise --json` | One line, or full advice as JSON. |
 | **Terminal** | `model-router …` | See Commands. |
 
 Every caller should treat the router as optional: if it's missing, slow (over 4 s) or fails, run the job without a hint.
+
+## Reminders to use the queue
+
+Agents know the queue is there, but in the middle of a task they tend to do side jobs themselves. A small hook
+reminds them at the moment it matters: just before they start a helper agent, write a doc (`.md`, `.txt`, `.rst`;
+new files, or edits of 1,500 characters or more), or fetch a web page. The tool always runs; nothing is blocked. The
+reminder comes at most once every 5 minutes per session (`MODEL_ROUTER_NUDGE_EVERY`, in seconds). Code files and the
+agent's own memory notes never trigger it.
+
+| Agent | Where the hook goes | File in `hooks/` |
+|---|---|---|
+| Claude Code | merge into `~/.claude/settings.json` (`hooks.PreToolUse`) | `claude-code.json` |
+| Codex | `~/.codex/hooks.json`, then trust it with `/hooks` | `codex-hooks.json` |
+| Antigravity CLI (`agy`) | `~/.gemini/config/hooks.json` | `agy-hooks.json` |
+| oh-my-pi (`omp`) | `~/.omp/agent/extensions/` (or list it under `extensions:` in `~/.omp/agent/config.yml`) | `omp-model-router-nudge.ts` |
+
+Claude Code, Codex and omp add the reminder as a note before the tool runs. `agy` can't add a note at that point, so
+its reminder arrives just before its next step.
+
+Each reminder is recorded in `~/.local/state/model-router/nudges.jsonl` (time, caller and kind; never the prompt or a
+file's text). The dashboard's **How it's working** page lists them per caller under **Reminded to use the queue**,
+beside the jobs each caller sent: many reminders and few jobs means a chat keeps doing side jobs itself.
 
 ## Commands
 
@@ -498,6 +521,7 @@ model-router advise --task reasoning [--context N] [--think|--no-think] [--json]
 model-router batch rate <id> <1-10> [--reason …]       mark a finished job's answer
 model-router batch field-stats                         how each model did on real jobs (JSON)
 model-router hint --task vision [--think|--no-think]   one line, or nothing
+model-router nudge --agent claude|codex|agy|omp           read a hook's JSON on stdin; remind or stay quiet
 echo "prompt" | model-router suggest [--images N] [--extra-chars N] [--think|--no-think]
 model-router table [--context N]                       ranking per task
 model-router batch submit [--who NAME] [--desc "what it's for"] [--think] [--yesno] [--file F] [--image F] [--max-tokens N] [--cloud-ok] [--continue-from ID] "prompt"
@@ -572,6 +596,7 @@ folder: `MODEL_ROUTER_CONFIG` points at an empty file, and the lab is a small te
 - `test_router.py` (26): scoring, denylist, context limits, thinking variants, switch target, task guessing, and a check that the router itself never runs commands.
 - `test_batch.py` story (1 ordered end-to-end story with a fake Strata, a fake Lemonade and a fake omp): runs on Strata; refuses a review; waits for the right model while Lemonade is loaded and runs an unplaced job on Lemonade by exact name with thinking off; a guard 503 sends a job back to waiting; cancel; thinking on where the good score needs it; cloud only with `cloud_ok`, skipping a 410 model and remembering it; images never to the cloud; `@` neutralised for omp; bad ids; the per-caller limit; the MCP server.
 - `test_batch.py` dashboard (1): sign-in redirect, wrong token, wrong Host, cookie flags, and cancel refused without the custom header, from another Origin, or when not signed in.
+- `test_nudge.py` (9): the reminder: side-job shapes in all four agents, code and notes left alone, Codex patches, once per session per 5 minutes, recorded without content, the output for each agent, `agy`'s next-step delivery, the command never fails, the dashboard's count, and the hook files.
 - `test_remote.py` (13): the front door and worker end to end on 127.0.0.1: tokens (short, wrong and worker tokens never work as client tokens), Origin, the MCP basics (202, 400, 405, no batches), the caller name comes from the token, file paths and unapproved `cloud_ok` refused, no worker means a quick plain answer, only the MCP tools run, call limits, no chunked bodies, one answer per request, and a follow-up of a job that has files on the GPU PC is refused.
 - `test_batch.py` units (4): description fallback, moving jobs (top, up, down, bottom; only waiting jobs); a Lemonade job never posts to a model that isn't loaded; a waiting job expires; a cloud chain that fails sends the job back to waiting.
 

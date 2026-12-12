@@ -240,18 +240,38 @@ def _median(xs):
 _stats_cache = {"key": None, "value": None}
 
 
+def read_nudges(limit=20000):
+    """The queue reminders agents' hooks were given (`model-router nudge`): [{t, who, kind}], newest last."""
+    path = os.path.join(os.path.dirname(mr.LOG), "nudges.jsonl")
+    try:
+        with open(path, errors="replace") as f:
+            lines = f.readlines()[-limit:]
+    except OSError:
+        return []
+    out = []
+    for line in lines:
+        try:
+            n = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(n, dict) and isinstance(n.get("t"), (int, float)) and isinstance(n.get("who"), str):
+            out.append(n)
+    return out
+
+
 def stats(now=None):
     """stats_for() for the page's 4 s refresh: reused for 10 s, or until a job finishes or the ledger changes.
     A year of jobs (36K ledger lines) takes about 0.2 s to count, which is too much for every refresh."""
     live = now is None
     now = now or time.time()
     recs = bq.stats_records() if hasattr(bq, "stats_records") else []
-    key = (getattr(bq, "_ledger_cache", {}).get("key"), len(recs),
+    nudges = read_nudges()
+    key = (getattr(bq, "_ledger_cache", {}).get("key"), len(recs), len(nudges),
            max((r.get("finished") or 0 for r in recs if isinstance(r, dict) and isinstance(r.get("finished"), (int, float))), default=0),
            int(now // 10))
     if live and _stats_cache["key"] == key:
         return _stats_cache["value"]
-    value = stats_for(recs, now)
+    value = stats_for(recs, now, nudges)
     if live:
         _stats_cache.update(key=key, value=value)
     return value
@@ -268,13 +288,14 @@ def _where_ran(r):
     return srv
 
 
-def stats_for(recs, now):
+def stats_for(recs, now, nudges=()):
     """'How it's working': counts and medians over finished jobs, for the last 24 h, 7 days and all time.
     Refused jobs (code reviews and the like) are the policy working, so they aren't counted as failures."""
     recs = [_clean(r) for r in recs if isinstance(r, dict)]
     out = {"since": min((r.get("created") or now for r in recs), default=None)}
     for name, span in (("day", 86400), ("week", 7 * 86400), ("all", None)):
         rs = [r for r in recs if span is None or (r.get("finished") or r.get("created") or 0) > now - span]
+        ns = [n for n in nudges if span is None or n["t"] > now - span]
         done = [r for r in rs if r.get("status") == "done"]
         bad = [r for r in rs if r.get("status") in ("failed", "expired")]
         ran = [r for r in rs if r.get("started")]
@@ -294,6 +315,7 @@ def stats_for(recs, now):
             "chains": sum((r.get("step") or 0) >= 2 for r in rs),
             "callers": len({r.get("who") for r in rs if r.get("who")}),
             "by_who": _mix(rs, lambda r: (r.get("who") or "?").replace(" (batch)", "")),
+            "nudged": _mix(ns, lambda n: n["who"]),
             "by_server": _mix(done, _where_ran),
             "buckets": _buckets(rs, now, span, out["since"]),
             "marks": _marks_in(rs, len(done)),
@@ -1507,6 +1529,9 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
     <section class="box st-act"><div class="box-head"><h3 class="h">Activity</h3><p class="side" id="act-sub"></p></div>
       <div id="act"></div></section>
     <section class="box"><h3 class="h">By caller</h3><div id="mix-who"></div>
+      <h3 class="h" style="margin-top:18px">Reminded to use the queue</h3>
+      <p class="side">Times an agent's hook suggested a side job could go to the queue. Many reminders and few jobs
+        above means a chat keeps doing side jobs itself.</p><div id="mix-nudge"></div>
       <h3 class="h" style="margin-top:18px">Where done jobs ran</h3><div id="mix-srv"></div></section>
   </div>
   <section class="box st-marks" id="st-marks">
@@ -3253,7 +3278,7 @@ function renderStats() {
   };
   const SERVER = {strata: "Strata", lemonade: "Lemonade", ollama: "Ollama box", nvidia: "NVIDIA", openrouter: "OpenRouter",
     codex: "Codex", opencode: "OpenCode", cloud: "Cloud"};
-  mix(w.by_who || [], $("mix-who")); mix((w.by_server || []).map(([k, n]) => [SERVER[k] || k, n]), $("mix-srv"));
+  mix(w.by_who || [], $("mix-who")); mix(w.nudged || [], $("mix-nudge")); mix((w.by_server || []).map(([k, n]) => [SERVER[k] || k, n]), $("mix-srv"));
   // marks: what the chats that sent the jobs said about the answers
   const M = w.marks || {rated: 0, bands: [], reasons: [], models: []};
   $("mk-sub").textContent = M.rated ? M.rated + " of " + (M.done || 0) + " done jobs marked · average " + Number(M.avg).toFixed(1) + " of 10"
