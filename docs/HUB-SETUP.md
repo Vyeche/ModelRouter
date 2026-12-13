@@ -73,10 +73,35 @@ On the GPU PC, give the worker:
 - `MR_HUB_TOKEN_FILE`: a file holding its token from `machines`;
 - `MR_HUB_LANES=on`: only then does it run jobs for the hub.
 
-## 6. Check it
+## 6. Connect a chat
+
+Each chat keeps its own machine's `model-router` and gets the hub as a second server beside it. Nothing moves:
+the hub is an extra queue, not a new home for the old one.
+
+Claude Code, on any machine on the tailnet:
+
+```
+claude mcp add --transport http model-router-hub http://<hub address>:<hub port>/mcp \
+  --header "Authorization: Bearer <this chat's token from hub-clients>"
+```
+
+Other clients: an MCP server of type `http` at that address, with the same header.
+
+Which queue a job goes to:
+
+| | Its own machine's queue | The hub |
+|---|---|---|
+| Files | `file_paths` (files on that machine) or `file_copies` | `file_copies` only |
+| Images, tools jobs | yes | no |
+| Models | that machine's, and the cloud signed in there | any machine that is on |
+| Jobs listed | every job on that machine | only this chat's own |
+
+The hub says this to the chat itself, at the start and in its `submit` description.
+
+## 7. Check it
 
 1. `ls -ld` on the dataset shows `drwx------` and the stack's uid.
-2. Send one small job from a chat, and read its result.
+2. Send one small job through each queue, and one hub job with a file copy; read their results.
 3. The dataset has a snapshot.
 4. The dashboard asks for a sign-in on every address in `MR_DASH_HOSTS`, and refuses any other.
 
@@ -84,5 +109,5 @@ On the GPU PC, give the worker:
 
 - The hub's cloud lane starts **off**. Turn it on in the hub's settings only if you mean to.
 - Jobs with tools never run from the hub.
-- **Roll back:** set `MR_HUB=off` or stop the stack. The PC's own queue and dashboard work as before, and the hub's
+- **Roll back:** remove `model-router-hub` from the chats, and set `MR_HUB=off` or stop the stack. The PC's own queue and dashboard work as before, and the hub's
   jobs stay in the dataset.

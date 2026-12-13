@@ -22,6 +22,7 @@ ROOT = td.tb.ROOT
 sys.path.insert(0, ROOT)
 import hub  # noqa: E402
 import hub_lanes as hl  # noqa: E402
+import remote_calls as rc  # noqa: E402
 import remote_worker as rw  # noqa: E402
 
 MACHINE = "gpu-pc"
@@ -595,6 +596,25 @@ class ChatsOnTheHub(unittest.TestCase):
         status, reply = self.mcp({"method": "tools/call", "params": {"name": name, "arguments": args}}, **kw)
         self.assertEqual(status, 200)
         return reply["result"], reply["result"]["content"][0]["text"]
+
+    def test_chats_are_told_which_jobs_belong_on_the_hub(self):
+        """Hub step 4 (#154): two queues side by side; the hub says plainly it takes self-contained jobs."""
+        _, init = self.mcp({"method": "initialize", "params": {"protocolVersion": "2025-06-18"}})
+        self.assertTrue(init["result"]["instructions"].startswith(rc.HUB_NOTE))
+        self.assertIn("`submit`", init["result"]["instructions"])              # the usual help still follows
+        _, tools = self.mcp({"method": "tools/list"})
+        submit = next(t for t in tools["result"]["tools"] if t["name"] == "submit")
+        self.assertTrue(submit["description"].startswith(rc.HUB_NOTE))
+        self.assertIn("file_copies", submit["inputSchema"]["properties"])
+        self.assertNotIn("file_paths", submit["inputSchema"]["properties"])
+        others = [t["description"] for t in tools["result"]["tools"] if t["name"] != "submit"]
+        self.assertFalse(any(rc.HUB_NOTE in d for d in others))
+
+    def test_the_front_door_doesnt_call_itself_the_hub(self):
+        init = rc.run({"msg": {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}, "caller": "laptop"})
+        self.assertNotIn(rc.HUB_NOTE, init["result"]["instructions"])
+        tools = rc.run({"msg": {"jsonrpc": "2.0", "id": 2, "method": "tools/list"}, "caller": "laptop"})
+        self.assertFalse(any(rc.HUB_NOTE in t["description"] for t in tools["result"]["tools"]))
 
     def test_only_a_chat_token_gets_in(self):
         self.assertEqual(self.mcp({"method": "tools/list"}, token=None)[0], 401)
