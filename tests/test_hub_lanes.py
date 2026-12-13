@@ -142,6 +142,25 @@ class HubLanes(unittest.TestCase):
         pc.start(j["id"], "strata", td.STRATA)
         return pc, j["id"], link.sent[0]["attempt"]
 
+    def test_values_of_the_wrong_kind_are_never_taken(self):
+        """Security review (#151): a machine's values reach the dispatcher and the dashboard; a wrong kind there
+        would stop every lane, so the whole update is dropped."""
+        pc, jid, a = self.started()
+        for bad in ({"ran_on": "x"}, {"not_before": "x"}, {"draft": {"at": "x"}}, {"answer": {}},
+                    {"fits": 5}, {"tool_calls": ["x"]}, {"finished": float("inf")}, {"retries": True},
+                    {"ran_on": {"server": 5}}, {"handoff": {"a": {"b": {"c": {"d": {"e": 1}}}}}}):
+            with self.subTest(bad=str(bad)):
+                msg = {"attempt": a, "msg": {"update": dict(bad, id=jid, status="done")}}
+                self.assertEqual(pc.receive(msg), "dropped")
+                self.assertEqual(self.bq.load(jid)["status"], "running")
+        good = {"id": jid, "status": "done", "answer": "ok", "ran_on": {"server": "strata", "model": "m"},
+                "finished": time.time(), "fits": {"k": True}, "draft": None}
+        self.assertEqual(pc.receive({"attempt": a, "msg": {"update": good}}), "applied")
+
+    def test_a_report_of_the_wrong_kind_is_cleaned(self):
+        r = hl._clean_report({"mem": [10 ** 400, 1], "running": 5, "cloud_free": 10 ** 9, "last_turn": {"ended": "x"}})
+        self.assertEqual((r["mem"], r["running"], r["cloud_free"], r["last_turn"]), (None, [], self.bq.CLOUD_MAX, {}))
+
     def test_only_the_fields_a_run_writes_are_taken(self):
         pc, jid, a = self.started()
         r = pc.receive({"attempt": a, "msg": {"update": {"id": jid, "answer": "x", "prompt": "rewritten", "who": "me",

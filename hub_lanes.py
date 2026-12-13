@@ -18,6 +18,7 @@ there is the front door; tests join the two ends in-process. Standard library on
 import contextlib
 import fcntl
 import json
+import math
 import os
 import secrets
 import sys
@@ -44,6 +45,77 @@ PAUSE_FIELD = {"strata": "pc_not_before", "lemonade": "pc_not_before", "nvidia":
 DOWN = {"state": {}, "gate_busy": True, "mem": None, "last_turn": {}, "turns": False, "cloud_free": 0}
 
 
+# What kind of value each field a run writes may hold (security review #151): a machine's values reach the
+# dispatcher and the dashboard, which do arithmetic and lookups on them, so a wrong kind must never get in.
+_BIG = 8 << 20                  # an answer (the whole message is at most 16 MB)
+_TEXT = 20000
+_FIELD_KINDS = {
+    "answer": "big", "partial_answer": "big", "error": "text", "last_retry": "text", "difficulty_by": "text",
+    "difficulty_why": "text", "status": "text", "difficulty": "level",
+    "cloud_not_before": "time", "finished": "time", "handed_back_at": "time", "not_before": "time",
+    "cloud_rounds": "count", "retries": "count",
+    "cloud_given_up": "flag", "combine_unchecked": "flag", "handoff_pending": "flag", "helpers_off": "flag",
+    "provider_skipped": "flag",
+    "ran_on": "object", "handoff": "object", "draft": "object", "override": "object", "second_look": "object",
+    "fits": "fits", "cloud_live": "object", "prov_live": "object", "tool_calls": "list",
+}
+# Keys inside those objects that the queue reads as numbers or as text.
+_NESTED_NUM = frozenset({"at", "tok_s", "started", "since", "elapsed_s", "chars", "prompt_read", "prompt_total",
+                         "generated", "max_tokens", "until", "score", "rounds", "tokens", "t"})
+_NESTED_TEXT = frozenset({"server", "model", "provider", "id", "task", "status", "verdict", "note", "by", "where",
+                          "difficulty_by", "difficulty_why", "tool", "error", "refused", "state", "phase"})
+
+
+def _num(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and abs(v) < 1e15 and math.isfinite(v)
+
+
+def _plain(v, depth=0):
+    """Plain JSON only, small and shallow, with the keys the queue reads holding the kind it expects."""
+    if v is None or isinstance(v, bool) or _num(v):
+        return True
+    if isinstance(v, str):
+        return len(v) <= _BIG
+    if depth >= 4:
+        return False
+    if isinstance(v, list):
+        return len(v) <= 200 and all(_plain(x, depth + 1) for x in v)
+    if isinstance(v, dict):
+        return len(v) <= 64 and all(
+            isinstance(k, str) and len(k) <= 64 and _plain(x, depth + 1)
+            and (k not in _NESTED_NUM or x is None or _num(x))
+            and (k not in _NESTED_TEXT or x is None or isinstance(x, str))
+            for k, x in v.items())
+    return False
+
+
+def field_ok(name, v):
+    """Whether a run's field holds a value of its kind (_FIELD_KINDS)."""
+    kind = _FIELD_KINDS.get(name)
+    if v is None:
+        return kind is not None
+    if kind == "big":
+        return isinstance(v, str) and len(v) <= _BIG
+    if kind == "text":
+        return isinstance(v, str) and len(v) <= _TEXT
+    if kind == "level":
+        return (isinstance(v, str) and len(v) <= 40) or (_num(v) and isinstance(v, int))
+    if kind == "time":
+        return _num(v) and v >= 0
+    if kind == "count":
+        return isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= 10000
+    if kind == "flag":
+        return isinstance(v, bool)
+    if kind == "object":
+        return isinstance(v, dict) and _plain(v)
+    if kind == "fits":
+        return isinstance(v, dict) and len(v) <= 200 and all(
+            isinstance(k, str) and len(k) <= 200 and (x is None or isinstance(x, bool)) for k, x in v.items())
+    if kind == "list":
+        return isinstance(v, list) and len(v) <= 200 and all(isinstance(x, dict) and _plain(x, 1) for x in v)
+    return False
+
+
 def _clean_report(r):
     """A machine's report, kept to plain values of the expected kinds (it comes over the network)."""
     st = r.get("state") if isinstance(r.get("state"), dict) else {}
@@ -53,15 +125,16 @@ def _clean_report(r):
         state = {}
     mem = r.get("mem")
     mem = tuple(float(x) for x in mem[:2]) if isinstance(mem, (list, tuple)) and len(mem) >= 2 \
-        and all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in mem[:2]) else None
+        and all(_num(x) for x in mem[:2]) else None
     lt = r.get("last_turn") if isinstance(r.get("last_turn"), dict) else {}
     ended = lt.get("ended")
     cf = r.get("cloud_free")
     return {"state": state, "gate_busy": r.get("gate_busy") is not False, "mem": mem,
-            "last_turn": {"ended": ended} if isinstance(ended, (int, float)) and not isinstance(ended, bool) else {},
+            "last_turn": {"ended": ended} if _num(ended) else {},
             "turns": False,          # first cut: a turn picks jobs from the queue itself (docs/HUB-PLAN.md)
-            "cloud_free": max(0, cf) if isinstance(cf, int) and not isinstance(cf, bool) else 0,
-            "running": [a for a in r.get("running") or [] if isinstance(a, str)][:64]}
+            "cloud_free": min(max(0, cf), bq.CLOUD_MAX) if isinstance(cf, int) and not isinstance(cf, bool) else 0,
+            "running": [a for a in (r.get("running") if isinstance(r.get("running"), list) else [])
+                        if isinstance(a, str) and len(a) <= 64][:64]}
 
 
 class SpoolLink:
@@ -335,6 +408,8 @@ class RemotePC:
             clean = {k: v for k, v in fields.items() if k in RUN_FIELDS}
             if "status" in clean and clean["status"] not in STATUSES:
                 return "dropped"
+            if not all(field_ok(k, v) for k, v in clean.items()):
+                return "dropped"           # a value of the wrong kind: none of the update is applied
             if clean:
                 bq.update(jid, **clean)
             return "applied"
