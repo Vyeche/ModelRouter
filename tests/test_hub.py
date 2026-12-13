@@ -695,6 +695,7 @@ class TheServersPage(unittest.TestCase):
         self.assertTrue(self.page(hub={"machine": MACHINE})[1]["strata_busy"])
         self.assertEqual([(h["what"], h["models"]) for h in pc["hosts"]],
                          [("Strata", [td.STRATA]), ("Lemonade", []), ("Box LM", ["qwen-small"])])
+        self.assertIn("shares the PC's lane", pc["hosts"][2]["state"])        # on the GPU PC itself (#178)
         self.assertEqual([h["what"] for h in box["hosts"]], ["Box LM"])           # another machine: its servers only
         self.assertNotIn("lane", json.dumps(box))
 
