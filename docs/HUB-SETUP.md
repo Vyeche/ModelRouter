@@ -36,12 +36,20 @@ Never use one token in both `machines` and `hub-clients`: the hub then refuses i
 The hub needs the whole repository, not one file. The stack's sync service copies `main` into a `code/` folder,
 mounted read-only in the hub and its dashboard. Both restart by themselves when their code changes.
 
+`deploy/model-router-stack.yml` is the whole stack: the front door, the sync, and the hub with its dashboard. The
+hub's two services are in the `hub` profile, so they start only when the stack's settings include
+`COMPOSE_PROFILES=hub`. Set the hub's other settings (step 4) at the same time as you update the stack to this file:
+Compose checks every required setting in the file, even for services that stay off.
+
 ## 4. The stack's settings
 
 Set these in Portainer, never in the stack file.
 
 - `MR_BIND`: the home server's tailnet address. Publish every port as `"${MR_BIND:?}:<port>:<port>"`, so a missing
   address stops the deploy instead of opening the port on every network.
+- In the stack file these are: `MR_JOBS_DIR` (the dataset), `MR_HUB_SECRETS` (the secrets folder), `MR_HUB_USER`
+  (`<uid>:<gid>`), `MR_HUB_MACHINE`, `MR_HUB_PUB_PORT`, `MR_DASH_PUB_PORT` and `MR_DASH_HOSTS`. Everything below
+  is already set in the file from them.
 
 **The hub** (`python3 -I /code/hub.py`):
 
