@@ -15,6 +15,9 @@ a run writes (RUN_FIELDS); an attempt ends on the machine's exit message, or whe
 Off by default: nothing in the queue uses RemotePC until the hub runs (step 3), behind its own switch. The link
 there is the front door; tests join the two ends in-process. Standard library only.
 """
+import contextlib
+import fcntl
+import json
 import os
 import secrets
 import sys
@@ -59,6 +62,128 @@ def _clean_report(r):
             "turns": False,          # first cut: a turn picks jobs from the queue itself (docs/HUB-PLAN.md)
             "cloud_free": max(0, cf) if isinstance(cf, int) and not isinstance(cf, bool) else 0,
             "running": [a for a in r.get("running") or [] if isinstance(a, str)][:64]}
+
+
+class SpoolLink:
+    """The link between the hub's dispatcher (its own process) and hub.py (which talks to the machine over HTTP):
+    files in the job folder's machines/ directory, so items, which carry prompts, stay in the encrypted job folder.
+
+        <name>.report.json   the machine's last report and when it came (hub.py writes, the dispatcher reads)
+        <name>.out.jsonl     items for the machine, numbered; kept until the machine acknowledges them
+        <name>.in.jsonl      what the machine sent, in order, each once; the dispatcher takes and empties it
+        <name>.state.json    the last number used for items, and the last of the machine's numbers taken in
+
+    Every change is made under one lock per machine."""
+
+    def __init__(self, machine):
+        self.path = bq._machine_path(machine)[:-len(".json")]       # checks the name
+        os.makedirs(os.path.dirname(self.path), mode=0o700, exist_ok=True)
+
+    @contextlib.contextmanager
+    def _locked(self):
+        with open(self.path + ".lock", "a") as lk:
+            fcntl.flock(lk, fcntl.LOCK_EX)
+            yield
+
+    def _read_json(self, suffix, default):
+        try:
+            with open(self.path + suffix) as f:
+                v = json.load(f)
+            return v if isinstance(v, type(default)) else default
+        except (OSError, ValueError):
+            return default
+
+    def _write_json(self, suffix, value):
+        tmp = f"{self.path}{suffix}.{os.getpid()}.tmp"
+        with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+            json.dump(value, f)
+        os.replace(tmp, self.path + suffix)
+
+    def _lines(self, suffix):
+        try:
+            with open(self.path + suffix) as f:
+                out = []
+                for line in f:
+                    with contextlib.suppress(ValueError):
+                        out.append(json.loads(line))
+                return [x for x in out if isinstance(x, dict)]
+        except OSError:
+            return []
+
+    def _write_lines(self, suffix, items):
+        tmp = f"{self.path}{suffix}.{os.getpid()}.tmp"
+        with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+            f.writelines(json.dumps(x) + "\n" for x in items)
+        os.replace(tmp, self.path + suffix)
+
+    # --- the dispatcher's side (RemotePC's link) ---
+    def report(self, machine):
+        r = self._read_json(".report.json", {})
+        seen = r.get("seen")
+        return (seen, r.get("report")) if isinstance(seen, (int, float)) and isinstance(r.get("report"), dict) else None
+
+    def send(self, machine, item):
+        with self._locked():
+            st = self._read_json(".state.json", {})
+            seq = int(st.get("out", 0)) + 1
+            self._write_lines(".out.jsonl", self._lines(".out.jsonl") + [{"seq": seq, "item": item}])
+            self._write_json(".state.json", dict(st, out=seq))
+
+    def take(self, machine):
+        with self._locked():
+            got = self._lines(".in.jsonl")
+            if got:
+                self._write_lines(".in.jsonl", [])
+            return got
+
+    def forget(self, attempt):
+        """An attempt the hub gave up on: a job item the machine hasn't taken yet is taken back."""
+        with self._locked():
+            keep = [x for x in self._lines(".out.jsonl")
+                    if not ((x.get("item") or {}).get("kind") == "job" and (x.get("item") or {}).get("attempt") == attempt)]
+            self._write_lines(".out.jsonl", keep)
+
+    # --- hub.py's side (the machine over HTTP) ---
+    def put_report(self, report):
+        self._write_json(".report.json", {"seen": time.time(), "report": report})
+
+    def items_after(self, after):
+        """Items numbered above `after`; those at or below it are acknowledged, so dropped."""
+        with self._locked():
+            items = self._lines(".out.jsonl")
+            keep = [x for x in items if isinstance(x.get("seq"), int) and x["seq"] > after]
+            if len(keep) != len(items):
+                self._write_lines(".out.jsonl", keep)
+            return keep
+
+    def put_up(self, items):
+        """What the machine sent, numbered by it: each number is taken once, in order. Returns the last taken."""
+        with self._locked():
+            st = self._read_json(".state.json", {})
+            last = int(st.get("up", 0))
+            new = sorted((x for x in items if isinstance(x.get("seq"), int) and x["seq"] > last), key=lambda x: x["seq"])
+            if new:
+                with open(os.open(self.path + ".in.jsonl", os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "a") as f:
+                    f.writelines(json.dumps({k: v for k, v in x.items() if k != "seq"}) + "\n" for x in new)
+                last = new[-1]["seq"]
+                self._write_json(".state.json", dict(st, up=last))
+            return last
+
+
+class NoPC:
+    """The hub with no machine named: this PC's lanes are always down, nothing is ever started on them."""
+
+    def tidy(self):
+        pass
+
+    def report(self, waiting):
+        return dict(DOWN)
+
+    def start(self, *a, **k):
+        raise RuntimeError("no machine is set up for this PC's lanes (MODEL_ROUTER_HUB_MACHINE)")
+
+    def start_turn(self, plan):
+        raise RuntimeError("no machine is set up for this PC's lanes (MODEL_ROUTER_HUB_MACHINE)")
 
 
 class RemoteRun:
@@ -140,6 +265,10 @@ class RemotePC:
     def start_turn(self, plan):
         raise RuntimeError("a PC on another machine takes no Lemonade turns yet (its report says so)")
 
+    def pending(self):
+        """Attempts still out on the machine: the dispatcher keeps running to take in their changes."""
+        return any(a not in self.ended for a in self.attempts)
+
     # ------------------------------------------------------------- underneath
 
     def _payload(self, job, where, model_id, think):
@@ -212,8 +341,14 @@ class RemotePC:
 
     def _end(self, attempt, code, lost=False):
         """The attempt is over. A job it left running goes back to waiting (or fails after MAX_TRIES, as a dead
-        worker's does); a finished job still waiting for its note gets a plain one."""
+        worker's does); a finished job still waiting for its note gets a plain one. A lost one is taken back from
+        the machine too: its job item if not yet taken, and a cancel in case it comes back still running it."""
         self.ended[attempt] = code
+        if lost:
+            with contextlib.suppress(Exception):
+                if hasattr(self.link, "forget"):
+                    self.link.forget(attempt)
+                self.link.send(self.machine, {"kind": "cancel", "attempt": attempt})
         jid = self.attempts.get(attempt)
         try:
             job = bq.load(jid)

@@ -191,6 +191,117 @@ def machine_report(runner):
             "turns": False, "cloud_free": max(0, ms.bq.cloud_cap(own) - busy), "running": runner.running()}
 
 
+class HubClient:
+    """This PC's side of the hub (docs/HUB-PLAN.md, step 3): it dials out to hub.py, sends its report every
+    REPORT_EVERY_S seconds, long-polls for jobs and cancels, runs them with HubRunner, and sends what they report
+    back through an outbox. Every item up is numbered and kept until the hub acknowledges it, so a dropped call
+    loses nothing; numbers start from the clock, so a restarted client never reuses one the hub already took.
+    The number of the last item taken from the hub is kept in state_path, so a restart doesn't run them again.
+    Runs only with MR_HUB_URL set, and runs jobs only with MR_HUB_LANES=on (HubRunner refuses them otherwise)."""
+
+    REPORT_EVERY_S = 10
+    UP_BATCH = 200
+
+    def __init__(self, base, token, state_path, report_fn=None, argv=None):
+        if not base.startswith(("http://", "https://")):
+            raise ValueError("MR_HUB_URL must start with http:// or https://")
+        self.base, self.token, self.state_path = base.rstrip("/"), token, state_path
+        self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        self.runner = HubRunner(self.send_up, argv)
+        self.report_fn = report_fn or machine_report
+        self.lock, self.wake = threading.Lock(), threading.Event()
+        self.outbox, self.seq = [], int(time.time() * 1000)
+        self.after = self._load_after()
+
+    def _load_after(self):
+        try:
+            with open(self.state_path) as f:
+                v = json.load(f).get("after")
+            return v if isinstance(v, int) and not isinstance(v, bool) else 0
+        except (OSError, ValueError, AttributeError):
+            return 0
+
+    def _save_after(self):
+        tmp = self.state_path + ".tmp"
+        try:
+            with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+                json.dump({"after": self.after}, f)
+            os.replace(tmp, self.state_path)
+        except OSError:
+            pass
+
+    def _req(self, method, path, body=None, timeout=40):
+        data = json.dumps(body).encode() if body is not None else None
+        r = urllib.request.Request(self.base + path, data=data, method=method,
+                                   headers={"Authorization": "Bearer " + self.token,
+                                            **({"Content-Type": "application/json"} if data else {})})
+        with self.opener.open(r, timeout=timeout) as resp:
+            raw = resp.read()
+            return resp.status, (json.loads(raw) if raw else None)
+
+    def send_up(self, item):
+        with self.lock:
+            self.seq += 1
+            self.outbox.append(dict(item, seq=self.seq))
+        self.wake.set()
+
+    def report_once(self):
+        self._req("POST", "/machine/report", self.report_fn(self.runner), timeout=20)
+
+    def up_once(self):
+        """Send what waits in the outbox; drop what the hub acknowledged. True if the outbox is now empty."""
+        with self.lock:
+            batch = list(self.outbox[:self.UP_BATCH])
+        if not batch:
+            return True
+        status, got = self._req("POST", "/machine/up", {"items": batch}, timeout=60)
+        acked = got.get("acked") if status == 200 and isinstance(got, dict) else None
+        if isinstance(acked, int):
+            with self.lock:
+                self.outbox = [x for x in self.outbox if x["seq"] > acked]
+                return not self.outbox
+        return False
+
+    def next_once(self, timeout=40):
+        """Take what the hub has for this PC and start it; the next call acknowledges it."""
+        status, got = self._req("GET", f"/machine/next?after={self.after}", timeout=timeout)
+        items = got.get("items") if status == 200 and isinstance(got, dict) else None
+        for x in items if isinstance(items, list) else []:
+            if isinstance(x, dict) and isinstance(x.get("seq"), int) and x["seq"] > self.after \
+                    and isinstance(x.get("item"), dict):
+                self.runner.handle(x["item"])
+                self.after = x["seq"]
+                self._save_after()
+
+    def _forever(self, step, stop, pause):
+        wait = 1
+        while not stop.is_set():
+            try:
+                done = step()
+                wait = 1
+                if pause:
+                    pause(done)
+            except urllib.error.HTTPError as e:
+                sys.stderr.write(f"hub said {e.code}" + (": check this PC's hub token\n" if e.code == 401 else "\n"))
+                stop.wait(min(wait, 60))
+                wait *= 2
+            except (OSError, urllib.error.URLError, ValueError):
+                stop.wait(min(wait, 60))          # hub unreachable: back off, up to a minute
+                wait *= 2
+
+    def loop(self, stop=None):
+        stop = stop or threading.Event()
+        threading.Thread(target=self._forever, args=(self.report_once, stop,
+                         lambda _: stop.wait(self.REPORT_EVERY_S)), daemon=True).start()
+
+        def up_pause(empty):
+            if empty:
+                self.wake.wait(5)
+                self.wake.clear()
+        threading.Thread(target=self._forever, args=(self.up_once, stop, up_pause), daemon=True).start()
+        self._forever(self.next_once, stop, None)
+
+
 class Worker:
     def __init__(self, base, token):
         if not base.startswith(("http://", "https://")):
@@ -279,6 +390,17 @@ def main():
         sys.stderr.write(f"no worker token in {path}\n")
         return 2
     threading.Thread(target=_restart_on_change, daemon=True).start()
+    hub = os.environ.get("MR_HUB_URL")
+    if hub:                    # the hub (step 3): off unless set; jobs run only with MR_HUB_LANES=on too
+        hpath = os.path.expanduser(os.environ.get("MR_HUB_TOKEN_FILE", "~/.config/model-router/hub-token"))
+        try:
+            with open(hpath) as f:
+                htoken = f.read().strip()
+            client = HubClient(hub, htoken, os.path.expanduser("~/.config/model-router/hub-state.json"))
+            threading.Thread(target=client.loop, daemon=True).start()
+            sys.stderr.write(f"worker: hub at {hub}\n")
+        except (OSError, ValueError) as e:
+            sys.stderr.write(f"worker: hub not started ({type(e).__name__})\n")
     sys.stderr.write(f"worker: connecting to {base}\n")
     Worker(base, token).loop()
     return 0

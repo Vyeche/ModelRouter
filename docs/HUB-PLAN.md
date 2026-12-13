@@ -74,6 +74,21 @@ Each step is its own pull request, tested, and can be rolled back alone.
    library, still synced from Gitea's `main`). The PC's lanes become remote lanes fed by step 2. The Ollama box
    is one of the spare servers (the owner's ask: it is turned on and off with them, not by its own switch), and the
    hub runs it itself.
+   - **3a, the link (done, off):** `hub.py` is a service of its own, beside the front door, which it doesn't
+     change. It runs only with `MR_HUB=on`. Each machine has its own token, and the hub takes the machine's name from
+     the token, never from what it sends. The machine dials out: it sends its report every 10 seconds, waits for jobs
+     and cancels, and sends back what its runs report. Every item either way is numbered and kept until the other
+     end acknowledges it, and each number is taken once, so a dropped call or a restart on either end loses nothing
+     and runs nothing twice. Between `hub.py` and the hub's dispatcher (a process of its own), items wait in the job
+     folder, so prompts stay in the encrypted dataset (#152). A hub with no machine named never reads the home server as if
+     it were the PC: its PC lanes are simply down. On the PC, the worker starts the client only with `MR_HUB_URL`
+     set, and runs jobs only with `MR_HUB_LANES=on`.
+   - **Still to do in step 3:** chats' MCP calls on the hub (the remote-caller rules, such as names from tokens,
+     no file paths and the cloud per client, shared with the worker so they are kept in one place); the dashboard in
+     hub mode (status from the machine's report; switches that act on the PC hidden); the hub's lab scores and
+     policy (a copy, so `submit` finds a model). Until #159, the hub's cloud lane stays off (its Cloud jobs at once
+     set to 0), since the home server isn't signed in to the cloud. Then the security review (#151), and only then the stack
+     change, with the owner's yes.
 4. **The hub next to the local queues** (decision 5). Start the hub with its own empty job folder, settings and lab
    scores, and give each chat both: its machine's own queue (local files, the cloud signed in there) and the hub
    (any machine's models, file copies). Nothing is moved; the GPU PC's queue keeps working as it does now.

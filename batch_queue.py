@@ -1927,9 +1927,11 @@ def _lock(name):
         return None
 
 
-def ensure_dispatcher():
-    """Start the dispatcher if jobs wait and none is running (it may have died with a logout)."""
-    if not any(j.get("status") == "waiting" for j in all_jobs()):
+def ensure_dispatcher(running_too=False):
+    """Start the dispatcher if jobs wait and none is running (it may have died with a logout). running_too: also
+    while jobs run (the hub: answers from a machine are taken in by the dispatcher)."""
+    want = ("waiting", "running") if running_too else ("waiting",)
+    if not any(j.get("status") in want for j in all_jobs()):
         return
     probe = _lock("dispatcher.lock")
     if probe is None:
@@ -1989,6 +1991,17 @@ class LocalPC:
                                 start_new_session=True, env=dict(os.environ, MR_TURN_WHY=plan.get("why") or ""))
 
 
+def hub_pc():
+    """The PC whose lanes the dispatcher uses: this one (LocalPC), or on the hub (MODEL_ROUTER_HUB=on, set by
+    hub.py for its own processes) the machine named in MODEL_ROUTER_HUB_MACHINE, through the hub's spool. A hub
+    with no machine named gets one that is always down: it must never read the home server as if it were the PC."""
+    if os.environ.get("MODEL_ROUTER_HUB", "").strip().lower() != "on":
+        return LocalPC()
+    import hub_lanes
+    name = os.environ.get("MODEL_ROUTER_HUB_MACHINE", "").strip()
+    return hub_lanes.RemotePC(name, hub_lanes.SpoolLink(name)) if name else hub_lanes.NoPC()
+
+
 def dispatch(pc=None):
     """One per machine. Three lanes, each FIFO among the jobs that fit it:
     - this PC (Strata or Lemonade): one job at a time, through strata-gate (the PC's GPU is shared with other callers);
@@ -2001,7 +2014,7 @@ def dispatch(pc=None):
     lock = _lock("dispatcher.lock")
     if lock is None:
         return 0
-    pc = pc or LocalPC()                    # this PC's lanes; everything else runs from here (_spawn)
+    pc = pc or hub_pc()                     # this PC's lanes; everything else runs from here (_spawn)
     local, cloud, nas, provs_run = None, [], None, []
     idle_since = None
     short, short_key = False, None          # Strata's loaded model short of memory (kept between loops: hysteresis)
@@ -2033,7 +2046,8 @@ def dispatch(pc=None):
         if nas is not None and nas.poll() is not None:
             nas = None
         provs_run = [w for w in provs_run if w.poll() is None]
-        if not waiting and local is None and not cloud and nas is None and not provs_run:
+        if not waiting and local is None and not cloud and nas is None and not provs_run \
+                and not (hasattr(pc, "pending") and pc.pending()):    # a remote PC still has jobs out: collect them
             return 0
         busy_local = local is not None or any(
             j.get("status") == "running" and ((j.get("ran_on") or {}).get("server") in ("strata", "lemonade")

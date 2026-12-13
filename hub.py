@@ -1,0 +1,167 @@
+"""The hub on the home server (docs/HUB-PLAN.md, step 3): the machines' side. Off unless MR_HUB=on.
+
+A machine (remote_worker.HubClient on the GPU PC) dials out to this service; it never opens a port. Each machine
+has its own token, and its name comes from the token, never from what it sends:
+
+    POST /machine/report        what it can run now (remote_worker.machine_report), at most 64 KB
+    GET  /machine/next?after=N  items for it numbered above N (a long poll); N acknowledges the ones before
+    POST /machine/up            {"items": [{"seq", "attempt", "msg" | "end"}]}: what its runs sent, numbered by it;
+                                answered {"acked": the last number taken}, and each number is taken only once
+
+Everything goes through the spool in the job folder (hub_lanes.SpoolLink), and the queue's own dispatcher runs as
+its own process with MODEL_ROUTER_HUB=on, so it places this PC's lanes on that machine (batch_queue.hub_pc).
+Chats' MCP calls and the dashboard come in later parts of step 3. Nothing here runs until the owner adds this
+service to the home server stack and sets MR_HUB=on, after the security review (#151).
+
+    MR_HUB=on                   required, or it exits at once
+    MR_HUB_HOST, MR_HUB_PORT    where it listens (inside the container; the stack publishes the tailnet address)
+    MR_HUB_MACHINES_FILE        "name token" per line (tokens of 24 characters or more), default /secrets/machines
+    MODEL_ROUTER_HUB_MACHINE    the machine whose lanes are "this PC's" (one for now: the GPU PC)
+    MODEL_ROUTER_BATCH_DIR      the hub's job folder: the encrypted dataset (#152)
+
+Standard library only. Logs carry names, paths and status codes, never prompts or answers.
+"""
+import os
+import sys
+import threading
+import time
+import urllib.parse
+from http.server import ThreadingHTTPServer
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, HERE)
+import batch_queue as bq  # noqa: E402
+import front_door as fd  # noqa: E402
+import hub_lanes as hl  # noqa: E402
+
+MAX_REPORT = 64 << 10       # a machine's report
+MAX_UP = 16 << 20           # what its runs sent since the last call (answers can be long)
+MAX_UP_ITEMS = 500
+NEXT_WAIT_S = 25            # the long poll for items
+NEXT_MAX_ITEMS = 50
+KICK_EVERY_S = 10           # the dispatcher is checked at least this often
+HUB_OFF = "the hub is off: set MR_HUB=on to run it (docs/HUB-PLAN.md)"
+
+
+def hub_on():
+    return os.environ.get("MR_HUB", "off").strip().lower() == "on"
+
+
+def _item_ok(x):
+    return (isinstance(x, dict) and isinstance(x.get("seq"), int) and not isinstance(x.get("seq"), bool)
+            and isinstance(x.get("attempt"), str) and 8 <= len(x["attempt"]) <= 64 and x["attempt"].isalnum()
+            and (isinstance(x.get("msg"), dict) or (isinstance(x.get("end"), int) and not isinstance(x.get("end"), bool))))
+
+
+class Handler(fd.Handler):
+    """The front door's request helpers (_send, _bearer, _body, _log), with the machines' routes only."""
+
+    server_version = "model-router-hub"
+
+    def _machine(self, t0, what):
+        got = self.server.machines.client(self._bearer())
+        if not got:
+            self._log(None, what, 401, t0)
+            self._send(401)
+            return None
+        try:
+            bq._machine_path(got[0])
+        except ValueError:
+            self._log(None, what, 403, t0)
+            self._send(403)
+            return None
+        return got[0]
+
+    def do_GET(self):
+        t0 = time.time()
+        path, _, query = self.path.partition("?")
+        if path == "/health":
+            return self._send(200, {"ok": True, "hub": True})
+        if path != "/machine/next":
+            return self._send(404)
+        name = self._machine(t0, "machine/next")
+        if not name:
+            return
+        try:
+            after = int(urllib.parse.parse_qs(query).get("after", ["0"])[0])
+        except ValueError:
+            return self._send(400)
+        link, end = hl.SpoolLink(name), time.time() + self.server.next_wait
+        items = link.items_after(after)
+        while not items and time.time() < end:
+            time.sleep(0.25)
+            items = link.items_after(after)
+        self._log(name, "machine/next", 200, t0)
+        self._send(200, {"items": items[:NEXT_MAX_ITEMS]})
+
+    def do_POST(self):
+        t0 = time.time()
+        path = self.path.split("?")[0]
+        if path not in ("/machine/report", "/machine/up"):
+            return self._send(404)
+        name = self._machine(t0, path[1:])
+        if not name:
+            return
+        link = hl.SpoolLink(name)
+        if path == "/machine/report":
+            body = self._body(MAX_REPORT)
+            if not isinstance(body, dict):
+                return self._send(400)
+            link.put_report(body)
+            self._log(name, "machine/report", 204, t0)
+            return self._send(204)
+        body = self._body(MAX_UP)
+        items = body.get("items") if isinstance(body, dict) else None
+        if not isinstance(items, list) or len(items) > MAX_UP_ITEMS or not all(_item_ok(x) for x in items):
+            return self._send(400)
+        acked = link.put_up(items)
+        self.server.kick()
+        self._log(name, "machine/up", 200, t0)
+        self._send(200, {"acked": acked})
+
+    def do_DELETE(self):
+        self._send(405)
+
+
+def make_server(host, port, machines_path, next_wait=NEXT_WAIT_S):
+    srv = ThreadingHTTPServer((host, port), Handler)
+    srv.daemon_threads = True
+    srv.machines = fd.Tokens(machines_path, os.devnull)    # "name token" lines; no worker token here
+    srv.next_wait = next_wait
+    srv.origins = set()
+    last = [0.0]
+
+    def kick():
+        """Make sure the dispatcher runs while jobs wait or run (it takes in the machine's answers)."""
+        if time.time() - last[0] >= 1:
+            last[0] = time.time()
+            bq.ensure_dispatcher(running_too=True)
+    srv.kick = kick
+    return srv
+
+
+def main():
+    if not hub_on():
+        sys.stderr.write(HUB_OFF + "\n")
+        return 2
+    os.environ["MODEL_ROUTER_HUB"] = "on"         # for the dispatcher this starts: this PC's lanes are a machine's
+    host = os.environ.get("MR_HUB_HOST", "0.0.0.0")
+    port = int(os.environ.get("MR_HUB_PORT", "8181"))
+    srv = make_server(host, port, os.environ.get("MR_HUB_MACHINES_FILE", "/secrets/machines"))
+
+    def keep_dispatching():
+        while True:
+            time.sleep(KICK_EVERY_S)
+            try:
+                srv.kick()
+            except Exception as e:                 # never stops the hub
+                sys.stderr.write(f"dispatcher check failed: {type(e).__name__}\n")
+    threading.Thread(target=keep_dispatching, daemon=True).start()
+    threading.Thread(target=fd._restart_on_change, daemon=True).start()
+    sys.stderr.write(f"model-router hub on {host}:{port}\n")
+    srv.serve_forever()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
