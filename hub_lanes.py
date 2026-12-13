@@ -15,6 +15,7 @@ a run writes (RUN_FIELDS); an attempt ends on the machine's exit message, or whe
 Off by default: nothing in the queue uses RemotePC until the hub runs (step 3), behind its own switch. The link
 there is the front door; tests join the two ends in-process. Standard library only.
 """
+import base64
 import contextlib
 import fcntl
 import json
@@ -374,6 +375,16 @@ class RemotePC:
     def _payload(self, job, where, model_id, think):
         """The job, the jobs a run reads (a follow-up's earlier job, a two-model job's draft) and, for spreading
         cloud jobs, only id, status, start and cloud_live of the others running: never their prompts."""
+        if job.get("image_copies"):            # the images go as data: the machine can't read the hub's files (#158)
+            data = []
+            for c, p in zip(job["image_copies"], job.get("images") or []):
+                try:
+                    with open(p, "rb") as f:
+                        data.append({"name": c.get("name"), "type": c.get("type"),
+                                     "data": base64.b64encode(f.read()).decode()})
+                except OSError:
+                    break                       # sent without it: the machine refuses, and says why
+            job = dict(job, image_data=data)
         jobs, ids = [job], {job["id"]}
         for k in ("continue_from", "other_than"):
             jid = job.get(k)

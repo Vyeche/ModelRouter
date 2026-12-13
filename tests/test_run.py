@@ -5,6 +5,8 @@ These pin today's results so the hub work (docs/HUB-PLAN.md, step 2) can run job
 changing them.
     python3 -I -m unittest discover -s tests -p test_run.py
 """
+import base64
+import json
 import os
 import sys
 import time
@@ -371,6 +373,115 @@ class FileCopies(unittest.TestCase):
                                "settings": self.bq.queue_settings()}, msgs.append, own_process=True)
         self.assertNotIn("refused", msgs[0])
         self.assertEqual(msgs[0]["update"].get("status") or msgs[-1]["update"].get("status"), "done")
+
+
+PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32      # enough of a PNG for the type check; never shown to a model here
+
+
+class ImageCopies(unittest.TestCase):
+    """#158: images sent as copies (image_copies), like file copies: the job carries them, so a chat on another
+    machine can send images, and the hub can send them on to the machine that runs the job."""
+    setUp = td.DispatchRouting.setUp
+    tearDown = td.DispatchRouting.tearDown
+    submit = FileCopies.submit
+
+    @staticmethod
+    def copy(raw=PNG, kind="image/png", name="shot.png"):
+        return {"name": name, "type": kind, "data": base64.b64encode(raw).decode()}
+
+    def test_image_copies_are_checked(self):
+        bad = [("not a list", "a list"), ([{"name": "x", "type": "image/png"}], "{name, type, data}"),
+               ([self.copy(kind="image/svg+xml")], "type is one of"),
+               ([dict(self.copy(), data="not base64!")], "valid base64"),
+               ([self.copy(raw=b"<html>")], "isn't a PNG"),
+               ([self.copy(raw=b"RIFF0000WAVE", kind="image/webp")], "isn't a WEBP"),
+               ([self.copy()] * 5, "at most 4"),
+               ([self.copy(raw=PNG + b"x" * (2 * 1024 * 1024))], "over 2 MB"),
+               ([dict(self.copy(), name="a\nb")], "one line")]
+        for copies, why in bad:
+            with self.subTest(why=why):
+                with self.assertRaises(ValueError) as e:
+                    self.submit(image_copies=copies)
+                self.assertIn(why, str(e.exception))
+        with self.assertRaises(ValueError):
+            self.submit(images=[__file__], image_copies=[self.copy()])        # one or the other
+        self.assertEqual(self.bq.all_jobs(), [])
+        self.assertEqual(os.listdir(self.bq.images_dir()) if os.path.isdir(self.bq.images_dir()) else [], [])
+
+    def test_a_job_keeps_its_images_as_private_files(self):
+        j = self.submit("What is in this picture?", image_copies=[self.copy()])
+        self.assertEqual(j["image_copies"], [{"name": "shot.png", "type": "image/png"}])
+        (path,) = j["images"]
+        with open(path, "rb") as f:
+            self.assertEqual(f.read(), PNG)
+        self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
+        self.assertEqual(os.stat(os.path.dirname(path)).st_mode & 0o777, 0o700)
+        self.assertNotIn("data", json.dumps(j["image_copies"]))           # the job file holds no image data
+        cloud = self.submit("And this one?", image_copies=[self.copy()], cloud_ok=True)
+        self.assertTrue(cloud["images"])                                   # so the rules for images hold:
+        self.assertFalse(self.bq.cloud_first(cloud, True))                 # never the cloud...
+        self.assertTrue(self.bq.cloud_first(dict(cloud, images=[]), True))  # ...which a text job could use
+
+    def test_the_images_go_when_the_job_goes(self):
+        j = self.submit(image_copies=[self.copy()])
+        (path,) = j["images"]
+        self.bq.update(j["id"], status="done", finished=time.time() - 30 * 86400)
+        os.utime(path, (time.time() - 3600, time.time() - 3600))
+        self.bq.cleanup()
+        self.assertFalse(os.path.exists(path))
+
+    def test_the_hub_sends_the_images_and_the_machine_runs_with_its_own_copy(self):
+        import hub_lanes as hl
+        j = self.submit("What is in this picture?", image_copies=[self.copy()])
+        payload = hl.RemotePC("pc-1", hl.SpoolLink("pc-1"))._payload(self.bq.load(j["id"]), "strata", "m", False)
+        sent = payload["jobs"][0]
+        self.assertEqual(sent["image_data"], [self.copy()])
+        self.assertNotIn("image_data", self.bq.load(j["id"]))              # the hub's own job is unchanged
+        seen, msgs, folders = [], [], []
+
+        def strata(job, *a, **k):
+            (p,) = job["images"]
+            self.assertNotEqual(p, j["images"][0])                         # the machine's own private copy
+            with open(p, "rb") as f:
+                seen.append((f.read(), os.stat(p).st_mode & 0o777))
+            folders.append(os.path.dirname(p))
+            return "a cat", "m"
+        payload["jobs"][0] = dict(sent, status="running")
+        with mock.patch.object(self.bq, "run_strata", strata), \
+                mock.patch.object(self.bq, "write_note", lambda *a, **k: {"note": "n"}):
+            self.bq.run_given(payload, msgs.append, own_process=True)
+        self.assertEqual(seen, [(PNG, 0o600)])
+        self.assertFalse(os.path.exists(folders[0]))                         # removed after the run
+        self.assertFalse(any("refused" in m for m in msgs))
+        self.assertFalse(any("images" in (m.get("update") or {}) for m in msgs))   # its paths never go back
+
+    def test_a_chat_on_another_machine_can_send_image_copies(self):
+        import remote_calls as rc
+
+        def call(args, mid=1):
+            msg = {"jsonrpc": "2.0", "id": mid, "method": "tools/call", "params": {"name": "submit", "arguments": args}}
+            with mock.patch.object(self.bq, "ensure_dispatcher", lambda: None):
+                return rc.run({"msg": msg, "caller": "laptop"})["result"]
+        res = call({"prompt": "What is in this picture?", "description": "d", "image_copies": [self.copy()]})
+        self.assertFalse(res.get("isError"), res)
+        (j,) = self.bq.all_jobs()
+        self.assertEqual((j["who"], len(j["images"])), ("laptop", 1))
+        res = call({"prompt": "And the colours?", "description": "d", "continue_from": j["id"]}, 2)
+        self.assertFalse(res.get("isError"), res)                       # copies only: a follow-up is fine
+        res = call({"prompt": "x", "description": "d", "image_paths": [__file__]}, 3)
+        self.assertIn("image_copies", res["content"][0]["text"])        # paths still refused, with the way round
+
+    def test_the_machine_refuses_images_that_didnt_come_or_are_wrong(self):
+        j = self.submit(image_copies=[self.copy()])
+        base = dict(self.bq.load(j["id"]), status="running")
+        for name, job in (("missing", base), ("wrong", dict(base, image_data=[self.copy(raw=b"GIF89a....")])),
+                          ("paths only", {k: v for k, v in base.items() if k != "image_copies"})):
+            with self.subTest(name):
+                msgs = []
+                with mock.patch.object(self.bq, "run_strata", side_effect=AssertionError("ran")):
+                    self.bq.run_given({"job_id": j["id"], "where": "strata", "model": "m", "jobs": [job],
+                                       "settings": self.bq.queue_settings()}, msgs.append, own_process=True)
+                self.assertIn("refused", msgs[0])
 
 
 if __name__ == "__main__":

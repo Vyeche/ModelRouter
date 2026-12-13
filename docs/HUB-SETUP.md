@@ -92,7 +92,8 @@ Which queue a job goes to:
 | | Its own machine's queue | The hub |
 |---|---|---|
 | Files | `file_paths` (files on that machine) or `file_copies` | `file_copies` only |
-| Images, tools jobs | yes | no |
+| Images | `image_paths` or `image_copies` | `image_copies` only |
+| Tools jobs | yes | no |
 | Models | that machine's, and the cloud signed in there | any machine that is on |
 | Jobs listed | every job on that machine | only this chat's own |
 

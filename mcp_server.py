@@ -65,7 +65,7 @@ def tool_submit(args):
                     continue_from=args.get("continue_from") or None, task=args.get("task") or None,
                     tools=args.get("tools") or None, model=args.get("model") or None,
                     difficulty=args.get("difficulty") or None, combine=bool(args.get("combine")),
-                    copies=args.get("file_copies") or [])
+                    copies=args.get("file_copies") or [], image_copies=args.get("image_copies") or [])
     if job["status"] not in bq.OPEN:
         return bq.describe(job)
     task = f" Guessed task: {job['task']} ({job.get('why')})." if job.get("task") else ""
@@ -161,6 +161,15 @@ TOOLS = [
                                          "(file_paths name files on the queue's own machine). The job uses each copy "
                                          "as it was when sent. At most 20, 2 MB in all. A follow-up (continue_from) "
                                          "that sends none gets the earlier job's copies again.")},
+         "image_copies": {"type": "array", "maxItems": 4,
+                          "items": {"type": "object", "required": ["name", "type", "data"], "additionalProperties": False,
+                                    "properties": {"name": {"type": "string", "maxLength": 200},
+                                                   "type": {"type": "string",
+                                                            "enum": ["image/png", "image/jpeg", "image/gif", "image/webp"]},
+                                                   "data": {"type": "string", "description": "The image, in base64."}}},
+                          "description": ("Copies of images sent with the job, instead of image_paths, when the queue "
+                                          "may run on another machine: name, type and the image in base64. At most 4, "
+                                          "2 MB in all. Never sent to the cloud. A follow-up doesn't get them again.")},
          "max_tokens": {"type": "integer", "minimum": 1, "maximum": 32000, "description": "Answer length cap."},
          "cloud_ok": {"type": "boolean", "description": "Allow NVIDIA/OpenRouter (the prompt and files leave this PC). Default false."},
          "model": {"type": "string", "maxLength": 200,

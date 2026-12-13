@@ -3,8 +3,8 @@ and the hub (hub.py), so they are kept in one place:
 - the caller shown in the queue is the client's name from the clients file, never what the client says;
 - only the queue's MCP methods and tools are answered;
 - file_paths and image_paths are refused: they name files on the caller's machine; send the text in file_copies
-  instead (copies travel with the job); so is continue_from a job that has files (a follow-up reads its parent's
-  files again), though not one that has only copies;
+  and images in image_copies instead (copies travel with the job); so is continue_from a job that has files (a
+  follow-up reads its parent's files again), though not one that has only copies;
 - cloud_ok is refused unless that client is marked `cloud` in the clients file;
 - on the hub, tools jobs are refused too (#157).
 
@@ -21,7 +21,7 @@ _local = threading.local()
 ms.who = lambda: getattr(_local, "who", None) or "remote"    # tool functions look `who` up at call time
 
 FILES_REFUSED = ("file_paths and image_paths can't be used from another machine: they name files on the GPU PC. "
-                 "Send the files' text in file_copies instead (images aren't supported remotely yet).")
+                 "Send the files' text in file_copies and images in image_copies instead.")
 PARENT_UNKNOWN = ("continue_from must name a job on the queue (12 hex characters, finished jobs are kept 1 to 7 days); "
                   "this one can't be found, so it can't be checked for files.")
 METHODS = {"initialize", "ping", "tools/list", "tools/call"}
@@ -35,9 +35,9 @@ TOOLS_REFUSED = ("tools jobs (web search, reading Gitea and the like) aren't run
 
 
 HUB_NOTE = ("This is the hub: the queue on the home server, shared by your machines, using whichever machine's models are "
-            "on. Send it self-contained jobs: put any file's text in file_copies (no file paths, images or tools "
-            "here). For a job that needs files on your own machine, images or tools, use your machine's own "
-            "model-router server instead.")
+            "on. Send it self-contained jobs: put any file's text in file_copies and images in image_copies (no "
+            "file or image paths, and no tools, here). For a job that needs files on your own machine or tools, use "
+            "your machine's own model-router server instead.")
 
 
 def _refusal(mid, text):
@@ -83,7 +83,7 @@ def run(item, hub=False):
                 return _refusal(msg.get("id"), PARENT_UNKNOWN)
             if hub and pj.get("who") != _caller(item):
                 return _refusal(msg.get("id"), NOT_YOURS)     # another client's answer never goes into this job
-            if pj.get("files") or pj.get("images"):
+            if pj.get("files") or (pj.get("images") and not pj.get("image_copies")):
                 return _refusal(msg.get("id"), FILES_REFUSED)
     if hub and msg.get("method") == "tools/call":
         # On the hub, each client sees and changes only its own jobs (security review #151): the hub holds every
