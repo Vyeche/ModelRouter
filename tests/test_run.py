@@ -21,6 +21,7 @@ PARENT = "c" * 12
 class RunOutcomes(unittest.TestCase):
     setUp = td.DispatchRouting.setUp
     tearDown = td.DispatchRouting.tearDown
+    settings = td.DispatchRouting.settings
 
     def running(self, **kw):
         j = dict(id=JID, status="running", description="a job", ran_on={"server": "strata", "model": "m"})
@@ -100,6 +101,12 @@ class RunOutcomes(unittest.TestCase):
         self.assertEqual((j["status"], j["fits"], j["partial_answer"], j["provider_skipped"], j["ran_on"]),
                          ("waiting", {}, "half an ans", True, None))
 
+    def test_cut_off_under_local_only_stays_here_even_with_cloud_ok(self):
+        self.settings(local_only=True)                    # the queue's setting: on the hub, sent with the job
+        self.running(cloud_ok=True)
+        j, _ = self.run_job(answer=(self.bq.Cut("half an ans"), "m-used"))
+        self.assertEqual((j["status"], j["ran_on"]["truncated"]), ("done", True))
+
     def test_cut_off_without_the_cloud_is_done_and_says_so(self):
         self.running()
         j, _ = self.run_job(answer=(self.bq.Cut("half an ans"), "m-used"))
@@ -163,6 +170,102 @@ class RunOutcomes(unittest.TestCase):
         self.running(status="waiting")
         j, sent = self.run_job()
         self.assertEqual((j["status"], sent), ("waiting", []))
+
+
+
+class RunOutcomesForTheHub(RunOutcomes):
+    """The same outcomes, with the job run the way a machine runs one for the hub (run_given): its store is held in
+    memory, this queue's files are untouched while it runs, and the changes it sends are applied afterwards, as
+    the hub will apply them. Every test above must end with the same saved job."""
+
+    def run_job(self, where="strata", model="m", answer=("an answer", "m-used"), raises=None, during=None):
+        bq = self.bq
+        payload = {"job_id": JID, "where": where, "model": model, "think": False, "jobs": bq.all_jobs(),
+                   "settings": bq.queue_settings()}
+        sent, msgs = [], []
+        machine = os.path.join(self.tmp, "machine")      # the other machine's own queue folder: empty
+        os.makedirs(machine, exist_ok=True)
+
+        def model_call(job, *a, **k):
+            sent.append(job.get("prompt"))
+            if during:
+                during()                           # a cancel meanwhile reaches the machine's copy of the job
+            if raises:
+                raise raises
+            return (*answer, ["a cloud note"]) if where == "nvidia" else answer
+
+        def send(msg):
+            self.assertEqual(os.listdir(machine), [])    # nothing written on the machine while it runs
+            msgs.append(msg)
+
+        names = {"strata": "run_strata", "lemonade": "run_lemonade", "ollama": "run_ollama",
+                 "provider": "run_provider", "nvidia": "run_cloud"}
+        with mock.patch.object(bq, names[where], model_call), \
+                mock.patch.object(bq, "write_note", lambda job, answer, *a, **k: {"note": "the note", "by": "m"}), \
+                mock.patch.object(bq, "look_over", lambda *a, **k: None), \
+                mock.patch.object(bq, "cloud_skips", lambda: {}), \
+                mock.patch.dict(os.environ, {"MODEL_ROUTER_BATCH_DIR": machine}):
+            bq.run_given(payload, send)
+        self.assertIsNone(bq._GIVEN)
+        self.assertEqual(os.listdir(machine), [])
+        for m in msgs:                              # the hub's side: apply what came back
+            if "update" in m:
+                fields = dict(m["update"])
+                bq.update(fields.pop("id"), **fields)
+            elif "notice" in m:
+                bq.notify(**m["notice"])
+            else:
+                self.fail(f"unexpected message {m}")
+        return bq.load(JID), sent
+
+
+class TheMachineKeepsItsOwnRules(unittest.TestCase):
+    setUp = td.DispatchRouting.setUp
+    tearDown = td.DispatchRouting.tearDown
+
+    def refused(self, where, **kw):
+        job = dict(id=JID, status="running", prompt="x", files=[], images=[])
+        job.update(kw)
+        msgs = []
+        self.bq.run_given({"job_id": JID, "where": where, "model": "m", "jobs": [job],
+                           "settings": dict(self.bq.queue_settings(), **kw.pop("settings", {}))}, msgs.append)
+        return msgs
+
+    def test_refusals(self):
+        cases = [("ollama", {}, "isn't one this machine runs"),            # the hub runs the Ollama box itself
+                 ("nvidia", {}, "cloud_ok"),
+                 ("strata", {"task": "review"}, "reviews never"),
+                 ("provider", {"tools": "web"}, "Strata only"),
+                 ("strata", {"files": ["/etc/hostname"]}, "files and images")]
+        for where, kw, why in cases:
+            with self.subTest(where=where, **{k: str(v) for k, v in kw.items()}):
+                msgs = self.refused(where, **kw)
+                self.assertEqual(len(msgs), 1)
+                self.assertIn(why, msgs[0]["refused"])
+
+    def test_local_only_on_the_hub_keeps_a_job_off_the_cloud(self):
+        msgs = []
+        job = dict(id=JID, status="running", prompt="x", cloud_ok=True, files=[], images=[])
+        self.bq.run_given({"job_id": JID, "where": "nvidia", "jobs": [job],
+                           "settings": dict(self.bq.queue_settings(), local_only=True)}, msgs.append)
+        self.assertEqual(msgs, [{"refused": "Local only is on"}])
+
+    def test_a_payload_without_its_job_runs_nothing(self):
+        msgs = []
+        self.bq.run_given({"job_id": JID, "where": "strata", "jobs": [], "settings": {}}, msgs.append)
+        self.assertIn("missing", msgs[0]["refused"])
+
+    def test_the_child_process_speaks_json_lines(self):
+        """`batch_queue.py _run_given` reads the payload on stdin and writes each change as one JSON line."""
+        import json
+        import subprocess
+        job = dict(id=JID, status="running", prompt="x", files=[], images=[])
+        p = subprocess.run([sys.executable, "-I", os.path.join(td.tb.ROOT, "batch_queue.py"), "_run_given"],
+                           input=json.dumps({"job_id": JID, "where": "nvidia", "jobs": [job], "settings": {}}),
+                           capture_output=True, text=True, timeout=60, env=dict(os.environ))
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual([json.loads(line) for line in p.stdout.splitlines()], [{"refused": "the cloud needs cloud_ok"}])
+        self.assertEqual(os.listdir(self.bq.jobs_dir()) if os.path.isdir(self.bq.jobs_dir()) else [], [])
 
 
 if __name__ == "__main__":

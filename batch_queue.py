@@ -126,7 +126,89 @@ def _path(job_id):
     return path
 
 
+# ------------------------------------------------------- a job run for the hub ----
+# Hub plan step 2 (docs/HUB-PLAN.md): a job can run in its own process with the job store it reads and writes held
+# in memory. The hub sends the job, the jobs it reads (a follow-up's earlier job, a two-model job's draft, the
+# cloud jobs running now) and the queue settings; each change goes back as plain data. While _GIVEN is set, load,
+# update, save, all_jobs, notify and queue_settings use it, and this machine's own queue files are never touched.
+# Unset (always, outside run_given), everything works on the job files here, exactly as before.
+_GIVEN = None
+GIVEN_LANES = ("strata", "lemonade", "nvidia", "provider")    # what a machine may be asked to run for the hub
+
+
+class GivenJob:
+    """The job store of one job run here for the hub. send(message) gets each change: {"update": {"id", fields}}
+    or {"notice": {kind, model, detail, until}}."""
+
+    def __init__(self, jobs, settings, send):
+        self.jobs = {j["id"]: json.loads(json.dumps(j)) for j in jobs}
+        self.settings, self.send = settings, send
+
+    def load(self, job_id):
+        if job_id not in self.jobs:
+            raise ValueError(f"no such job: {job_id}")
+        return json.loads(json.dumps(self.jobs[job_id]))     # a fresh copy each time, as a file read gives
+
+    def update(self, job_id, **kw):
+        job = self.load(job_id)
+        if job.get("status") == "cancelled" and kw.get("status") != "cancelled":
+            return job
+        job.update(kw)
+        self.jobs[job_id] = json.loads(json.dumps(job))
+        self.send({"update": json.loads(json.dumps(dict(kw, id=job_id)))})
+        return job
+
+    def notify(self, kind, model, detail="", until=None):
+        with contextlib.suppress(Exception):
+            self.send({"notice": {"kind": str(kind), "model": str(model), "detail": str(detail)[:300], "until": until}})
+
+
+def given_refusal(job, where):
+    """Why this machine won't run a job the hub sent on lane `where`, or None. The machine applies its own rules,
+    whatever the hub decided: a review never runs on a local model; the cloud only with cloud_ok and not under
+    Local only; tools only on Strata; and no files or images yet (they would be read from this machine)."""
+    if where not in GIVEN_LANES:
+        return f"lane {where!r} isn't one this machine runs for the hub"
+    if job.get("files") or job.get("images"):
+        return "files and images can't be run for the hub yet"
+    if where == "nvidia" and not job.get("cloud_ok"):
+        return "the cloud needs cloud_ok"
+    if where == "nvidia" and (_GIVEN.settings if _GIVEN else queue_settings()).get("local_only"):
+        return "Local only is on"
+    if where != "nvidia" and job.get("task") == "review":
+        return "reviews never run on a local model"
+    if job.get("tools") and where != "strata":
+        return "a tools job runs on Strata only"
+    return None
+
+
+def run_given(payload, send):
+    """Run one job the hub sent, as _run runs one here, with its store in memory (GivenJob). payload: {"job_id",
+    "where", "model", "think", "jobs": [the job and the jobs it reads], "settings": the queue settings}. Every
+    change goes to send(); a refusal is sent as {"refused": why} and nothing runs. Returns 0."""
+    global _GIVEN
+    jid, where = str(payload.get("job_id") or ""), payload.get("where")
+    jobs = [j for j in (payload.get("jobs") or []) if isinstance(j, dict) and ID.fullmatch(str(j.get("id") or ""))]
+    job = next((j for j in jobs if j["id"] == jid), None)
+    settings = payload.get("settings")
+    if job is None or not isinstance(settings, dict):
+        send({"refused": "the job or the settings are missing"})
+        return 0
+    store = GivenJob(jobs, _settings_from(settings), send)
+    _GIVEN, before = store, _GIVEN
+    try:
+        why = given_refusal(job, where)
+        if why:
+            send({"refused": why})
+            return 0
+        return _run(jid, where, str(payload.get("model") or ""), bool(payload.get("think")))
+    finally:
+        _GIVEN = before
+
+
 def load(job_id):
+    if _GIVEN is not None:
+        return _GIVEN.load(job_id)
     try:
         with open(_path(job_id)) as f:
             return json.load(f)
@@ -135,6 +217,9 @@ def load(job_id):
 
 
 def save(job):
+    if _GIVEN is not None:                       # a whole job written back: send it as one change
+        _GIVEN.update(job["id"], **{k: v for k, v in job.items() if k != "id"})
+        return
     p = _path(job["id"])
     fd, tmp = tempfile.mkstemp(dir=jobs_dir(), suffix=".tmp")
     with os.fdopen(fd, "w") as f:
@@ -144,6 +229,8 @@ def save(job):
 
 def update(job_id, **kw):
     """Re-read, change, save. Never overwrites a cancel."""
+    if _GIVEN is not None:
+        return _GIVEN.update(job_id, **kw)
     job = load(job_id)
     if job.get("status") == "cancelled" and kw.get("status") != "cancelled":
         return job
@@ -153,6 +240,8 @@ def update(job_id, **kw):
 
 
 def all_jobs():
+    if _GIVEN is not None:                      # only the jobs the hub sent (spread_order looks at running cloud jobs)
+        return sorted((_GIVEN.load(i) for i in _GIVEN.jobs), key=lambda j: j.get("created", 0))
     out = []
     for name in os.listdir(jobs_dir()):
         if name.endswith(".json") and ID.fullmatch(name[:-5]):
@@ -871,12 +960,19 @@ def queue_settings():
     the cloud), pc (this PC's lane, Strata and Lemonade, on or off) and spare (the spare servers, the Ollama box
     among them). `ollama` is still read and saved for old settings files and undo, but nothing uses it. A value
     that is missing or odd falls back to its default."""
-    s = dict(SETTINGS_DEFAULTS)
+    if _GIVEN is not None:
+        return json.loads(json.dumps(_GIVEN.settings))
     try:
         with open(_settings_path()) as f:
             saved = json.load(f)
     except (OSError, ValueError):
         saved = {}
+    return _settings_from(saved)
+
+
+def _settings_from(saved):
+    """Queue settings from a saved dict, each value checked: one that is missing or odd falls back to its default."""
+    s = dict(SETTINGS_DEFAULTS)
     if not isinstance(saved, dict):
         saved = {}
     c = saved.get("cloud_parallel")
@@ -2832,6 +2928,8 @@ def _save_notices(d):
 
 def notify(kind, model, detail="", until=None):
     """Add a notice, or bump the open one for the same model and kind (count, time, detail). Never raises."""
+    if _GIVEN is not None:
+        return _GIVEN.notify(kind, model, detail, until)
     with contextlib.suppress(Exception):
         with open(os.path.join(jobs_dir(), "notices.lock"), "a") as lk:
             fcntl.flock(lk, fcntl.LOCK_EX)
@@ -4035,6 +4133,7 @@ def main(argv=None):
     for n in ("id", "where", "model", "think"):
         rr.add_argument(n)
     sub.add_parser("_lemonade_turn").add_argument("model")
+    sub.add_parser("_run_given")       # one job for the hub: its payload on stdin, its changes as JSON lines on stdout
     a = ap.parse_args(argv)
     try:
         if a.cmd == "_dispatch":
@@ -4044,6 +4143,17 @@ def main(argv=None):
         if a.cmd == "_lemonade_turn":
             lemonade_turn(a.model)
             return 0
+        if a.cmd == "_run_given":
+            out = sys.stdout
+
+            def send(msg):
+                out.write(json.dumps(msg) + "\n")
+                out.flush()
+            try:
+                payload = json.loads(sys.stdin.read() or "{}")
+            except ValueError:
+                payload = {}
+            return run_given(payload if isinstance(payload, dict) else {}, send)
         if a.cmd == "submit":
             job = submit(a.prompt, a.who, a.think, a.yesno, a.file, a.image, a.max_tokens, a.cloud_ok, a.desc,
                          a.continue_from, a.task, a.tools, a.model, a.difficulty, a.combine)
