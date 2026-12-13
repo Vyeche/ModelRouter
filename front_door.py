@@ -22,9 +22,9 @@ Never arguments, prompts or answers.
 """
 import hashlib
 import hmac
-import itertools
 import json
 import os
+import secrets
 import sys
 import threading
 import time
@@ -111,7 +111,6 @@ class Hub:
         self.answers = {}                   # rid -> reply
         self.open = set()                   # rids someone is still waiting for; a late reply is dropped
         self.busy = {}                      # client name -> calls open now
-        self.ids = itertools.count(1)
         self.last_seen = 0.0
 
     def enter(self, caller):
@@ -139,7 +138,9 @@ class Hub:
         if not self.connected():
             return None
         with self.cond:
-            rid = next(self.ids)
+            rid = secrets.randbits(62)          # random, so an answer meant for a request from before a restart
+            while rid in self.open:             # can never be taken for a new one
+                rid = secrets.randbits(62)
             item = {"rid": rid, "caller": caller, "cloud": cloud, "msg": msg, "t": time.time()}
             self.waiting.append(item)
             self.open.add(rid)
@@ -280,6 +281,9 @@ class Handler(BaseHTTPRequestHandler):
         if "id" not in msg or method is None:            # a notification or a response: nothing to answer
             self._log(name, _safe(method or "response"), 202, t0)
             return self._send(202)
+        if "params" in msg and not isinstance(msg["params"], dict):
+            self._log(name, _safe(method), 400, t0)
+            return self._send(400, _err(msg["id"], -32602, "params must be an object"))
         what = _safe(method) + (f":{_safe((msg.get('params') or {}).get('name'))}" if method == "tools/call" else "")
         if method == "ping":
             self._log(name, what, 200, t0)

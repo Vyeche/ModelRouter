@@ -19,6 +19,7 @@ and policy.json next to this script (hand-kept rules: denylist, RAM, mounts, VRA
 Standard library only.
 """
 import argparse
+import contextlib
 import json
 import os
 import re
@@ -661,7 +662,29 @@ def _tool_call(event):
 
 
 def _is_notes(path):
-    return "/.claude/" in path or "/memory/" in path        # the agent's own notes are not side jobs
+    """The agent's own notes are not side jobs: any path with a .claude or memory folder, relative or not."""
+    parts = path.replace("\\", "/").split("/")
+    return ".claude" in parts or "memory" in parts[:-1]
+
+
+def _patch_docs(patch):
+    """{doc file: characters it adds or changes} for a Codex patch, and the set of doc files it adds. Only the
+    lines a patch adds count: headers and context lines don't."""
+    sizes, added, cur = {}, set(), None
+    for line in patch.splitlines():
+        m = _PATCH_FILE.match(line)
+        if m:
+            f = m.group(2).strip()
+            cur = f if f.lower().endswith(NUDGE_DOCS) and not _is_notes(f) else None
+            if cur is not None:
+                sizes.setdefault(cur, 0)
+                if m.group(1) == "Add":
+                    added.add(cur)
+        elif line.startswith("*** "):
+            cur = None
+        elif cur is not None and line.startswith("+"):
+            sizes[cur] += len(line) - 1
+    return sizes, added
 
 
 def nudge_kind(event):
@@ -679,10 +702,8 @@ def nudge_kind(event):
     if name == "call_mcp_tool" and "fetch" in json.dumps(args)[:400].lower():
         return "page"
     if name == "apply_patch":                       # Codex: the patch text names the files
-        patch = str(args.get("command") or args.get("patch") or args.get("input") or "")
-        files = [(m.group(1), m.group(2).strip()) for m in _PATCH_FILE.finditer(patch)]
-        docs = [(op, f) for op, f in files if f.lower().endswith(NUDGE_DOCS) and not _is_notes(f)]
-        if docs and (any(op == "Add" for op, _ in docs) or len(patch) >= 1500):
+        sizes, added = _patch_docs(str(args.get("command") or args.get("patch") or args.get("input") or ""))
+        if added or any(n >= 1500 for n in sizes.values()):
             return "doc"
         return None
     if (name in _WRITE or name in _EDIT) and path.lower().endswith(NUDGE_DOCS) and not _is_notes(path):
@@ -695,6 +716,18 @@ def nudge_kind(event):
 
 def _session(event):
     return str(event.get("session_id") or event.get("conversationId") or "")[:80] or "?"
+
+
+@contextlib.contextmanager
+def _nudge_lock(state_dir):
+    """Hooks run as separate processes at once: read, decide and write the state under one lock."""
+    with open(os.path.join(state_dir, "nudge-state.lock"), "a") as f:
+        try:
+            import fcntl
+            fcntl.flock(f, fcntl.LOCK_EX)
+        except (ImportError, OSError):
+            pass                                    # no locking here: at worst a reminder comes twice
+        yield
 
 
 def _nudge_state(state_dir):
@@ -711,59 +744,91 @@ def _nudge_state(state_dir):
 
 def _save_nudge_state(state_dir, st, now):
     st["seen"] = {k: v for k, v in st["seen"].items() if isinstance(v, (int, float)) and now - v < 86400}
-    st["pending"] = {k: v for k, v in st["pending"].items() if isinstance(v, (int, float)) and now - v < 3600}
+    st["pending"] = {k: v for k, v in st["pending"].items() if isinstance(v, dict)
+                     and isinstance(v.get("t"), (int, float)) and now - v["t"] < 3600}
     sp = os.path.join(state_dir, "nudge-state.json")
     with open(sp + ".tmp", "w") as f:
         json.dump(st, f)
     os.replace(sp + ".tmp", sp)
 
 
-def nudge(event, now=None, every=None, state_dir=None):
-    """The reminder for this tool call, or None. At most one per session every `every` seconds (default 300,
-    MODEL_ROUTER_NUDGE_EVERY). Each reminder is recorded (time, caller, kind; never the prompt or a file's text) in
-    nudges.jsonl beside decisions.jsonl, so the dashboard can show who is reminded and who sends jobs."""
-    kind = nudge_kind(event)
-    if not kind:
-        return None
-    now = time.time() if now is None else now
-    every = float(os.environ.get("MODEL_ROUTER_NUDGE_EVERY", 300)) if every is None else every
-    state_dir = state_dir or os.path.dirname(LOG)
-    os.makedirs(state_dir, exist_ok=True)
-    st, session = _nudge_state(state_dir), _session(event)
-    last = st["seen"].get(session)
-    if isinstance(last, (int, float)) and now - last < every:
-        return None
-    st["seen"][session] = now
-    _save_nudge_state(state_dir, st, now)
+def _nudge_who(event):
     cwd = event.get("cwd")
     if not (isinstance(cwd, str) and cwd) and isinstance(event.get("workspacePaths"), list) and event["workspacePaths"]:
         cwd = str(event["workspacePaths"][0])
     who = os.environ.get("MODEL_ROUTER_WHO") or (os.path.basename(os.path.normpath(cwd)) if isinstance(cwd, str)
                                                  and cwd else "?")
-    with open(os.path.join(state_dir, "nudges.jsonl"), "a") as f:
-        f.write(json.dumps({"t": round(now), "who": who[:60], "kind": kind}) + "\n")
+    return str(who)[:60]
+
+
+def _record_nudge(state_dir, now, who, kind):
+    """One line in nudges.jsonl (time, caller, kind; never the prompt or a file's text). A failure here never
+    keeps the reminder from the agent."""
+    with contextlib.suppress(OSError):
+        with open(os.path.join(state_dir, "nudges.jsonl"), "a") as f:
+            f.write(json.dumps({"t": round(now), "who": who, "kind": kind}) + "\n")
+
+
+def _nudge_every(every):
+    return float(os.environ.get("MODEL_ROUTER_NUDGE_EVERY", 300)) if every is None else every
+
+
+def nudge(event, now=None, every=None, state_dir=None, defer=False):
+    """The reminder for this tool call, or None. At most one per session every `every` seconds (default 300,
+    MODEL_ROUTER_NUDGE_EVERY). Each reminder is recorded in nudges.jsonl beside decisions.jsonl when it is shown, so
+    the dashboard can show who is reminded and who sends jobs. defer (agy): only mark it pending; it is timed and
+    recorded when nudge_output delivers it at the session's next step."""
+    kind = nudge_kind(event)
+    if not kind:
+        return None
+    now = time.time() if now is None else now
+    every = _nudge_every(every)
+    state_dir = state_dir or os.path.dirname(LOG)
+    os.makedirs(state_dir, exist_ok=True)
+    session, who = _session(event), _nudge_who(event)
+    with _nudge_lock(state_dir):
+        st = _nudge_state(state_dir)
+        last = st["seen"].get(session)
+        if isinstance(last, (int, float)) and now - last < every:
+            return None
+        if defer:
+            st["pending"][session] = {"t": now, "who": who, "kind": kind}
+        else:
+            st["seen"][session] = now
+        _save_nudge_state(state_dir, st, now)
+    if not defer:
+        _record_nudge(state_dir, now, who, kind)
     return NUDGE_TEXT
 
 
-def nudge_output(event, agent="claude", now=None, state_dir=None):
+def nudge_output(event, agent="claude", now=None, state_dir=None, every=None):
     """What the `nudge` command prints for each agent, or None to print nothing (the tool always goes ahead).
     claude, codex: PreToolUse JSON with additionalContext. omp: the plain line (our extension adds it to the tool's
-    result). agy: its PreToolUse can't add a note, so the reminder waits for its next PreInvocation as injectSteps."""
+    result). agy: its PreToolUse can't add a note, so the reminder waits for its next PreInvocation as injectSteps;
+    the 5-minute spacing and the record both count from then."""
     if agent == "agy":
         state_dir = state_dir or os.path.dirname(LOG)
         now = time.time() if now is None else now
         if event.get("hookEventName") == "PreInvocation":
-            st = _nudge_state(state_dir)
-            if st["pending"].pop(_session(event), None) is None:
+            session = _session(event)
+            os.makedirs(state_dir, exist_ok=True)
+            with _nudge_lock(state_dir):
+                st = _nudge_state(state_dir)
+                p = st["pending"].pop(session, None)
+                if p is None:
+                    return None
+                last = st["seen"].get(session)
+                due = not (isinstance(last, (int, float)) and now - last < _nudge_every(every))
+                if due:
+                    st["seen"][session] = now
+                _save_nudge_state(state_dir, st, now)
+            if not due:
                 return None
-            _save_nudge_state(state_dir, st, now)
+            _record_nudge(state_dir, now, p.get("who") or "?", p.get("kind") or "?")
             return json.dumps({"injectSteps": [{"systemMessage": {"systemMessage": NUDGE_TEXT}}]})
-        if nudge(event, now=now, state_dir=state_dir):
-            st = _nudge_state(state_dir)
-            st["pending"][_session(event)] = now
-            _save_nudge_state(state_dir, st, now)
+        nudge(event, now=now, every=every, state_dir=state_dir, defer=True)
         return None
-    line = nudge(event, now=now, state_dir=state_dir)
+    line = nudge(event, now=now, every=every, state_dir=state_dir)
     if not line:
         return None
     if agent == "omp":
