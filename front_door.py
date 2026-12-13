@@ -111,12 +111,13 @@ class Hub:
         self.answers = {}                   # rid -> reply
         self.open = set()                   # rids someone is still waiting for; a late reply is dropped
         self.busy = {}                      # client name -> calls open now
+        self.limit = PER_CLIENT             # calls one caller may have open at once (the hub sets its own)
         self.last_seen = 0.0
 
     def enter(self, caller):
         """Count one open call for `caller`; False when that client or everyone together is at the limit."""
         with self.cond:
-            if self.busy.get(caller, 0) >= PER_CLIENT or sum(self.busy.values()) >= ALL_CLIENTS:
+            if self.busy.get(caller, 0) >= self.limit or sum(self.busy.values()) >= ALL_CLIENTS:
                 return False
             self.busy[caller] = self.busy.get(caller, 0) + 1
             return True

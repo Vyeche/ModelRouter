@@ -22,6 +22,7 @@ import math
 import os
 import secrets
 import sys
+import threading
 import time
 
 HERE = os.path.dirname(os.path.realpath(__file__))
@@ -167,7 +168,7 @@ class SpoolLink:
             return default
 
     def _write_json(self, suffix, value):
-        tmp = f"{self.path}{suffix}.{os.getpid()}.tmp"
+        tmp = f"{self.path}{suffix}.{os.getpid()}.{threading.get_ident()}.tmp"     # one per thread: never shared
         with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
             json.dump(value, f)
         os.replace(tmp, self.path + suffix)
@@ -184,7 +185,7 @@ class SpoolLink:
             return []
 
     def _write_lines(self, suffix, items):
-        tmp = f"{self.path}{suffix}.{os.getpid()}.tmp"
+        tmp = f"{self.path}{suffix}.{os.getpid()}.{threading.get_ident()}.tmp"
         with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
             f.writelines(json.dumps(x) + "\n" for x in items)
         os.replace(tmp, self.path + suffix)
@@ -227,7 +228,15 @@ class SpoolLink:
         return st["id"]
 
     def put_report(self, report):
-        self._write_json(".report.json", {"seen": time.time(), "report": report})
+        with self._locked():               # two reports at once (a retry) never tear the file
+            self._write_json(".report.json", {"seen": time.time(), "report": report})
+
+    def in_size(self):
+        """How much the machine has sent that the dispatcher hasn't taken in yet."""
+        try:
+            return os.path.getsize(self.path + ".in.jsonl")
+        except OSError:
+            return 0
 
     def items_after(self, after, spool=None):
         """(this spool's id, items numbered above `after`); those at or below it are acknowledged, so dropped. A
@@ -242,15 +251,18 @@ class SpoolLink:
                 self._write_lines(".out.jsonl", keep)
             return sid, keep
 
-    def put_up(self, items):
-        """What the machine sent, numbered by it: each number is taken once, in order. Returns the last taken."""
+    def put_up(self, items, keep=None):
+        """What the machine sent, numbered by it: each number is taken once, in order. Returns the last taken.
+        keep(item): False for an item that is acknowledged but not kept (one for no run of this machine's)."""
         with self._locked():
             st = self._read_json(".state.json", {})
             last = int(st.get("up", 0))
             new = sorted((x for x in items if isinstance(x.get("seq"), int) and x["seq"] > last), key=lambda x: x["seq"])
-            if new:
+            kept = [x for x in new if keep is None or keep(x)]
+            if kept:
                 with open(os.open(self.path + ".in.jsonl", os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "a") as f:
-                    f.writelines(json.dumps({k: v for k, v in x.items() if k != "seq"}) + "\n" for x in new)
+                    f.writelines(json.dumps({k: v for k, v in x.items() if k != "seq"}) + "\n" for x in kept)
+            if new:
                 last = new[-1]["seq"]
                 self._write_json(".state.json", dict(st, up=last))
             return last
