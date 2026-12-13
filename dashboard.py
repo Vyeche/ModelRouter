@@ -895,7 +895,12 @@ button { font: inherit; color: inherit; }
   border-bottom: 1px solid var(--line); }
 .top-in { max-width: 1240px; margin: 0 auto; padding: 14px 24px; display: flex; align-items: center; gap: 24px; flex-wrap: wrap; }
 h1 { margin: 0; font-size: 1.2rem; font-weight: 600; letter-spacing: -.01em; }
-.servers { display: flex; gap: 8px 10px; flex-wrap: wrap; flex: 1 1 100%; min-width: 0; }   /* its own row under the tabs and switches: the chips get the full width; a long chip shrinks, not the page */
+.servers { display: flex; gap: 10px 26px; flex-wrap: wrap; flex: 1 1 100%; min-width: 0; align-items: center; }
+.sgroup { display: flex; align-items: center; gap: 8px 10px; flex-wrap: wrap; min-width: 0; max-width: 100%; }
+.sgroup[hidden] { display: none; }
+.sg-c { display: contents; }
+.sg-l { font-size: .72rem; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--faint);
+  white-space: nowrap; }   /* its own row under the tabs and switches: the chips get the full width; a long chip shrinks, not the page */
 .srv { display: flex; align-items: center; gap: 8px; padding: 5px 12px 5px 10px; border: 1px solid var(--line);
   border-radius: 999px; background: var(--panel); font-size: .87rem; color: var(--muted); }
 .srv b { color: var(--text); font-weight: 500; font-family: var(--mono); font-size: .82rem;
@@ -912,7 +917,8 @@ main { max-width: 1240px; margin: 0 auto; padding: 24px 24px 64px; display: grid
 @media (max-width: 960px) { main { grid-template-columns: minmax(0, 1fr); } .top { position: static; } }
 @media (max-width: 640px) {
   .srv .m { display: none; } .top-in { gap: 10px 16px; padding: 12px 16px; } main { padding: 16px 16px 48px; }
-  .servers { gap: 8px; } .fresh { margin-left: auto; }
+  .servers { gap: 12px; } .fresh { margin-left: auto; }
+  .sgroup { flex: 1 1 100%; gap: 6px 8px; } .sg-l { flex: 1 1 100%; }   /* label above, chips line up under each other */
 }
 
 h2 { margin: 0 0 10px; font-size: .95rem; font-weight: 600; color: var(--text); }
@@ -1449,12 +1455,18 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
   <nav class="views" aria-label="Views">
     <a href="#" data-view="queue">Queue<span class="nbadge qbadge" id="qbadge" hidden></span></a><a href="#stats" data-view="stats">Stats</a><a href="#notices" data-view="notices">Notices<span class="nbadge" id="nbadge" hidden></span></a><a href="#settings" data-view="settings">Settings</a><a href="#help" data-view="help">Help</a>
   </nav>
-  <button class="lonly" id="local-only" type="button" aria-pressed="false" hidden
-    data-tip="Privacy switch. While it's on, nothing new goes to the cloud, whatever a job allows. Jobs run on this PC and the home network only; jobs that need the cloud (code reviews, jobs no local model fits) wait. A cloud call already sent finishes, then the job stops."><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3" y="7" width="10" height="7" rx="1.5"/><path class="shackle" d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/></svg><span id="local-only-t">Local only</span></button>
-  <button class="lonly spare" id="spare" type="button" aria-pressed="false" hidden
-    data-tip="Spare servers. While it's on, the Ollama box and servers you added in Settings that are on this PC or your network (LM Studio, a phone running a local model) take jobs while idle: one chat or code job at a time, with the model you listed. They never get code reviews, tools jobs or images. Off, no job goes to them."><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="2.5" width="11" height="4.5" rx="1"/><rect x="2.5" y="9" width="11" height="4.5" rx="1"/><path d="M5 4.75h.01M5 11.25h.01"/></svg><span id="spare-t">Spare servers</span></button>
   <div class="fresh loading" id="fresh">Loading…</div>
-  <div class="servers" id="servers"></div>
+  <div class="servers" id="servers">
+    <div class="sgroup" id="sg-pc" role="group" aria-labelledby="sg-pc-l"><span class="sg-l" id="sg-pc-l">This PC</span><div class="sg-c" id="srv-pc"></div></div>
+    <div class="sgroup" id="sg-spare" role="group" aria-labelledby="sg-spare-l"><span class="sg-l" id="sg-spare-l">Spares</span>
+    <button class="lonly spare" id="spare" type="button" aria-pressed="false" hidden
+      data-tip="Spare servers. While it's on, the Ollama box and servers you added in Settings that are on this PC or your network (LM Studio, a phone running a local model) take jobs while idle: one chat or code job at a time, with the model you listed. They never get code reviews, tools jobs or images. Off, no job goes to them."><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="2.5" width="11" height="4.5" rx="1"/><rect x="2.5" y="9" width="11" height="4.5" rx="1"/><path d="M5 4.75h.01M5 11.25h.01"/></svg><span id="spare-t">Spare servers</span></button>
+      <div class="sg-c" id="srv-spare"></div></div>
+    <div class="sgroup" id="sg-cloud" role="group" aria-labelledby="sg-cloud-l"><span class="sg-l" id="sg-cloud-l">Cloud</span>
+    <button class="lonly" id="local-only" type="button" aria-pressed="false" hidden
+      data-tip="Privacy switch. While it's on, nothing new goes to the cloud, whatever a job allows. Jobs run on this PC and the home network only; jobs that need the cloud (code reviews, jobs no local model fits) wait. A cloud call already sent finishes, then the job stops."><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3" y="7" width="10" height="7" rx="1.5"/><path class="shackle" d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/></svg><span id="local-only-t">Local only</span></button>
+      <div class="sg-c" id="srv-cloud"></div></div>
+  </div>
   <div id="sr" class="sr-only" aria-live="polite"></div>
 </div></header>
 <div id="banner" class="banner" hidden></div>
@@ -1776,7 +1788,10 @@ $("spare").addEventListener("click", () => {
 });
 function renderServers() {
   renderLocalOnly(); renderSpare();
-  const box = $("servers"); box.replaceChildren();
+  // Grouped by what they do: this PC's own servers; the spares (the Ollama box, added servers on this PC or the
+  // network) with their switch; the cloud (and cloud providers) with the Local only switch.
+  const box = $("srv-pc"), spareBox = $("srv-spare"), cloudBox = $("srv-cloud");
+  box.replaceChildren(); spareBox.replaceChildren(); cloudBox.replaceChildren();
   const strataOn = data.server === "strata", lemonOn = data.server === "lemonade";
   const st = data.strata, g = data.gate;
   const now = g ? g.now : [], using = now.filter(q => q.doing === "using"), inLine = now.length - using.length;
@@ -1812,7 +1827,7 @@ function renderServers() {
   const nas = data.nas;
   if (nas) {
     const name = (nas.loaded || [])[0], on = !!name && !nas.paused && !nas.off;
-    box.append(el("div", {class: "srv lemon" + (on ? " on" : ""),
+    spareBox.append(el("div", {class: "srv lemon" + (on ? " on" : ""),
         title: "The Ollama box (its own GPU), beside Strata. The queue sends it jobs that the model it already has loaded " +
           "does well (AI Model Lab's scores), one at a time, and never asks it for another model." +
           (nas.paused ? " Paused: ollama-paused is set, so no jobs go there." : "") +
@@ -1827,9 +1842,12 @@ function renderServers() {
       name && !nas.paused && !nas.off ? el("b", {text: shortModel(name), title: name}) : null));
   }
   const added = data.providers || [];
-  if (added.length > PROV_CHIPS_MAX) box.append(providersChip(added));       // many: one chip with counts, not a wall of them
-  else for (const p of added) box.append(providerChip(p));
-  box.append(cloudChip());
+  for (const [ps, to] of [[added.filter(p => p.kind === "local"), spareBox], [added.filter(p => p.kind !== "local"), cloudBox]]) {
+    if (ps.length > PROV_CHIPS_MAX) to.append(providersChip(ps));       // many: one chip with counts, not a wall of them
+    else for (const p of ps) to.append(providerChip(p));
+  }
+  cloudBox.append(cloudChip());
+  $("sg-spare").hidden = !spareBox.children.length && $("spare").hidden;    // nothing spare set up: no group
   if (data.model_id && !data.loaded_key)
     box.append(el("div", {class: "srv down", title: "The loaded model is not in the lab data: only jobs with an unclear task run"},
       el("span", {class: "dot"}), "Lab data", el("span", {class: "sep"}),
