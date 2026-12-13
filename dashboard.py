@@ -536,9 +536,27 @@ def marks():
     return _marks[1]
 
 
+def hub_machine():
+    """On the hub (MODEL_ROUTER_HUB=on), the machine whose lanes are "this PC", from its last report: {"machine",
+    "connected", "busy", "state"}. None on a PC's own dashboard, which reads its servers itself."""
+    if os.environ.get("MODEL_ROUTER_HUB", "").strip().lower() != "on":
+        return None
+    name = os.environ.get("MODEL_ROUTER_HUB_MACHINE", "").strip()
+    rep = None
+    if name:
+        import hub_lanes as hl
+        with contextlib.suppress(Exception):
+            got = hl.SpoolLink(name).report(name)
+            if got and time.time() - got[0] < bq.MACHINE_LEASE_S:
+                rep = hl._clean_report(got[1])
+    return {"machine": name or None, "connected": rep is not None, "busy": bool(rep and rep["gate_busy"]),
+            "state": (rep or {}).get("state") or {}}
+
+
 def state():
     policy = bq._policy()            # with the cloud models from config.json
-    st = mr.live_state(timeout=2)
+    hub = hub_machine()
+    st = hub["state"] if hub else mr.live_state(timeout=2)      # the hub never reads the home server as if it were the PC
     jobs = [bq._settle(j) for j in bq.all_jobs()]
     per_model = {}
     for j in jobs:
@@ -594,9 +612,10 @@ def state():
         "loaded_key": mr.loaded_key(st.get("model_id"), policy),
         "providers": provider_list(),
         "builtins": builtin_servers(),
-        "strata": strata_detail() if st.get("server") in (None, "strata") else None,
+        "strata": strata_detail() if not hub and st.get("server") in (None, "strata") else None,
         "detail": st.get("detail"),
-        "gate": gate_state(),
+        "gate": None if hub else gate_state(),
+        "hub": {k: hub[k] for k in ("machine", "connected", "busy")} if hub else None,
         "per_model": per_model,
         "local_chains": local_chains(policy),
         "local_own": sorted((bq.queue_settings().get("local") or {}).keys()),
@@ -609,7 +628,7 @@ def state():
         "cloud_known": bq.known_cloud_models(policy),
         "cloud_afters": list(bq.CLOUD_AFTERS), "cloud_spills": list(bq.CLOUD_SPILLS),
         "cloud_rounds_choices": list(bq.CLOUD_ROUNDS),
-        "pc": pc_stats(),
+        "pc": None if hub else pc_stats(),       # on the hub, its own readings aren't the PC's
         "cloud_record": (rec := bq.cloud_record(policy)),
         "recommend": {t: bq.recommend_chain(t, policy, record=rec) for t in bq.CHAIN_TASKS},
         "chain_own": sorted(t for t in bq.CHAIN_TASKS if t in (policy.get("cloud") or {}) or t in bq.queue_settings()["chains"]),
@@ -1484,7 +1503,7 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
       <h2>Waiting per model <button class="info" type="button" id="wpm-info" data-tip="Waiting jobs that need a model other than the loaded one. The queue switches only for its own batched Lemonade turn; for another Strata model, a chat can switch with strata-pilot's switch_model." aria-label="About Waiting per model: Waiting jobs that need a model other than the loaded one. The queue switches only for its own batched Lemonade turn; for another Strata model, a chat can switch with strata-pilot's switch_model."><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M8 7.2v4M8 4.9v.1"/></svg></button></h2>
       <div class="bars" id="bars"></div>
     </div>
-    <div class="box">
+    <div class="box" id="box-gate">
       <h2>Strata activity <button class="info" type="button" data-tip="Everything that used Strata: batch jobs, AI Git Bot reviews, other relay clients and model switches. Strata answers one at a time; the rest wait their turn." aria-label="About Strata activity: Everything that used Strata: batch jobs, AI Git Bot reviews, other relay clients and model switches. Strata answers one at a time; the rest wait their turn."><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M8 7.2v4M8 4.9v.1"/></svg></button></h2>
       <div id="gate-tl"></div>
       <details class="more" id="gate-more">
@@ -1793,10 +1812,17 @@ function renderServers() {
   const box = $("srv-pc"), spareBox = $("srv-spare"), cloudBox = $("srv-cloud");
   box.replaceChildren(); spareBox.replaceChildren(); cloudBox.replaceChildren();
   const strataOn = data.server === "strata", lemonOn = data.server === "lemonade";
-  const st = data.strata, g = data.gate;
+  const st = data.strata, g = data.gate, hub = data.hub;
   const now = g ? g.now : [], using = now.filter(q => q.doing === "using"), inLine = now.length - using.length;
   let cls = "srv strata", state, extra = [];
-  if (using.length) {
+  // On the hub this group is the PC it runs jobs on, as that PC last reported it.
+  $("sg-pc-l").textContent = hub ? (hub.machine || "No PC set") : "This PC";
+  $("box-gate").hidden = !!hub;                 // strata-gate's turns are on the PC, not the hub
+  if (hub && !hub.connected) {
+    cls += " down"; state = "not connected";
+  } else if (hub && hub.busy) {
+    cls += " busy"; state = "in use";
+  } else if (using.length) {
     cls += " busy"; state = "In use by " + using.map(q => shortWho(q.who)).join(", ");
     extra.push(secs(Math.max(...using.map(q => q.seconds || 0))));
     if (inLine) extra.push(inLine + " in line");

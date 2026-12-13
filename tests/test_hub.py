@@ -340,6 +340,39 @@ class LabScoresOnTheHub(unittest.TestCase):
         self.assertFalse(os.path.exists(hub.lab_path()))
 
 
+class TheHubsDashboard(unittest.TestCase):
+    """Hub plan step 3d: on the hub, the dashboard's PC group is the machine, from its last report."""
+    setUp = td.DispatchRouting.setUp
+    tearDown = td.DispatchRouting.tearDown
+
+    def state(self):
+        import dashboard
+        never = mock.Mock(side_effect=AssertionError("read the home server as if it were the PC"))
+        env = {"MODEL_ROUTER_HUB": "on", "MODEL_ROUTER_HUB_MACHINE": MACHINE}
+        with mock.patch.dict(os.environ, env), mock.patch.object(dashboard.mr, "live_state", never), \
+                mock.patch.object(dashboard.bq, "gate", never), mock.patch.object(dashboard, "strata_detail", never), \
+                mock.patch.object(dashboard, "nas_state", return_value=None):
+            return dashboard.state()
+
+    def test_a_machine_that_isnt_reporting_shows_as_not_connected(self):
+        d = self.state()
+        self.assertEqual(d["hub"], {"machine": MACHINE, "connected": False, "busy": False})
+        self.assertIsNone(d["server"])
+        self.assertIsNone(d["gate"])
+        self.assertIsNone(d["pc"])                          # the hub's own readings aren't the PC's
+
+    def test_the_pc_shows_as_it_reported(self):
+        hl.SpoolLink(MACHINE).put_report(dict(REPORT, gate_busy=True))
+        d = self.state()
+        self.assertEqual(d["hub"], {"machine": MACHINE, "connected": True, "busy": True})
+        self.assertEqual((d["server"], d["model_id"]), ("strata", td.STRATA))
+
+    def test_a_pcs_own_dashboard_is_unchanged(self):
+        import dashboard
+        with mock.patch.dict(os.environ, {"MODEL_ROUTER_HUB": ""}):
+            self.assertIsNone(dashboard.hub_machine())
+
+
 class ChatsOnTheHub(unittest.TestCase):
     """Hub plan step 3b: chats call the hub's own queue at /mcp, under the rules the GPU PC's worker uses."""
     setUp_q, tearDown_q, setUp, tearDown, call = Hub.setUp_q, Hub.tearDown_q, Hub.setUp, Hub.tearDown, Hub.call
