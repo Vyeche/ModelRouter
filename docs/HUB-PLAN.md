@@ -91,11 +91,16 @@ Each step is its own pull request, tested, and can be rolled back alone.
      other machines (the name from the token, no file paths, the cloud only for clients marked `cloud`) now live in
      `remote_calls.py`, used by both the hub and the GPU PC's worker. On the hub, tools jobs are refused too, until
      the owner decides (#157).
-   - **Still to do in step 3:** the dashboard in
-     hub mode (status from the machine's report; switches that act on the PC hidden); the hub's lab scores and
-     policy (a copy, so `submit` finds a model). Until #159, the hub's cloud lane stays off (its Cloud jobs at once
-     set to 0), since the home server isn't signed in to the cloud. Then the security review (#151), and only then the stack
-     change, with the owner's yes.
+   - **3c, model scores and the cloud (done, off):** the hub routes with the PC's AI Model Lab scores. The PC's
+     report carries nothing extra; the hub answers with a fingerprint of the scores it has, and the PC sends its
+     scores only when they differ (after a lab run, or to a new hub). Only the machine whose lanes count as "this PC"
+     may set them. The policy is the repo's `policy.json`. The hub starts with its cloud lane off (Cloud jobs at once
+     0), since the home server isn't signed in to the cloud (#159); its owner can still turn it on.
+   - **3d, the dashboard on the hub (done, off):** the PC group is named after the machine and filled from its last
+     report ("not connected" when it hasn't reported within the lease, "in use" while its Strata is busy). It never
+     reads the home server as if it were the PC: the Strata activity and the PC's readings are hidden there.
+   - **Step 3 is built.** Next: the security review (#151), the encrypted dataset (#152) and the dashboard's sign-in
+     on the hub (#153); only then the stack change, with the owner's yes.
 4. **The hub next to the local queues** (decision 5). Start the hub with its own empty job folder, settings and lab
    scores, and give each chat both: its machine's own queue (local files, the cloud signed in there) and the hub
    (any machine's models, file copies). Nothing is moved; the GPU PC's queue keeps working as it does now.

@@ -1030,6 +1030,8 @@ def queue_settings():
 def _settings_from(saved):
     """Queue settings from a saved dict, each value checked: one that is missing or odd falls back to its default."""
     s = dict(SETTINGS_DEFAULTS)
+    if os.environ.get("MODEL_ROUTER_HUB", "").strip().lower() == "on":
+        s["cloud_parallel"] = 0      # the hub starts with its cloud lane off: the home server isn't signed in (#159)
     if not isinstance(saved, dict):
         saved = {}
     c = saved.get("cloud_parallel")

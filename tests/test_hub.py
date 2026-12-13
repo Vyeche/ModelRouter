@@ -108,7 +108,7 @@ class Hub(unittest.TestCase):
         self.assertEqual(self.call("POST", "/mcp", {}), 401)              # a machine token isn't a chat's (3b)
         self.assertEqual(self.call("POST", "/worker/reply", {}), 404)     # none of the door's worker routes
         self.assertEqual(self.call("GET", "/worker/next"), 404)
-        self.assertEqual(self.call("POST", "/machine/report", REPORT), 204)
+        self.assertEqual(self.call("POST", "/machine/report", REPORT), 200)
 
     def test_what_a_machine_sends_is_checked(self):
         self.assertEqual(self.call("POST", "/machine/report", {"x": "y" * (hub.MAX_REPORT + 1)}), 400)
@@ -281,6 +281,96 @@ class Hub(unittest.TestCase):
             self.assertEqual(os.stat(link.path + suffix).st_mode & 0o077, 0, suffix)
         with self.assertRaises(ValueError):
             hl.SpoolLink("../escape")
+
+
+class LabScoresOnTheHub(unittest.TestCase):
+    """Hub plan step 3c: the hub routes with the home machine's AI Model Lab scores, sent when they differ."""
+    setUp_q, tearDown_q, call = Hub.setUp_q, Hub.tearDown_q, Hub.call
+
+    def setUp(self):
+        Hub.setUp(self)
+        self.srv.home = MACHINE
+        self.lab = os.path.join(self.dir, "lab.json")
+        with open(self.lab, "w") as f:
+            json.dump({"rows": [{"model": "m-1", "code": 7}]}, f)
+
+    tearDown = Hub.tearDown
+
+    def client(self, token=TOKEN):
+        return rw.HubClient(self.base, token, os.path.join(self.dir, "state.json"),
+                            report_fn=lambda runner: dict(REPORT, running=[]), argv=[sys.executable, "-c", ""],
+                            lab_path=self.lab)
+
+    def test_the_home_machine_sends_its_scores_once(self):
+        c = self.client()
+        with mock.patch.object(c, "_req", wraps=c._req) as req:
+            c.report_once()
+            c.report_once()
+        self.assertEqual([a[1] for a, _ in req.call_args_list], ["/machine/report", "/machine/lab", "/machine/report"])
+        with open(hub.lab_path()) as f:
+            self.assertEqual(json.load(f), {"rows": [{"model": "m-1", "code": 7}]})
+        self.assertEqual(os.stat(hub.lab_path()).st_mode & 0o077, 0)
+        with open(self.lab, "w") as f:                       # the lab measured something new
+            json.dump({"rows": [{"model": "m-2", "code": 8}]}, f)
+        c.report_once()
+        with open(hub.lab_path()) as f:
+            self.assertEqual(json.load(f)["rows"][0]["model"], "m-2")
+
+    def test_another_machine_never_sets_the_scores(self):
+        self.srv.home = "other-pc"
+        c = self.client()
+        with mock.patch.object(c, "_req", wraps=c._req) as req:
+            c.report_once()
+        self.assertEqual([a[1] for a, _ in req.call_args_list], ["/machine/report"])
+        self.assertEqual(self.call("POST", "/machine/lab", {"rows": []}), 403)
+        self.assertFalse(os.path.exists(hub.lab_path()))
+
+    def test_the_hub_starts_with_its_cloud_lane_off(self):
+        with mock.patch.dict(os.environ, {"MODEL_ROUTER_HUB": "on"}):
+            self.assertEqual(self.bq.queue_settings()["cloud_parallel"], 0)
+            self.bq._change_settings({"cloud_parallel": 2})      # its owner may still turn it on
+            self.assertEqual(self.bq.queue_settings()["cloud_parallel"], 2)
+        with mock.patch.dict(os.environ, {"MODEL_ROUTER_HUB": ""}):
+            self.assertGreater(self.bq._settings_from({})["cloud_parallel"], 0)   # a PC's own queue: unchanged
+
+    def test_bad_scores_are_refused(self):
+        for bad in ({"rows": "x"}, {"no": "rows"}, {"rows": [1]}):
+            with self.subTest(bad=bad):
+                self.assertEqual(self.call("POST", "/machine/lab", bad), 400)
+        self.assertFalse(os.path.exists(hub.lab_path()))
+
+
+class TheHubsDashboard(unittest.TestCase):
+    """Hub plan step 3d: on the hub, the dashboard's PC group is the machine, from its last report."""
+    setUp = td.DispatchRouting.setUp
+    tearDown = td.DispatchRouting.tearDown
+
+    def state(self):
+        import dashboard
+        never = mock.Mock(side_effect=AssertionError("read the home server as if it were the PC"))
+        env = {"MODEL_ROUTER_HUB": "on", "MODEL_ROUTER_HUB_MACHINE": MACHINE}
+        with mock.patch.dict(os.environ, env), mock.patch.object(dashboard.mr, "live_state", never), \
+                mock.patch.object(dashboard.bq, "gate", never), mock.patch.object(dashboard, "strata_detail", never), \
+                mock.patch.object(dashboard, "nas_state", return_value=None):
+            return dashboard.state()
+
+    def test_a_machine_that_isnt_reporting_shows_as_not_connected(self):
+        d = self.state()
+        self.assertEqual(d["hub"], {"machine": MACHINE, "connected": False, "busy": False})
+        self.assertIsNone(d["server"])
+        self.assertIsNone(d["gate"])
+        self.assertIsNone(d["pc"])                          # the hub's own readings aren't the PC's
+
+    def test_the_pc_shows_as_it_reported(self):
+        hl.SpoolLink(MACHINE).put_report(dict(REPORT, gate_busy=True))
+        d = self.state()
+        self.assertEqual(d["hub"], {"machine": MACHINE, "connected": True, "busy": True})
+        self.assertEqual((d["server"], d["model_id"]), ("strata", td.STRATA))
+
+    def test_a_pcs_own_dashboard_is_unchanged(self):
+        import dashboard
+        with mock.patch.dict(os.environ, {"MODEL_ROUTER_HUB": ""}):
+            self.assertIsNone(dashboard.hub_machine())
 
 
 class ChatsOnTheHub(unittest.TestCase):
