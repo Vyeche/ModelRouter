@@ -3,7 +3,11 @@
 A machine (remote_worker.HubClient on the GPU PC) dials out to this service; it never opens a port. Each machine
 has its own token, and its name comes from the token, never from what it sends:
 
-    POST /machine/report        what it can run now (remote_worker.machine_report), at most 64 KB
+    POST /machine/report        what it can run now (remote_worker.machine_report), at most 64 KB; answered
+                                {"lab": the fingerprint of the lab scores the hub has}
+    POST /machine/lab           the machine's AI Model Lab scores (lab.json), when its fingerprint differs: only
+                                from the machine named in MODEL_ROUTER_HUB_MACHINE, at most 8 MB. The hub routes
+                                with them unless MODEL_ROUTER_LAB names a file of its own.
     GET  /machine/next?after=N  items for it numbered above N (a long poll); N acknowledges the ones before
     POST /machine/up            {"items": [{"seq", "attempt", "msg" | "end"}]}: what its runs sent, numbered by it;
                                 answered {"acked": the last number taken}, and each number is taken only once
@@ -27,6 +31,8 @@ service to the home server stack and sets MR_HUB=on, after the security review (
 
 Standard library only. Logs carry names, paths and status codes, never prompts or answers.
 """
+import hashlib
+import json
 import os
 import sys
 import threading
@@ -42,6 +48,7 @@ import hub_lanes as hl  # noqa: E402
 import remote_calls as rc  # noqa: E402
 
 MAX_REPORT = 64 << 10       # a machine's report
+MAX_LAB = 8 << 20           # the home machine's lab scores
 MAX_UP = 16 << 20           # what its runs sent since the last call (answers can be long)
 MAX_UP_ITEMS = 500
 NEXT_WAIT_S = 25            # the long poll for items
@@ -52,6 +59,28 @@ HUB_OFF = "the hub is off: set MR_HUB=on to run it (docs/HUB-PLAN.md)"
 
 def hub_on():
     return os.environ.get("MR_HUB", "off").strip().lower() == "on"
+
+
+def lab_path():
+    return os.path.join(bq.jobs_dir(), "lab.json")
+
+
+def lab_fingerprint(path=None):
+    """A short fingerprint of the lab scores the hub routes with, or None when it has none."""
+    try:
+        with open(path or lab_path(), "rb") as f:
+            return hashlib.sha256(f.read()).hexdigest()[:32]
+    except OSError:
+        return None
+
+
+def save_lab(lab):
+    """The home machine's lab scores, as the hub's own (written whole, then moved into place: readers never see half)."""
+    path = lab_path()
+    tmp = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"
+    with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as f:
+        f.write(json.dumps(lab, sort_keys=True).encode())
+    os.replace(tmp, path)
 
 
 def _item_ok(x):
@@ -150,7 +179,7 @@ class Handler(fd.Handler):
         path = self.path.split("?")[0]
         if path == "/mcp":                     # a chat's call: the front door's handling, answered here
             return fd.Handler.do_POST(self)
-        if path not in ("/machine/report", "/machine/up"):
+        if path not in ("/machine/report", "/machine/up", "/machine/lab"):
             return self._send(404)
         name = self._machine(t0, path[1:])
         if not name:
@@ -161,7 +190,18 @@ class Handler(fd.Handler):
             if not isinstance(body, dict):
                 return self._send(400)
             link.put_report(body)
-            self._log(name, "machine/report", 204, t0)
+            self._log(name, "machine/report", 200, t0)
+            return self._send(200, {"lab": lab_fingerprint()} if name == self.server.home else {})
+        if path == "/machine/lab":
+            if name != self.server.home:         # only the machine whose lanes are "this PC" sets the scores
+                self._log(name, "machine/lab", 403, t0)
+                return self._send(403)
+            body = self._body(MAX_LAB)
+            if not isinstance(body, dict) or not isinstance(body.get("rows"), list) \
+                    or not all(isinstance(r, dict) for r in body["rows"]):
+                return self._send(400)
+            save_lab(body)
+            self._log(name, "machine/lab", 204, t0)
             return self._send(204)
         body = self._body(MAX_UP)
         items = body.get("items") if isinstance(body, dict) else None
@@ -176,7 +216,7 @@ class Handler(fd.Handler):
         self._send(405)
 
 
-def make_server(host, port, machines_path, next_wait=NEXT_WAIT_S, clients_path=os.devnull, origins=()):
+def make_server(host, port, machines_path, next_wait=NEXT_WAIT_S, clients_path=os.devnull, origins=(), home=None):
     srv = ThreadingHTTPServer((host, port), Handler)
     srv.daemon_threads = True
     srv.machines = fd.Tokens(machines_path, os.devnull)    # "name token" lines; no worker token here
@@ -184,6 +224,7 @@ def make_server(host, port, machines_path, next_wait=NEXT_WAIT_S, clients_path=o
     srv.hub = LocalCalls()
     srv.next_wait = next_wait
     srv.origins = set(origins)
+    srv.home = home if home is not None else os.environ.get("MODEL_ROUTER_HUB_MACHINE", "").strip()
     last = [0.0]
 
     def kick():
@@ -200,6 +241,8 @@ def main():
         sys.stderr.write(HUB_OFF + "\n")
         return 2
     os.environ["MODEL_ROUTER_HUB"] = "on"         # for the dispatcher this starts: this PC's lanes are a machine's
+    if not os.environ.get("MODEL_ROUTER_LAB"):     # route with the home machine's lab scores (POST /machine/lab)
+        os.environ["MODEL_ROUTER_LAB"] = bq.mr.LAB = lab_path()
     host = os.environ.get("MR_HUB_HOST", "0.0.0.0")
     port = int(os.environ.get("MR_HUB_PORT", "8181"))
     srv = make_server(host, port, os.environ.get("MR_HUB_MACHINES_FILE", "/secrets/machines"),

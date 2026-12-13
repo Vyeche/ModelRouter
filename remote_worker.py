@@ -13,6 +13,7 @@ Rules for callers on other machines are in remote_calls.py (the hub uses the sam
 Standard library only. It exits when its own code or the queue's code changes, so systemd restarts it on the new
 code (systemd/model-router-worker.service).
 """
+import hashlib
 import json
 import os
 import signal
@@ -141,13 +142,14 @@ class HubClient:
     REPORT_EVERY_S = 10
     UP_BATCH = 200
 
-    def __init__(self, base, token, state_path, report_fn=None, argv=None):
+    def __init__(self, base, token, state_path, report_fn=None, argv=None, lab_path=None):
         if not base.startswith(("http://", "https://")):
             raise ValueError("MR_HUB_URL must start with http:// or https://")
         self.base, self.token, self.state_path = base.rstrip("/"), token, state_path
         self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         self.runner = HubRunner(self.send_up, argv)
         self.report_fn = report_fn or machine_report
+        self.lab_path = lab_path or ms.bq.mr.LAB          # this PC's AI Model Lab scores, sent when the hub's differ
         self.lock, self.wake = threading.Lock(), threading.Event()
         st = self._load()
         num = lambda v: v if isinstance(v, int) and not isinstance(v, bool) else 0      # noqa: E731
@@ -194,7 +196,20 @@ class HubClient:
         self.wake.set()
 
     def report_once(self):
-        self._req("POST", "/machine/report", self.report_fn(self.runner), timeout=20)
+        status, got = self._req("POST", "/machine/report", self.report_fn(self.runner), timeout=20)
+        if status == 200 and isinstance(got, dict) and "lab" in got:
+            self.sync_lab(got["lab"])
+
+    def sync_lab(self, theirs):
+        """Send this PC's lab scores when the hub's fingerprint differs (the hub answers None to any machine but
+        the one whose lanes are "this PC", and that machine only sends a lab the hub lacks)."""
+        try:
+            with open(self.lab_path, "rb") as f:
+                raw = f.read()
+        except OSError:
+            return                                       # no scores here: nothing to send
+        if hashlib.sha256(json.dumps(json.loads(raw), sort_keys=True).encode()).hexdigest()[:32] != theirs:
+            self._req("POST", "/machine/lab", json.loads(raw), timeout=60)
 
     def up_once(self):
         """Send what waits in the outbox; drop what the hub acknowledged. True if the outbox is now empty."""
