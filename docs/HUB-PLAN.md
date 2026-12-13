@@ -1,0 +1,85 @@
+# Plan: the home server as the hub, every machine adds its models
+
+**Status:** asked for by the owner on 2026-12-12. Nothing here is built yet. This replaces "Option B, only if needed"
+in [REMOTE-PLAN.md](REMOTE-PLAN.md): it is needed.
+
+## What changes, in plain words
+
+Today the queue and the dashboard live on the GPU PC. When the PC is off, there is no dashboard and no queue; the
+front door on the home server can only say "not connected".
+
+After this plan:
+
+- **The home server runs the queue, the dashboard and the routing.** It is always on, so the dashboard link always works and
+  jobs can be added at any time.
+- **Each machine runs one client.** It does two things: its chats send jobs to the hub, and it can offer its own
+  models to the hub.
+- **The hub sends each job to a connected machine with a model that suits it.** Every client gets the sum of what
+  all machines offer. One job still runs on one model; a job is never split across machines.
+- **When a machine is off, its models are simply missing.** Jobs that only it can do wait for it (or expire as they
+  do today); others go elsewhere.
+
+```
+chats (any machine) --MCP--> hub on the home server: queue, dashboard, routing  <--dial out--  GPU PC: Strata, Lemonade, cloud
+                                  |                                     <--dial out--  other machines: their models
+                                  +--> the home server's own Ollama (the model already loaded; never load or swap)
+```
+
+## What the hub does and what a machine does
+
+| | Hub (home server, Portainer) | Machine (client service) |
+|---|---|---|
+| Job files, history, notices, settings | owns them; the only writer | never touches them |
+| Routing (which lane, when) | yes, from the machines' reports | reports what it can run, every few seconds |
+| Dashboard and MCP tools | serves them | none |
+| Running a job | only lanes it can reach itself (the Ollama box, added servers on the tailnet) | runs the lanes it owns, sends status and the answer back |
+| strata-gate, the Lemonade turn, `omp` and cloud keys, tool servers | never | stay on the GPU PC, unchanged |
+
+The hub never sends code or commands to a machine: only a job to run on a lane that machine said it has. The machine
+checks the job against its own rules (tools allow list, reviews never local, cloud only with `cloud_ok`) before
+running it, as the queue does today.
+
+## How it is built, in steps
+
+Each step is its own pull request, tested, and can be rolled back alone.
+
+1. **Lanes that can live elsewhere.** Split `batch_queue.py` so "decide where a job runs" and "run it" are separate.
+   Today's single-machine mode stays the default and behaves exactly as now. Tests prove it.
+2. **The machine side.** The worker on the GPU PC grows from "relay MCP calls" to "report my lanes and run jobs for
+   the hub": Strata's loaded model and free memory, whether a Lemonade turn may start, cloud on or off. It runs a job
+   with the same code as today and streams back status and the answer.
+3. **The hub.** The home server stack runs the queue, the dispatcher and the dashboard from the repo (still Python standard
+   library, still synced from Gitea's `main`). The PC's lanes become remote lanes fed by step 2. The Ollama box
+   is one of the spare servers (the owner's ask: it is turned on and off with them, not by its own switch), and the
+   hub runs it itself.
+4. **Moving the queue.** Stop new jobs, let running ones finish, copy the job folder, settings, notices and lab
+   scores to the home server, count files before and after, start the hub, point the clients at it. The GPU PC's local queue
+   is kept, switched off, for rollback.
+5. **More machines.** Any machine on the tailnet can run the client and offer its models (for example the llama.cpp
+   boxes, which today are "added servers").
+
+## Safety and privacy
+
+- **Prompts and answers are stored on the home server** from step 4 on, not only on the GPU PC. Suggested: a dataset of its
+  own, encrypted, snapshotted, readable only by the stack's user.
+- **The dashboard needs a sign-in on the home server** (today it relies on being on the PC). Same token style as now, set up by
+  the owner.
+- The hub stays on the tailnet only: never the LAN, never the internet.
+- Every token is made by the owner and kept out of git and logs, as now.
+- This changes what the front door is (from "holds nothing" to "holds every job"), so it gets a full security review
+  before step 3 goes live.
+
+## Rollback
+
+Each client keeps its local `model-router` (stdio) server until the hub has proven itself. Switching back means
+pointing a client at its local server again; after step 4, also copying new jobs back from the home server.
+
+## Decisions for the owner
+
+Defaults the plan uses until you say otherwise:
+
+1. **"Sum total" means pooled capacity:** each job runs on one model on one machine. Splitting a single job across
+   machines is out of scope.
+2. **First machines:** the GPU PC and the home server's own Ollama. The llama.cpp boxes and other PCs come in step 5.
+3. **Cloud keys stay on the GPU PC:** cloud jobs run only while it's on. Moving the keys to the home server is a later choice.
+4. **Private prompts stored on the home server:** needed for the hub. Yes or no?
