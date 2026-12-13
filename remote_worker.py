@@ -182,6 +182,8 @@ def machine_report(runner):
     running here."""
     rep = ms.bq.LocalPC().report(True)
     own = ms.bq.queue_settings()
+    if not own.get("pc"):          # this PC's lane is off on its own dashboard: offer no Strata or Lemonade model
+        rep["state"] = {}
     busy = ms.bq.cloud_slots_used(ms.bq.all_jobs()) + runner.running_on("nvidia")
     return {"state": rep.get("state") or {}, "gate_busy": bool(rep.get("gate_busy")),
             "mem": list(rep["mem"]) if rep.get("mem") else None,

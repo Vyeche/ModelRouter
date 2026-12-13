@@ -35,6 +35,9 @@ RUN_FIELDS = frozenset({
 STATUSES = frozenset({"waiting", "running", "done", "failed", "cancelled"})
 NOTICE_KINDS = frozenset({"failed", "limit", "login", "timeout"})   # the kinds a run raises (batch_queue.notify calls)
 REFUSED_PAUSE_S = 120      # a job the machine turned down waits this long before that machine is asked again
+# ...on that lane only: the Ollama box and added servers may still take it at once
+PAUSE_FIELD = {"strata": "pc_not_before", "lemonade": "pc_not_before", "nvidia": "cloud_not_before",
+               "provider": "provider_not_before"}
 DOWN = {"state": {}, "gate_busy": True, "mem": None, "last_turn": {}, "turns": False, "cloud_free": 0}
 
 
@@ -73,11 +76,20 @@ class RemotePC:
         bq._machine_path(machine)              # checks the name
         self.machine, self.link = machine, link
         self.attempts = {}                     # attempt -> job id, for attempts started by this dispatcher
+        self.lanes = {}                        # attempt -> the lane it was started on
         self.started = {}                      # attempt -> when
         self.ended = {}                        # attempt -> exit code (None never: lost ones end with -1)
         self.cancel_sent = set()
         self.last = None                       # the last clean report
         self.seen = 0
+        # The hub restarts (every sync of main does): take back the attempts still running on this machine from the
+        # job files, so their answers are applied and their leases kept, and they are never started twice.
+        for j in bq.all_jobs():
+            r = j.get("remote") if isinstance(j.get("remote"), dict) else {}
+            if j.get("status") in ("running", "done") and r.get("machine") == machine and isinstance(r.get("attempt"), str):
+                self.attempts[r["attempt"]] = j["id"]
+                self.started[r["attempt"]] = j.get("started") or time.time()
+                self.lanes[r["attempt"]] = (j.get("ran_on") or {}).get("server")
 
     # ------------------------------------------------------------- the four calls
 
@@ -121,7 +133,7 @@ class RemotePC:
         job = bq.update(job_id, status="running", pid=None, started=time.time(),
                         ran_on=ran_on or {"server": where, "model": model_id},
                         remote={"machine": self.machine, "attempt": attempt})
-        self.attempts[attempt], self.started[attempt] = job_id, time.time()
+        self.attempts[attempt], self.started[attempt], self.lanes[attempt] = job_id, time.time(), where
         self.link.send(self.machine, {"kind": "job", "attempt": attempt, "payload": self._payload(job, where, model_id, think)})
         return RemoteRun(self, attempt)
 
@@ -191,8 +203,9 @@ class RemotePC:
             return "dropped"
         if isinstance(msg.get("refused"), str):
             if job.get("status") == "running":
+                lane = self.lanes.get(attempt) or "strata"
                 bq.update(jid, status="waiting", pid=None, ran_on=None, remote=None,
-                          not_before=time.time() + REFUSED_PAUSE_S,
+                          **{PAUSE_FIELD.get(lane, "pc_not_before"): time.time() + REFUSED_PAUSE_S},
                           last_retry=f"{self.machine} turned it down: {msg['refused'][:200]}")
             return "refused"
         return "dropped"

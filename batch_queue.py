@@ -1942,7 +1942,8 @@ def ensure_dispatcher():
 
 def _spawn(job_id, where, model_id="", think=False, ran_on=None):
     # Mark it running first, so the worker never sees it still 'waiting'.
-    update(job_id, status="running", pid=None, started=time.time(), ran_on=ran_on or {"server": where, "model": model_id})
+    update(job_id, status="running", pid=None, started=time.time(), ran_on=ran_on or {"server": where, "model": model_id},
+           remote=None)         # running here: a late message from an attempt on another machine must not touch it
     p = subprocess.Popen([sys.executable, "-I", os.path.realpath(__file__), "_run", job_id, where, model_id,
                           "1" if think else "0"],
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
@@ -2125,7 +2126,8 @@ def dispatch(pc=None):
                        and cloud_models(job.get("task"), policy, qs, job))
             past = not skip_pc and past_pc(weak, state, job, qs, policy)     # marks: this PC is poor at such jobs
             skip_pc = skip_pc or past
-            if qs["pc"] and not busy_local and job.get("not_before", 0) <= now and not skip_pc:
+            if qs["pc"] and not busy_local and job.get("not_before", 0) <= now and not skip_pc \
+                    and job.get("pc_not_before", 0) <= now:       # pc_not_before: a remote PC turned it down
                 # A job that prefers Lemonade runs on Strata unless a Lemonade turn is planned (lemonade_plan).
                 # Hold a Lemonade-preferring job up to collect_s for a batch to form, but only while a turn could
                 # happen at all (Strata has the model and no turn is on its way out); otherwise run it now.
