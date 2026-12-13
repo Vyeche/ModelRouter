@@ -36,6 +36,7 @@ import contextlib
 import hashlib
 import json
 import os
+import socket
 import sys
 import threading
 import time
@@ -60,6 +61,8 @@ KICK_EVERY_S = 10           # the dispatcher is checked at least this often
 MAX_SPOOL_IN = 64 << 20     # what a machine sent and the dispatcher hasn't taken in yet; past it, sends wait
 MACHINE_CALLS = 4           # calls one machine may have open at once (its client uses three)
 MAX_CONNECTIONS = 64        # connections open at once, everyone together; more are closed at once
+HEAD_S = 10                 # a request's first line and headers must all arrive within this; else it is closed (#151)
+REAP_S = 1.0                # how often connections past HEAD_S are looked for
 RESTART_CHECK_S = 30
 HUB_OFF = "the hub is off: set MR_HUB=on to run it (docs/HUB-PLAN.md)"
 
@@ -172,12 +175,46 @@ class _Apart:
 
 class HubServer(ThreadingHTTPServer):
     """At most MAX_CONNECTIONS connections are served at once; one past that is closed at once, so slow or idle
-    connections can't use up the hub's threads and memory."""
+    connections can't use up the hub's threads and memory. A connection must send each request's first line and
+    headers within HEAD_S in all, whatever its pace: one that sends nothing, or a byte now and then, is closed and
+    its slot freed. A request's body and the long poll's answer are not under this limit."""
     daemon_threads = True
 
     def __init__(self, *a, **k):
         super().__init__(*a, **k)
         self.slots = threading.BoundedSemaphore(MAX_CONNECTIONS)
+        self.heads, self.reaped, self.heads_lock, self.closing = {}, set(), threading.Lock(), threading.Event()
+        threading.Thread(target=self._reap, daemon=True).start()
+
+    def head_wait(self, conn):
+        with self.heads_lock:
+            self.heads[conn] = time.monotonic() + HEAD_S
+
+    def head_done(self, conn):
+        """The head is in (or the request is over). True if the reaper cut it: what was read is never a request."""
+        with self.heads_lock:
+            self.heads.pop(conn, None)
+            if conn in self.reaped:
+                self.reaped.discard(conn)
+                return True
+            return False
+
+    def _reap(self):
+        """Close connections whose request head is late: shutting the socket down ends the handler's read."""
+        while not self.closing.wait(REAP_S):
+            now = time.monotonic()
+            with self.heads_lock:
+                late = [c for c, d in self.heads.items() if d <= now]
+                for c in late:
+                    del self.heads[c]
+                    self.reaped.add(c)
+            for c in late:
+                with contextlib.suppress(OSError):
+                    c.shutdown(socket.SHUT_RDWR)
+
+    def server_close(self):
+        self.closing.set()
+        super().server_close()
 
     def process_request(self, request, client_address):
         if not self.slots.acquire(blocking=False):
@@ -278,6 +315,21 @@ class Handler(fd.Handler):
     """The front door's request helpers (_send, _bearer, _body, _log), with the machines' routes only."""
 
     server_version = "model-router-hub"
+
+    def handle_one_request(self):
+        """Each request, including the next one on a kept-alive connection, gets HEAD_S for its line and headers."""
+        self.server.head_wait(self.connection)
+        try:
+            super().handle_one_request()
+        finally:
+            self.server.head_done(self.connection)
+
+    def parse_request(self):
+        ok = super().parse_request()                    # reads the headers
+        if self.server.head_done(self.connection):      # cut off by the reaper: the parser took the cut as the end
+            self.close_connection = True
+            return False
+        return ok
 
     def _machine(self, t0, what):
         """The calling machine's name from its token, or None (answered). Every machine in the machines file is
