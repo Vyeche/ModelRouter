@@ -1,0 +1,319 @@
+"""Hub plan step 2b: a PC's lanes on another machine (hub_lanes.RemotePC on the hub, remote_worker.HubRunner on
+the machine), joined in-process. Nothing real is contacted and strata-gate isn't needed.
+    python3 -I -m unittest discover -s tests -p test_hub_lanes.py
+"""
+import ast
+import json
+import os
+import sys
+import time
+import unittest
+from unittest import mock
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import test_dispatch as td  # noqa: E402  (its setup: a throwaway queue and lab, no strata-gate, no real servers)
+
+ROOT = td.tb.ROOT
+sys.path.insert(0, ROOT)
+import hub_lanes as hl  # noqa: E402
+import remote_worker as rw  # noqa: E402
+
+MACHINE = "gpu-pc"
+
+
+class Link:
+    """The two ends joined in-process. on_job(item) plays the machine; what it sends up waits in inbox until the
+    hub's next pass takes it, as it will over the network."""
+
+    def __init__(self, report=None, on_job=None):
+        self.inbox, self.sent = [], []
+        self._report, self.on_job = report, on_job
+        self.seen = time.time()
+
+    def report(self, machine):
+        return (self.seen, self._report()) if self._report else None
+
+    def send(self, machine, item):
+        self.sent.append(item)
+        if item.get("kind") == "job" and self.on_job:
+            self.on_job(item)
+
+    def take(self, machine):
+        out, self.inbox[:] = list(self.inbox), []
+        return out
+
+
+def local_report():
+    """What a machine reports, built from batch_queue.LocalPC's readings (which the tests stand in for)."""
+    import batch_queue as bq
+    r = bq.LocalPC().report(True)
+    return dict(r, mem=list(r["mem"]) if r.get("mem") else None, cloud_free=9, running=[])
+
+
+class RoutingOnARemotePC(td.DispatchRouting):
+    """Every routing test of step 1, with this PC's lanes behind RemotePC: the same jobs start on the same lanes.
+    The machine end records each start (as the tests' stand-in for _spawn does)."""
+
+    def one_pass(self, *a, **kw):
+        bq = self.bq
+        real = bq.dispatch
+
+        def on_job(item):
+            p = item["payload"]
+            bq._spawn(p["job_id"], p["where"], p["model"], p["think"])
+        link = Link(local_report, on_job)
+        with mock.patch.object(bq, "dispatch", lambda: real(hl.RemotePC(MACHINE, link))):
+            return super().one_pass(*a, **kw)
+
+    def test_a_job_that_prefers_lemonade_is_held_for_a_turn(self):
+        """The one difference, by design: a PC on another machine takes no Lemonade turn yet, so a job that would
+        wait for one runs on Strata at once."""
+        self.waiting(1, task="chat", fits={"lemonade-gemma4-e4b-it-nothink": False}, fallback={"iq3s": False},
+                     lemonade_gain=2.2)
+        started, turns = self.one_pass()
+        self.assertEqual((self.lane(started, 1), turns), ("strata", []))
+
+    def test_a_pc_behind_the_boundary_gets_its_lanes_and_nothing_else(self):
+        pass                                     # step 1's own boundary test: it brings its own PC
+
+
+class HubLanes(unittest.TestCase):
+    setUp = td.DispatchRouting.setUp
+    tearDown = td.DispatchRouting.tearDown
+    settings = td.DispatchRouting.settings
+
+    def job(self, n=1, **kw):
+        return td.DispatchRouting.waiting(self, n, **kw)
+
+    def machine_runs_it(self, answer=("an answer", "m-used")):
+        """A machine end that runs the job at once with run_given (the model call stood in) and queues what it
+        sends for the hub."""
+        bq = self.bq
+
+        def on_job(item):
+            a = item["attempt"]
+            with mock.patch.object(bq, "run_strata", lambda *x, **k: answer), \
+                    mock.patch.object(bq, "write_note", lambda *x, **k: {"note": "the note", "by": "m"}):
+                bq.run_given(item["payload"], lambda m: link.inbox.append({"attempt": a, "msg": m}), own_process=True)
+            link.inbox.append({"attempt": a, "end": 0})
+        link = Link(lambda: {"state": {"server": "strata", "model_id": td.STRATA}, "gate_busy": False,
+                             "cloud_free": 1, "running": []}, on_job)
+        return link
+
+    # ------------------------------------------------------------------ a whole run
+
+    def test_a_job_runs_on_the_machine_and_its_answer_lands_here(self):
+        link = self.machine_runs_it()
+        pc = hl.RemotePC(MACHINE, link)
+        j = self.job(1)
+        run = pc.start(j["id"], "strata", td.STRATA)
+        self.assertEqual(self.bq.load(j["id"])["status"], "running")     # nothing applied before the next pass
+        self.assertIsNone(run.poll())
+        pc.report(True)
+        j = self.bq.load(j["id"])
+        self.assertEqual((j["status"], j["answer"], j["handoff"]["note"], j["remote"]), ("done", "an answer", "the note", None))
+        self.assertEqual(run.poll(), 0)
+        sent = link.sent[0]["payload"]
+        self.assertEqual((sent["where"], sent["model"], sent["jobs"][0]["prompt"]), ("strata", td.STRATA, "Summarise: x"))
+
+    def test_other_jobs_travel_only_as_the_fields_a_run_needs(self):
+        self.job(2, status="running", prompt="someone else's private text", cloud_live={"model": "nvidia/x"})
+        link = Link(lambda: {"running": []})
+        pc = hl.RemotePC(MACHINE, link)
+        j = self.job(1)
+        pc.start(j["id"], "nvidia")
+        others = [x for x in link.sent[0]["payload"]["jobs"] if x["id"] != j["id"]]
+        self.assertEqual(others, [{"id": f"{2:012x}", "status": "running", "created": others[0]["created"],
+                                   "cloud_live": {"model": "nvidia/x"}}])
+
+    def test_a_follow_up_takes_its_earlier_job_along(self):
+        first = self.job(1, status="done", answer="first answer", handoff={"note": "n"})
+        link = Link(lambda: {"running": []})
+        nxt = self.job(2, continue_from=first["id"])
+        hl.RemotePC(MACHINE, link).start(nxt["id"], "strata", td.STRATA)
+        self.assertEqual([x["id"] for x in link.sent[0]["payload"]["jobs"]], [nxt["id"], first["id"]])
+
+    # ------------------------------------------------------- what is accepted
+
+    def started(self):
+        link = Link(lambda: {"running": []})
+        pc = hl.RemotePC(MACHINE, link)
+        j = self.job(1)
+        pc.start(j["id"], "strata", td.STRATA)
+        return pc, j["id"], link.sent[0]["attempt"]
+
+    def test_only_the_fields_a_run_writes_are_taken(self):
+        pc, jid, a = self.started()
+        r = pc.receive({"attempt": a, "msg": {"update": {"id": jid, "answer": "x", "prompt": "rewritten", "who": "me",
+                                                         "cloud_ok": True, "pid": 4242}}})
+        j = self.bq.load(jid)
+        self.assertEqual((r, j["answer"], j["prompt"], j["who"], j["cloud_ok"], j.get("pid")),
+                         ("applied", "x", "Summarise: x", "unit", False, None))
+
+    def test_changes_for_another_job_or_attempt_or_after_the_end_are_dropped(self):
+        pc, jid, a = self.started()
+        other = self.job(2)
+        self.assertEqual(pc.receive({"attempt": a, "msg": {"update": {"id": other["id"], "status": "done"}}}), "dropped")
+        self.assertEqual(pc.receive({"attempt": "f" * 16, "msg": {"update": {"id": jid, "status": "done"}}}), "dropped")
+        self.assertEqual(pc.receive({"attempt": a, "msg": {"update": {"id": jid, "status": "odd"}}}), "dropped")
+        self.assertEqual(pc.receive({"attempt": a, "msg": {"notice": {"kind": "made-up", "model": "m"}}}), "dropped")
+        pc.receive({"attempt": a, "end": 0})
+        self.assertEqual(pc.receive({"attempt": a, "msg": {"update": {"id": jid, "answer": "late"}}}), "dropped")
+        self.assertEqual(self.bq.load(other["id"])["status"], "waiting")
+        self.assertNotIn("late", str(self.bq.load(jid).get("answer")))
+
+    def test_an_end_without_an_answer_puts_the_job_back(self):
+        pc, jid, a = self.started()
+        pc.receive({"attempt": a, "end": -9})
+        j = self.bq.load(jid)
+        self.assertEqual((j["status"], j["tries"], j["remote"]), ("waiting", 1, None))
+        self.assertIn("ended without an answer", j["last_retry"])
+
+    def test_a_refusal_puts_the_job_back_with_a_pause(self):
+        pc, jid, a = self.started()
+        self.assertEqual(pc.receive({"attempt": a, "msg": {"refused": "this PC's lane is off here"}}), "refused")
+        j = self.bq.load(jid)
+        self.assertEqual((j["status"], j["remote"]), ("waiting", None))
+        self.assertGreater(j["not_before"], time.time() + 60)
+
+    def test_every_field_a_run_can_write_is_known(self):
+        """Read from the code: each keyword of every update() reachable from _run is in RUN_FIELDS, so a new field
+        fails here, not silently on the hub."""
+        src = open(os.path.join(ROOT, "batch_queue.py")).read()
+        funcs = {n.name: n for n in ast.walk(ast.parse(src)) if isinstance(n, ast.FunctionDef)}
+        seen, todo, keys = set(), ["_run"], set()
+        while todo:
+            f = todo.pop()
+            if f in seen or f not in funcs:
+                continue
+            seen.add(f)
+            for n in ast.walk(funcs[f]):
+                if isinstance(n, ast.Call) and isinstance(n.func, ast.Name):
+                    todo.append(n.func.id)
+                    if n.func.id == "update":
+                        keys |= {k.arg for k in n.keywords if k.arg}
+        self.assertGreater(len(seen), 50)
+        self.assertEqual(sorted(keys - {"pid"} - hl.RUN_FIELDS), [])
+        self.assertEqual(sorted(hl.RUN_FIELDS - keys), ["override"])      # from _unpin(), passed as **
+
+    # ------------------------------------------------------------- leases
+
+    def test_a_machine_that_stops_reporting_loses_its_jobs(self):
+        pc, jid, a = self.started()
+        self.assertTrue(self.bq.remote_alive(self.bq.load(jid)))          # just started
+        pc.link.seen = time.time() - 120                                   # no report for two minutes
+        self.bq.update(jid, started=time.time() - 120)
+        pc.started[a] -= 120
+        self.assertEqual(pc.report(True), hl.DOWN)
+        j = self.bq.load(jid)
+        self.assertEqual((j["status"], j["remote"]), ("waiting", None))
+        self.assertIn("stopped reporting", j["last_retry"])
+        self.assertEqual(pc.receive({"attempt": a, "msg": {"update": {"id": jid, "status": "done"}}}), "dropped")
+
+    def test_a_job_running_elsewhere_isnt_taken_for_dead_here(self):
+        pc, jid, a = self.started()
+        self.bq.update(jid, started=time.time() - 120)
+        pc.link._report = lambda: {"running": [a]}
+        pc.report(True)                                                    # records the machine's report on disk
+        self.assertEqual(self.bq._settle(self.bq.load(jid))["status"], "running")   # any process, e.g. the dashboard
+        self.bq.save_machine_seen(MACHINE, time.time() - 120, [a])          # gone quiet
+        self.assertEqual(self.bq._settle(self.bq.load(jid))["status"], "waiting")
+
+    # ------------------------------------------------------------------ cancel
+
+    def test_a_cancel_reaches_the_machine_once(self):
+        pc, jid, a = self.started()
+        self.bq.cancel(jid)
+        pc.tidy()
+        pc.tidy()
+        self.assertEqual([x for x in pc.link.sent if x.get("kind") == "cancel"], [{"kind": "cancel", "attempt": a}])
+
+    # ---------------------------------------------------------- the report
+
+    def test_a_report_is_cleaned_and_takes_no_turns(self):
+        link = Link(lambda: {"state": {"server": "strata", "model_id": "m", "evil": object.__name__}, "gate_busy": "no",
+                             "mem": ["x", 1], "last_turn": {"ended": "soon"}, "turns": True, "cloud_free": -3,
+                             "running": ["abc", 5]})
+        r = hl.RemotePC(MACHINE, link).report(True)
+        self.assertEqual(r, {"state": {"server": "strata", "model_id": "m"}, "gate_busy": True, "mem": None,
+                             "last_turn": {}, "turns": False, "cloud_free": 0})
+
+    def test_a_remote_pcs_cloud_room_limits_the_cloud_lane(self):
+        self.settings(pc=False, cloud_parallel=4)
+        for n in (1, 2, 3):
+            self.job(n, cloud_ok=True, fits={})
+        link = Link(lambda: {"cloud_free": 2, "running": []})
+        bq, real = self.bq, self.bq.dispatch
+        with mock.patch.object(bq, "dispatch", lambda: real(hl.RemotePC(MACHINE, link))):
+            td.DispatchRouting.one_pass(self, strata=None)
+        self.assertEqual([x["payload"]["where"] for x in link.sent if x.get("kind") == "job"], ["nvidia", "nvidia"])
+
+
+class TheMachineEnd(unittest.TestCase):
+    setUp = td.DispatchRouting.setUp
+    tearDown = td.DispatchRouting.tearDown
+    settings = td.DispatchRouting.settings
+
+    def wait_end(self, got, attempt, timeout=30):
+        t = time.time() + timeout
+        while time.time() < t and not any(m.get("end") is not None and m["attempt"] == attempt for m in got):
+            time.sleep(0.05)
+        return [m for m in got if m["attempt"] == attempt]
+
+    def test_off_by_default(self):
+        got = []
+        with mock.patch.dict(os.environ, {"MR_HUB_LANES": ""}):
+            os.environ.pop("MR_HUB_LANES")
+            rw.HubRunner(got.append).handle({"kind": "job", "attempt": "a" * 16, "payload": {"job_id": "x"}})
+        self.assertEqual(got, [{"attempt": "a" * 16, "msg": {"refused": rw.HUB_LANES_OFF}},
+                               {"attempt": "a" * 16, "end": 0}])
+
+    def test_a_job_runs_in_a_process_of_its_own_and_ends_with_its_exit(self):
+        got = []
+        job = {"id": "b" * 12, "status": "running", "prompt": "x", "files": [], "images": []}
+        with mock.patch.dict(os.environ, {"MR_HUB_LANES": "on"}):
+            rw.HubRunner(got.append).handle({"kind": "job", "attempt": "c" * 16, "payload": {
+                "job_id": job["id"], "where": "nvidia", "jobs": [job], "settings": {}}})
+        self.assertEqual(self.wait_end(got, "c" * 16), [{"attempt": "c" * 16, "msg": {"refused": "the cloud needs cloud_ok"}},
+                                                        {"attempt": "c" * 16, "end": 0}])
+
+    def test_cancel_stops_the_run(self):
+        got = []
+        runner = rw.HubRunner(got.append, argv=[sys.executable, "-I", "-c", "import time; time.sleep(60)"])
+        with mock.patch.dict(os.environ, {"MR_HUB_LANES": "on"}):
+            runner.handle({"kind": "job", "attempt": "d" * 16, "payload": {"where": "strata"}})
+        self.assertEqual((runner.running(), runner.running_on("strata")), (["d" * 16], 1))
+        runner.handle({"kind": "cancel", "attempt": "d" * 16})
+        msgs = self.wait_end(got, "d" * 16)
+        self.assertLess(msgs[-1]["end"], 0)                    # stopped by a signal
+        self.assertEqual(runner.running(), [])
+
+    def test_odd_items_are_ignored(self):
+        got = []
+        runner = rw.HubRunner(got.append)
+        for item in ({"kind": "job", "attempt": "../x", "payload": {}}, {"kind": "job", "attempt": "e" * 16},
+                     {"kind": "run", "attempt": "e" * 16, "payload": {}}, {"attempt": 5}):
+            runner.handle(item)
+        self.assertEqual((got, runner.running()), ([], []))
+
+    def test_the_report_counts_this_machines_own_switches(self):
+        runner = rw.HubRunner(lambda m: None)
+        with mock.patch.object(self.bq, "gate", lambda: mock.Mock(status=lambda: {"gate": None})), \
+                mock.patch.object(self.mr, "live_state", lambda timeout=3: {"server": "strata", "model_id": "m"}), \
+                mock.patch.object(self.bq, "mem_pressure", lambda: (1.0, 2.0)):
+            self.settings(cloud_parallel=3, local_only=False)
+            r = rw.machine_report(runner)
+            self.assertEqual((r["turns"], r["cloud_free"], r["running"], r["state"]["model_id"], r["mem"]),
+                             (False, 3, [], "m", [1.0, 2.0]))
+            json.dumps(r)                                          # plain data
+            self.settings(local_only=True)
+            self.assertEqual(rw.machine_report(runner)["cloud_free"], 0)
+
+    def test_the_worker_never_runs_a_hub_job_on_its_own_threads(self):
+        src = open(os.path.join(ROOT, "remote_worker.py")).read()
+        self.assertNotIn("run_given(", src)
+        self.assertIn('"_run_given"', src)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -317,17 +317,55 @@ def keep_draft(job, note):
                   handoff=plain_note(job, d.get("answer") or "", ro, why="the first draft was kept"))
 
 
+MACHINE_LEASE_S = 30     # a machine that hasn't reported for this long has lost the jobs it was running for the hub
+
+
+def _machine_path(name):
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,59}", str(name or "")):
+        raise ValueError("a machine name is 1 to 60 letters, digits, dots, dashes or underscores")
+    return os.path.join(jobs_dir(), "machines", f"{name}.json")
+
+
+def save_machine_seen(name, seen, running):
+    """The hub's record of a machine's last report (when, and the attempts it was running), for remote_alive in
+    every process. Written by the hub's dispatcher (hub_lanes.RemotePC), whole or not at all."""
+    path = _machine_path(name)
+    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), suffix=".tmp")
+    with os.fdopen(fd, "w") as f:
+        json.dump({"seen": seen, "running": sorted(running)}, f)
+    os.replace(tmp, path)
+
+
+def remote_alive(job, now=None):
+    """Whether a job the hub started on another machine (job["remote"]: machine and attempt) is still running
+    there: that machine reported within MACHINE_LEASE_S and listed the attempt (or it started under 30 s ago)."""
+    r = job.get("remote")
+    if not isinstance(r, dict) or not r.get("attempt"):
+        return False
+    now = now or time.time()
+    if now - (job.get("started") or 0) < 30:
+        return True
+    try:
+        with open(_machine_path(r.get("machine"))) as f:
+            m = json.load(f)
+    except (OSError, ValueError):
+        return False
+    return now - (m.get("seen") or 0) < MACHINE_LEASE_S and r["attempt"] in (m.get("running") or [])
+
+
 def _settle(job):
     """A running job whose worker died goes back to waiting (or fails after MAX_TRIES); an old one expires."""
     now = time.time()
     # started may be missing, or null in a hand-edited or older job file
     starting = job.get("pid") is None and now - (job.get("started") or 0) < 30
-    if job.get("status") == "running" and not starting and not _alive(job.get("pid")):
+    if job.get("status") == "running" and not starting and not _alive(job.get("pid")) and not remote_alive(job):
         tries = job.get("tries", 0) + 1
         job = update(job["id"], status="waiting" if tries < MAX_TRIES else "failed", tries=tries, pid=None,
                      error=None if tries < MAX_TRIES else "the worker stopped without an answer",
                      **({} if tries < MAX_TRIES else {"finished": now}))
-    if job.get("status") == "done" and job.get("handoff_pending") and not _alive(job.get("pid")):
+    if job.get("status") == "done" and job.get("handoff_pending") and not _alive(job.get("pid")) \
+            and not remote_alive(job):
         job = update(job["id"], handoff=plain_note(job, job.get("answer") or "", why="the worker stopped"),
                      handoff_pending=False)
     d = job.get("draft")
@@ -2004,6 +2042,9 @@ def dispatch(pc=None):
                      if j.get("status") == "running" and (j.get("ran_on") or {}).get("server") == "provider"}
         rep = pc.report(bool(waiting))
         state, last = rep["state"], rep["last_turn"]
+        # A PC on another machine (hub_lanes.RemotePC) says whether it takes Lemonade turns and how many more cloud
+        # jobs it takes now (its keys, its limit, its own queue's jobs counted); this PC's own report leaves both out.
+        turns, cloud_room = rep.get("turns", True), rep.get("cloud_free")
         if waiting:
             key = mr.loaded_key(state.get("model_id"), policy) if state.get("server") == "strata" else None
             was = short and key == short_key
@@ -2020,7 +2061,7 @@ def dispatch(pc=None):
         gate_busy = rep["gate_busy"]
         idle_since = None if (busy_local or gate_busy) else (idle_since or now)
         t = turn_settings(policy)
-        if qs["pc"] and not busy_local and waiting:
+        if qs["pc"] and not busy_local and waiting and turns:
             plan = lemonade_plan(jobs, state, policy, now, idle_for=now - idle_since if idle_since else 0, last=last)
             if plan:
                 local = pc.start_turn(plan)
@@ -2069,7 +2110,7 @@ def dispatch(pc=None):
                 if busy_nas or not nas_loaded or job.get("not_before", 0) > now:
                     return False
                 waited = now - job.get("created", now)
-                hold = (state.get("server") == "strata" and not job.get("lemonade_skipped") and waited < t["collect_s"]
+                hold = (turns and state.get("server") == "strata" and not job.get("lemonade_skipped") and waited < t["collect_s"]
                         and now - (last.get("ended") or 0) >= t["min_gap_s"])
                 name = runnable_on_ollama(job, nas_loaded, policy, fallback=not hold)
                 if not name or held_back(weak, "ollama", name, job, qs, policy) or same_as_draft(job, "ollama", name, now):
@@ -2089,7 +2130,7 @@ def dispatch(pc=None):
                 # Hold a Lemonade-preferring job up to collect_s for a batch to form, but only while a turn could
                 # happen at all (Strata has the model and no turn is on its way out); otherwise run it now.
                 waited = now - job.get("created", now)
-                hold_for_turn = (state.get("server") == "strata" and not job.get("lemonade_skipped")
+                hold_for_turn = (turns and state.get("server") == "strata" and not job.get("lemonade_skipped")
                                  and waited < t["collect_s"]
                                  and now - (last.get("ended") or 0) >= t["min_gap_s"])
                 here = runnable_here(job, state, policy, fallback=not hold_for_turn)
@@ -2102,13 +2143,14 @@ def dispatch(pc=None):
             if not past and to_provider():
                 continue
             if job.get("cloud_ok") and not job.get("images") and not job.get("tools") and not job.get("cloud_given_up") \
-                    and cloud_busy < cloud_cap(qs) \
+                    and cloud_busy < cloud_cap(qs) and (cloud_room is None or cloud_room > 0) \
                     and job.get("cloud_not_before", 0) <= now and (
                     job.get("fits") == {} or job.get("local_all_off") or now - job.get("created", now) >= qs["cloud_after"]
                     or spill_ready(job, waiting, qs, now) or skip_pc) \
                     and cloud_models(job.get("task"), policy, qs, job):
                 cloud.append(pc.start(job["id"], "nvidia"))          # omp and the cloud keys live on the PC
                 cloud_busy += 1
+                cloud_room = None if cloud_room is None else cloud_room - 1
                 continue
             wf = waiting_for(job, policy, qs, short, provs)
             if wf != job.get("waiting_for"):
