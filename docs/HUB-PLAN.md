@@ -102,7 +102,7 @@ Each step is its own pull request, tested, and can be rolled back alone.
      reads the home server as if it were the PC: the Strata activity and the PC's readings are hidden there.
    - **Step 3 is built, and reviewed (#151).** The review's fixes, each with a test:
      - a machine's values must be of the kind a run writes, or the whole update is dropped;
-     - only the home machine is served on the machine routes until step 5, with at most 4 calls open at once, and
+     - only the home machine was served on the machine routes until step 5 (#155); each machine has at most 4 calls open at once, and
        the hub closes connections past 64 at once;
      - items are kept only for the machine's live runs, and the incoming spool is capped;
      - a token in both the machines file and the chats file works as neither;
@@ -128,8 +128,14 @@ Each step is its own pull request, tested, and can be rolled back alone.
      self-contained jobs with `file_copies`, and that files, images and tools jobs go to the machine's own queue.
      [HUB-SETUP.md](HUB-SETUP.md) says how to add the hub as a second server (`model-router-hub`). The live check
      (a job through each queue, and one with a file copy) waits for the hub to run.
-5. **More machines.** Any machine on the tailnet can run the client and offer its models (for example the llama.cpp
-   boxes, which today are "added servers").
+5. **More machines (#155, done, off):** any machine on the tailnet can run the client and offer its models (for
+   example the llama.cpp boxes, which today are "added servers"). First cut: a machine besides the GPU PC offers only
+   its added servers, on the provider lane; whatever else it reports is not used. The hub names them
+   `<server>@<machine>`, so two machines' servers never mix, and counts each busy on its own. The report carries a
+   server's id, name, models and context sizes, never its address or key. The hub serves every machine in the
+   machines file, each only its own jobs; only the GPU PC sets the scores. A machine is known once it has reported,
+   at most 16 besides the GPU PC. Later: moving the home server's saved added servers over, and the dashboard's list of
+   machines (#173).
 
 ## Safety and privacy
 

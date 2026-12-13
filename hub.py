@@ -26,7 +26,8 @@ runs until the owner adds this service to the home server stack and sets MR_HUB=
     MR_HUB_MACHINES_FILE        "name token" per line (tokens of 24 characters or more), default /secrets/machines
     MR_HUB_CLIENTS_FILE         chats: "name token [cloud]" per line, default /secrets/hub-clients
     MR_ALLOWED_ORIGINS          browser origins allowed to call /mcp (comma-separated; none by default)
-    MODEL_ROUTER_HUB_MACHINE    the machine whose lanes are "this PC's" (one for now: the GPU PC)
+    MODEL_ROUTER_HUB_MACHINE    the machine whose lanes are "this PC's" (the GPU PC); every other machine in the
+                                machines file offers only its added servers (step 5, #155)
     MODEL_ROUTER_BATCH_DIR      the hub's job folder: the encrypted dataset (#152)
 
 Standard library only. Logs carry names, paths and status codes, never prompts or answers.
@@ -279,8 +280,8 @@ class Handler(fd.Handler):
     server_version = "model-router-hub"
 
     def _machine(self, t0, what):
-        """The calling machine's name from its token, or None (answered). Only the home machine is served for now:
-        more machines come with step 5, each with its own lanes."""
+        """The calling machine's name from its token, or None (answered). Every machine in the machines file is
+        served (step 5, #155); only the home machine sets the lab scores (_machine_post)."""
         got = self.server.machines.client(self._bearer())
         if not got:
             self._log(None, what, 401, t0)
@@ -290,8 +291,8 @@ class Handler(fd.Handler):
             bq._machine_path(got[0])
         except ValueError:
             got = None
-        if not got or got[0] != self.server.home:
-            self._log(got[0] if got else None, what, 403, t0)
+        if not got:
+            self._log(None, what, 403, t0)
             self._send(403)
             return None
         if not self.server.machine_limits.enter(got[0]):
