@@ -21,6 +21,7 @@ import fcntl
 import json
 import math
 import os
+import re
 import secrets
 import sys
 import threading
@@ -119,6 +120,30 @@ def field_ok(name, v):
     return False
 
 
+SERVERS_MAX = 16        # added servers one machine may offer the hub (#155)
+MACHINES_MAX = 16       # machines besides the home one that the hub's dispatcher serves
+_SERVER_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,39}")
+
+
+def _clean_servers(v):
+    """The added servers a machine offers (#155): id, name, models and context sizes only, kept to plain values of
+    the expected kinds. Anything else it sends (an address, a key) is dropped."""
+    out = []
+    for p in (v if isinstance(v, list) else [])[:SERVERS_MAX]:
+        if not isinstance(p, dict) or not isinstance(p.get("id"), str) or not _SERVER_ID.fullmatch(p["id"]):
+            continue
+        models = [m for m in (p.get("models") if isinstance(p.get("models"), list) else [])[:50]
+                  if isinstance(m, str) and bq.prov.MODEL.fullmatch(m)]
+        if not models:
+            continue
+        ctx = p.get("ctx") if isinstance(p.get("ctx"), dict) else {}
+        name = p.get("name") if isinstance(p.get("name"), str) and 0 < len(p["name"]) <= 40 else p["id"]
+        out.append({"id": p["id"], "name": name, "models": models,
+                    "ctx": {m: c for m, c in ctx.items() if m in models and isinstance(c, int)
+                            and not isinstance(c, bool) and 0 < c <= 10_000_000}})
+    return out
+
+
 def _clean_report(r):
     """A machine's report, kept to plain values of the expected kinds (it comes over the network)."""
     st = r.get("state") if isinstance(r.get("state"), dict) else {}
@@ -137,7 +162,61 @@ def _clean_report(r):
             "turns": r.get("turns") is True,         # the machine takes a Lemonade turn now (#156)
             "cloud_free": min(max(0, cf), bq.CLOUD_MAX) if isinstance(cf, int) and not isinstance(cf, bool) else 0,
             "running": [a for a in (r.get("running") if isinstance(r.get("running"), list) else [])
-                        if isinstance(a, str) and len(a) <= 64][:64]}
+                        if isinstance(a, str) and len(a) <= 64][:64],
+            "servers": _clean_servers(r.get("servers"))}
+
+
+class Fleet:
+    """The machines besides the home one (hub step 5, #155). Each offers the hub only its added servers, on the
+    provider lane; whatever else it reports (Strata, Lemonade, turns, the cloud) is not used. A machine is known
+    once hub.py has written a report for it, which it does only for a token in the machines file. One that stops
+    reporting has its servers missing, and its jobs go back to waiting when its lease runs out (RemotePC)."""
+
+    def __init__(self, home, names=None, link=None):
+        self.home, self.pcs = home, {}
+        self._names = names or self.known
+        self._link = link or SpoolLink
+
+    @staticmethod
+    def known():
+        """Machines with a report on file, by name (checked), in order."""
+        folder = os.path.dirname(bq._machine_path("x"))
+        try:
+            files = sorted(os.listdir(folder))
+        except OSError:
+            return []
+        out = []
+        for f in files:
+            name = f[:-len(".report.json")] if f.endswith(".report.json") else None
+            with contextlib.suppress(ValueError):
+                if name:
+                    bq._machine_path(name)
+                    out.append(name)
+        return out
+
+    def servers(self):
+        """One pass: each machine's cancels and changes taken in, its report read; the added servers the live ones
+        offer, as provider entries on the hub. The id is "<server>@<machine>": two machines may use the same id."""
+        for name in self._names():
+            if name != self.home and name not in self.pcs and len(self.pcs) < MACHINES_MAX:
+                self.pcs[name] = RemotePC(name, self._link(name), other=True)
+        out = []
+        for name, pc in self.pcs.items():
+            pc.tidy()
+            pc.report(True)
+            for s in (pc.last or {}).get("servers") or []:
+                out.append({"id": f"{s['id']}@{name}", "name": f"{s['name']} ({name})", "models": s["models"],
+                            "ctx": dict(s["ctx"]), "on": True, "kind": "local", "base_url": "", "machine": name,
+                            "remote_id": s["id"]})
+        return out
+
+    def start(self, server, job_id, model, ran_on):
+        """A job on one of a machine's servers (an entry from servers())."""
+        return self.pcs[server["machine"]].start(job_id, "provider", f"{server['remote_id']}/{model}", False,
+                                                 ran_on=dict(ran_on, machine=server["machine"]))
+
+    def pending(self):
+        return any(pc.pending() for pc in self.pcs.values())
 
 
 class SpoolLink:
@@ -307,9 +386,10 @@ class TurnRun:
 
 
 class RemotePC:
-    def __init__(self, machine, link):
+    def __init__(self, machine, link, other=False):
         bq._machine_path(machine)              # checks the name
         self.machine, self.link = machine, link
+        self.other = other                     # a machine besides the home one: only its added servers are used
         self.attempts = {}                     # attempt -> job id, for attempts started by this dispatcher
         self.lanes = {}                        # attempt -> the lane it was started on
         self.started = {}                      # attempt -> when
@@ -361,7 +441,7 @@ class RemotePC:
                 self._end(attempt, -1, lost=True)
         if self.last is None:
             return dict(DOWN)
-        out = {k: v for k, v in self.last.items() if k != "running"}
+        out = {k: v for k, v in self.last.items() if k not in ("running", "servers")}
         if not waiting:
             out["state"], out["mem"] = {}, None
         return out
@@ -477,6 +557,11 @@ class RemotePC:
                 return "dropped"
             if not all(field_ok(k, v) for k, v in clean.items()):
                 return "dropped"           # a value of the wrong kind: none of the update is applied
+            ro = clean.get("ran_on")
+            if self.other and isinstance(ro, dict) and isinstance(ro.get("provider"), str):
+                # another machine's server, by the hub's name for it: "busy" is counted per server (#155)
+                clean["ran_on"] = dict(ro, provider=ro["provider"].partition("@")[0] + "@" + self.machine,
+                                       machine=self.machine)
             if clean:
                 bq.update(jid, **clean)
             return "applied"

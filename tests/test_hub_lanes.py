@@ -306,6 +306,103 @@ class HubLanes(unittest.TestCase):
         self.assertEqual([x["payload"]["where"] for x in link.sent if x.get("kind") == "job"], ["nvidia", "nvidia"])
 
 
+class MoreMachines(unittest.TestCase):
+    """Hub step 5 (#155): machines besides the home one offer their added servers, and only those."""
+    setUp = td.DispatchRouting.setUp
+    tearDown = td.DispatchRouting.tearDown
+    settings = td.DispatchRouting.settings
+    job = HubLanes.job
+    SERVER = {"id": "lm", "name": "Box LM", "models": ["qwen-small"], "ctx": {"qwen-small": 8192}}
+
+    def box(self, servers=None, seen=None):
+        link = Link(lambda: {"state": {"server": "strata", "model_id": td.STRATA}, "gate_busy": False, "turns": True,
+                             "cloud_free": 5, "running": [], "servers": [self.SERVER] if servers is None else servers})
+        if seen is not None:
+            link.seen = seen
+        return link
+
+    def test_an_offer_is_cleaned(self):
+        bad = [{"id": "lm", "name": "Box LM", "models": ["qwen-small", "bad model", 5], "base_url": "http://192.168.1.50",
+                "key": "k", "ctx": {"qwen-small": True, "x": 5}},
+               {"id": "../x", "models": ["m"]}, {"id": "empty", "models": []}, "x"] + [dict(self.SERVER, id=f"s{n}") for n in range(30)]
+        got = hl._clean_report({"servers": bad})["servers"]
+        self.assertEqual(got[0], {"id": "lm", "name": "Box LM", "models": ["qwen-small"], "ctx": {}})
+        self.assertNotIn("../x", [x["id"] for x in got])
+        self.assertLessEqual(len(got), hl.SERVERS_MAX)
+
+    def test_another_machines_server_takes_a_job_and_nothing_else_goes_there(self):
+        bq = self.bq
+        self.settings(spare=True)
+        self.job(1, task="chat", fits={})                       # nothing local fits: an added server may take it
+        home, box = Link(lambda: {"running": []}), self.box()
+        fleet = hl.Fleet(MACHINE, names=lambda: [MACHINE, "box"], link=lambda name: box)
+        real = bq.dispatch
+        with mock.patch.object(bq, "hub_fleet", lambda pc: fleet), \
+                mock.patch.object(bq, "dispatch", lambda: real(hl.RemotePC(MACHINE, home))):
+            td.DispatchRouting.one_pass(self)
+        self.assertEqual(home.sent, [])                         # its Strata, turns and cloud are not the hub's to use
+        (item,) = box.sent
+        self.assertEqual((item["payload"]["where"], item["payload"]["model"]), ("provider", "lm/qwen-small"))
+        j = bq.load(f"{1:012x}")
+        self.assertEqual((j["status"], j["ran_on"]["provider"], j["ran_on"]["machine"], j["remote"]["machine"]),
+                         ("running", "lm@box", "box", "box"))
+
+    def test_a_server_is_counted_busy_by_its_machine(self):
+        """The machine sends its own id for the server; the hub keeps its own name for it, so two machines with an
+        "lm" are two servers, and a running job keeps the one it is on busy."""
+        bq = self.bq
+        box = self.box()
+        fleet = hl.Fleet(MACHINE, names=lambda: ["box"], link=lambda name: box)
+        (server,) = fleet.servers()
+        j = self.job(1, task="chat")
+        fleet.start(server, j["id"], "qwen-small", {"server": "provider", "provider": server["id"], "model": "qwen-small"})
+        attempt = box.sent[0]["attempt"]
+        box.inbox.append({"attempt": attempt, "msg": {"update": {"id": j["id"], "ran_on": {
+            "server": "provider", "provider": "lm", "model": "qwen-small"}}}})
+        fleet.servers()
+        self.assertEqual(bq.load(j["id"])["ran_on"]["provider"], "lm@box")
+
+    def test_one_machine_cant_touch_anothers_jobs(self):
+        bq = self.bq
+        a_link, b_link = self.box(), self.box()
+        fleet = hl.Fleet(MACHINE, names=lambda: ["box-a", "box-b"], link=lambda n: a_link if n == "box-a" else b_link)
+        server = next(s for s in fleet.servers() if s["machine"] == "box-a")
+        j = self.job(1, task="chat")
+        fleet.start(server, j["id"], "qwen-small", {"server": "provider", "provider": server["id"]})
+        attempt = a_link.sent[0]["attempt"]
+        b_link.inbox += [{"attempt": attempt, "msg": {"update": {"id": j["id"], "status": "done", "answer": "forged"}}},
+                         {"attempt": attempt, "end": 0}]
+        fleet.servers()
+        j = bq.load(j["id"])
+        self.assertEqual((j["status"], j.get("answer")), ("running", None))
+
+    def test_a_quiet_machine_has_its_servers_missing_and_its_jobs_come_back(self):
+        bq = self.bq
+        box = self.box()
+        fleet = hl.Fleet(MACHINE, names=lambda: ["box"], link=lambda name: box)
+        (server,) = fleet.servers()
+        j = self.job(1, task="chat")
+        fleet.start(server, j["id"], "qwen-small", {"server": "provider", "provider": server["id"]})
+        box.seen = time.time() - bq.MACHINE_LEASE_S - 1          # it stopped reporting (turned off)
+        fleet.pcs["box"].seen -= bq.MACHINE_LEASE_S + 1         # its last good report, as long ago
+        fleet.pcs["box"].born -= bq.MACHINE_LEASE_S + 1         # and past the hub's first lease after a start
+        self.assertEqual(fleet.servers(), [])
+        self.assertEqual(bq.load(j["id"])["status"], "waiting")
+        self.assertFalse(fleet.pending())
+
+    def test_machines_are_known_only_from_reports_the_hub_wrote(self):
+        for name in ("box-a", "box-b", "box-c"):
+            hl.SpoolLink(name).put_report({"running": []})
+        folder = os.path.dirname(self.bq._machine_path("x"))
+        open(os.path.join(folder, "bad name.report.json"), "w").close()
+        open(os.path.join(folder, "box-c.json"), "w").close()      # a lease record, not a report
+        self.assertEqual(hl.Fleet.known(), ["box-a", "box-b", "box-c"])
+        with mock.patch.object(hl, "MACHINES_MAX", 1):
+            fleet = hl.Fleet("box-a", link=lambda name: self.box())
+            fleet.servers()
+            self.assertEqual(list(fleet.pcs), ["box-b"])           # the home machine is never one of them
+
+
 class TheMachineEnd(unittest.TestCase):
     setUp = td.DispatchRouting.setUp
     tearDown = td.DispatchRouting.tearDown
@@ -580,6 +677,25 @@ class TheMachineEnd(unittest.TestCase):
         self.assertEqual(run.poll(), 0)
         self.assertIsNone(bq.lemonade_plan([dict(b, fits={"lemonade-gemma4-e4b-it-nothink": False})],
                                            {"server": "strata", "model_id": td.STRATA}, bq._policy()))   # Strata now
+
+    # ------------------------------------------------------------------ more machines (#155)
+
+    def test_this_machine_offers_its_servers_without_addresses(self):
+        server = {"id": "lm", "name": "Box LM", "base_url": "http://192.168.1.50:8080", "key": "k", "on": True,
+                  "kind": "local", "models": ["qwen-small"], "ctx": {"qwen-small": 8192}}
+        runner = rw.HubRunner(lambda m: None)
+        with mock.patch.object(self.bq, "_providers", lambda: [dict(server)]), \
+                mock.patch.object(self.bq, "gate", lambda: mock.Mock(status=lambda: {"gate": None})), \
+                mock.patch.object(self.mr, "live_state", lambda timeout=3: {}), \
+                mock.patch.object(self.bq, "mem_pressure", lambda: None):
+            self.settings(spare=True)
+            self.assertEqual(rw.machine_report(runner)["servers"], [])          # MR_HUB_LANES isn't on
+            with mock.patch.dict(os.environ, {"MR_HUB_LANES": "on"}):
+                self.settings(spare=False)
+                self.assertEqual(rw.machine_report(runner)["servers"], [])      # Spare servers off here
+                self.settings(spare=True)
+                self.assertEqual(rw.machine_report(runner)["servers"],
+                                 [{"id": "lm", "name": "Box LM", "models": ["qwen-small"], "ctx": {"qwen-small": 8192}}])
 
     def test_the_worker_never_runs_a_hub_job_on_its_own_threads(self):
         src = open(os.path.join(ROOT, "remote_worker.py")).read()

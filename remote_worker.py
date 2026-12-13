@@ -223,6 +223,19 @@ def turn_refusal():
     return None
 
 
+def offered_servers():
+    """The added servers this machine offers the hub (#155): those that take queue jobs here, while Spare servers is
+    on here. Id, name, models and context sizes only: never an address or a key."""
+    if not ms.bq.queue_settings().get("spare"):
+        return []
+    out = []
+    for p in ms.bq._providers():
+        if ms.bq.provider_ready(p):
+            out.append({"id": p["id"], "name": str(p.get("name") or p["id"])[:40], "models": list(p["models"])[:50],
+                        "ctx": {m: c for m, c in (p.get("ctx") or {}).items() if m in p["models"]}})
+    return out[:16]
+
+
 def machine_report(runner):
     """What this PC can take for the hub now, as plain data: batch_queue.LocalPC's readings (Strata/Lemonade,
     strata-gate, memory, the last Lemonade turn), whether it takes a Lemonade turn now (#156), the cloud jobs it takes on top of what
@@ -237,7 +250,8 @@ def machine_report(runner):
             "mem": list(rep["mem"]) if rep.get("mem") else None,
             "last_turn": {"ended": (rep.get("last_turn") or {}).get("ended")},
             "turns": hub_lanes_on() and not runner.turn_running() and turn_refusal() is None,
-            "cloud_free": max(0, ms.bq.cloud_cap(own) - busy), "running": runner.running()}
+            "cloud_free": max(0, ms.bq.cloud_cap(own) - busy), "running": runner.running(),
+            "servers": offered_servers() if hub_lanes_on() else []}
 
 
 class HubClient:

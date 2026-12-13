@@ -2227,6 +2227,14 @@ def hub_pc():
     return hub_lanes.RemotePC(name, hub_lanes.SpoolLink(name)) if name else hub_lanes.NoPC()
 
 
+def hub_fleet(pc):
+    """The hub's other machines (hub_lanes.Fleet, #155), or None off the hub."""
+    if os.environ.get("MODEL_ROUTER_HUB", "").strip().lower() != "on":
+        return None
+    import hub_lanes
+    return hub_lanes.Fleet(getattr(pc, "machine", None))
+
+
 def dispatch(pc=None):
     """One per machine. Three lanes, each FIFO among the jobs that fit it:
     - this PC (Strata or Lemonade): one job at a time, through strata-gate (the PC's GPU is shared with other callers);
@@ -2240,6 +2248,7 @@ def dispatch(pc=None):
     if lock is None:
         return 0
     pc = pc or hub_pc()                     # this PC's lanes; everything else runs from here (_spawn)
+    fleet = hub_fleet(pc)                   # on the hub: the other machines' added servers
     local, cloud, nas, provs_run = None, [], None, []
     idle_since = None
     short, short_key = False, None          # Strata's loaded model short of memory (kept between loops: hysteresis)
@@ -2261,7 +2270,7 @@ def dispatch(pc=None):
                 with contextlib.suppress(Exception):
                     _weak[:] = [time.time(), weak_models()]
             weak = _weak[1]            # in the background: a slow server never holds the line up
-        provs = _providers()
+        provs = _providers() + (fleet.servers() if fleet else [])
         jobs = [local_view(j, policy, qs, _cache=lcache, provs=provs) for j in all_jobs()]   # Settings: local order
         waiting = sorted((j for j in jobs if j.get("status") == "waiting"), key=order_of)
         if local is not None and local.poll() is not None:
@@ -2272,7 +2281,8 @@ def dispatch(pc=None):
             nas = None
         provs_run = [w for w in provs_run if w.poll() is None]
         if not waiting and local is None and not cloud and nas is None and not provs_run \
-                and not (hasattr(pc, "pending") and pc.pending()):    # a remote PC still has jobs out: collect them
+                and not (hasattr(pc, "pending") and pc.pending()) \
+                and not (fleet and fleet.pending()):            # a remote PC still has jobs out: collect them
             return 0
         busy_local = local is not None or any(
             j.get("status") == "running" and ((j.get("ran_on") or {}).get("server") in ("strata", "lemonade")
@@ -2325,11 +2335,14 @@ def dispatch(pc=None):
                 if not pick:
                     return False
                 p = next(x for x in provs if x["id"] == pick[0])
-                on_pc = prov.on_this_pc(p["base_url"])
+                on_pc = not p.get("machine") and prov.on_this_pc(p["base_url"])
                 ran_on = {"server": "provider", "provider": pick[0], "name": p["name"], "model": pick[1],
                           "pc_lane": on_pc or None}
-                provs_run.append((pc.start if on_pc else _spawn)(job["id"], "provider", f"{pick[0]}/{pick[1]}", False,
-                                                                 ran_on=ran_on))
+                if p.get("machine"):                # another machine's server: it runs there (#155)
+                    provs_run.append(fleet.start(p, job["id"], pick[1], ran_on))
+                else:
+                    provs_run.append((pc.start if on_pc else _spawn)(job["id"], "provider", f"{pick[0]}/{pick[1]}",
+                                                                     False, ran_on=ran_on))
                 prov_busy.add(pick[0])
                 busy_local = busy_local or on_pc
                 return True

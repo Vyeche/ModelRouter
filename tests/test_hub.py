@@ -406,12 +406,14 @@ class LabScoresOnTheHub(unittest.TestCase):
         with open(hub.lab_path()) as f:
             self.assertEqual(json.load(f)["rows"], self.rows[:1])
 
-    def test_another_machine_never_sets_the_scores(self):
-        self.srv.home = "other-pc"                          # until step 5, only the home machine is served at all
-        for method, path, body in (("POST", "/machine/report", REPORT), ("POST", "/machine/lab", {"rows": []}),
-                                   ("POST", "/machine/up", {"items": []}), ("GET", "/machine/next", None)):
+    def test_another_machine_is_served_but_never_sets_the_scores(self):
+        """Step 5 (#155) lifted "only the home machine is served": any machine in the machines file reports, sends
+        and takes its own items. The scores stay the home machine's alone."""
+        self.srv.home = "other-pc"
+        for method, path, body, code in (("POST", "/machine/report", REPORT, 200), ("POST", "/machine/lab", {"rows": []}, 403),
+                                         ("POST", "/machine/up", {"items": []}, 200), ("GET", "/machine/next", None, 200)):
             with self.subTest(path=path):
-                self.assertEqual(self.call(method, path, body), 403)
+                self.assertEqual(self.call(method, path, body), code)
         self.assertFalse(os.path.exists(hub.lab_path()))
 
     def test_the_hub_starts_with_its_cloud_lane_off(self):
