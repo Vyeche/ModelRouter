@@ -98,7 +98,8 @@ def gate_state():
                         else r.get(k) for k in keep} for r in recent]}
 
 
-_pstat = {}            # provider id -> {"ok", "why", "models", "when"}: the last check, kept in memory
+_pstat = {}            # provider id -> {"ok", "why", "models", "when", "ok_when"}: the last check (and the last one
+#                        that answered, for the Servers page), kept in memory
 _pstat_lock = threading.Lock()
 PROVIDER_CHECK_S = 60
 
@@ -106,7 +107,9 @@ PROVIDER_CHECK_S = 60
 def _check_provider(p):
     ok, ids, why = prov.check(p["base_url"], p.get("api_key"), 5)
     with _pstat_lock:
-        _pstat[p["id"]] = {"ok": ok, "why": why, "models": ids, "when": time.time()}
+        now = time.time()
+        _pstat[p["id"]] = {"ok": ok, "why": why, "models": ids, "when": now,
+                           "ok_when": now if ok else (_pstat.get(p["id"]) or {}).get("ok_when")}
 
 
 def provider_list():
@@ -431,6 +434,8 @@ def nas_state(policy):
         return None
     if time.time() - _nas["t"] > 15:
         _nas.update(t=time.time(), v=mr.ollama_loaded(timeout=2))
+        if _nas["v"] is not None:
+            _nas["ok"] = _nas["t"]                   # the last time it answered (Servers page)
     return {"loaded": _nas["v"], "paused": o.get("paused"), "off": o.get("off"),
             "fits": [n for n in (_nas["v"] or []) if mr.loaded_key(n, policy)],
             "keys": [k for k in (mr.loaded_key(n, policy) for n in (_nas["v"] or [])) if k]}   # lab keys loaded now
@@ -592,6 +597,116 @@ def hub_machine():
             "state": (rep or {}).get("state") or {}}
 
 
+LEMON_WORDS = {"not checked": "off", "idle": "no model", "down": "not running"}
+
+
+def _host(url):
+    return urllib.parse.urlsplit(url or "").netloc
+
+
+def _runtimes(st):
+    """Strata and Lemonade on a GPU PC, from its live state (or its last report on the hub)."""
+    on = st.get("server")
+    return [{"what": "Strata", "state": "loaded" if on == "strata" else "not answering" if on is None else "stopped",
+             "models": [st["model_id"]] if on == "strata" and st.get("model_id") else []},
+            {"what": "Lemonade", "state": "loaded" if on == "lemonade" else
+             LEMON_WORDS.get(st.get("lemonade") or "not checked", st.get("lemonade")),
+             "models": [st["model_id"]] if on == "lemonade" and st.get("model_id") else []}]
+
+
+def _readings(stats):
+    """CPU, memory and graphics cards for a node card, from pc_stats (only for the machine the dashboard runs on)."""
+    if not stats:
+        return None
+    mt, ma = stats.get("mem_total"), stats.get("mem_avail")
+    return {"cpu": stats.get("cpu"), "mem_used": mt - ma if mt and ma is not None else None, "mem_total": mt,
+            "gpus": [{"used": g["used"], "total": g["total"], "busy": g.get("busy")} for g in stats.get("gpus") or []]}
+
+
+def servers_page(st, hub, providers, nas, jobs, stats=None, now=None):
+    """The Servers page (#173): one card per node (a machine), its status (connected or not, last seen, how many jobs
+    run on it now, CPU, memory and graphics cards where this dashboard can read them) and the servers it hosts
+    with their models. Names as set in the settings; addresses only where Settings shows them already; never a key."""
+    import hub_lanes as hl
+    now = now or time.time()
+    running = [j.get("ran_on") or {} for j in jobs if j.get("status") == "running"]
+
+    def busy(match):
+        return sum(1 for r in running if match(r))
+    pc_jobs = lambda r: r.get("server") in ("strata", "lemonade") or bool(r.get("pc_lane"))   # noqa: E731
+    nodes, home = [], (hub or {}).get("machine")
+    own = {"name": "The hub" if hub else "This PC", "kind": "hub" if hub else "pc", "where": "", "connected": True,
+           "seen": None, "note": "Holds the queue and sends jobs out; it runs no model itself." if hub else "",
+           "running": 0 if hub else busy(pc_jobs), "readings": _readings(stats),
+           "hosts": [] if hub else _runtimes(st)}
+    nodes.append(own)
+    if hub:
+        names = hl.Fleet.known()
+        for name in ([home] if home else []) + [n for n in names if n != home][:hl.MACHINES_MAX]:
+            got = None
+            with contextlib.suppress(Exception):
+                got = hl.SpoolLink(name).report(name) if name in names else None
+            rep = hl._clean_report(got[1]) if got and isinstance(got[1], dict) else {}
+            connected = bool(got and now - got[0] < bq.MACHINE_LEASE_S)
+            # A quiet machine's last report isn't how it is now: no Strata state, and its servers aren't offered.
+            hosts = _runtimes(rep.get("state") or {}) if name == home and connected else []
+            for sv in rep.get("servers") or []:
+                hosts.append({"what": sv["name"], "models": sv["models"], "state": "not offered while away"
+                              if not connected else "offered" + (" · shares the PC's lane" if sv.get("pc_lane")
+                                                                  and name == home else "")})
+            nodes.append({"name": name, "kind": "machine", "where": "the GPU PC" if name == home else "",
+                          "connected": connected, "seen": got[0] if got else None,
+                          "running": busy(lambda r, n=name: r.get("machine") == n or (n == home and pc_jobs(r))),
+                          "readings": None, "hosts": hosts,
+                          # Only the GPU PC has Strata; a machine without strata-gate always reports it busy.
+                          "strata_busy": bool(name == home and connected and rep.get("gate_busy")),
+                          "note": "Hasn't reported to the hub yet." if not got else
+                          "" if name == home else "Offers the hub only its added servers."})
+    if nas:
+        up = nas.get("loaded") is not None
+        nodes.append({"name": "Ollama box", "kind": "ollama", "where": _host(mr.OLLAMA), "connected": up,
+                      "seen": _nas["t"] if up else _nas.get("ok"), "note": "", "readings": None,
+                      "running": busy(lambda r: r.get("server") == "ollama"),
+                      "hosts": [{"what": "Ollama", "state": "paused" if nas.get("paused") else "off" if nas.get("off")
+                                 else "loaded" if nas.get("loaded") else "no model", "models": nas.get("loaded") or []}]})
+    hosts = {}
+    for p in providers:
+        if p.get("kind") != "local":
+            continue                        # cloud providers aren't nodes; Settings lists them
+        with _pstat_lock:
+            checked = (_pstat.get(p["id"]) or {}).get("ok_when")       # the last check it answered
+        h = {"what": p.get("name") or p["id"], "state": "switched off" if not p.get("on") else
+             "answering" if p.get("status") else "not answering" if p.get("status") is False else "checking",
+             "models": list(p.get("models") or []), "ok": p.get("status"), "when": checked}
+        if prov.on_this_pc(p.get("base_url") or ""):
+            own["hosts"].append(h)
+            continue
+        where = urllib.parse.urlsplit(p.get("base_url") or "").hostname or "?"
+        hosts.setdefault(where, []).append((p, h))
+    for where, items in hosts.items():
+        oks = [h["ok"] for _, h in items]
+        nodes.append({"name": where, "kind": "host", "where": "", "note": "",
+                      "off": not any(p.get("on") for p, _ in items),
+                      "connected": True if True in oks else False if oks and all(o is False for o in oks) else None,
+                      "seen": max((h["when"] for _, h in items if h["when"]), default=None), "readings": None,
+                      "running": busy(lambda r, ids={p["id"] for p, _ in items}: r.get("server") == "provider"
+                                      and r.get("provider") in ids),
+                      "hosts": [h for _, h in items]})
+    for n in nodes:
+        for h in n["hosts"]:
+            h.pop("ok", None)
+            h.pop("when", None)
+    return nodes
+
+
+def _safe(fn, fallback):
+    """fn(), or fallback if it fails: one page's data never breaks the state every view reads."""
+    try:
+        return fn()
+    except Exception:
+        return fallback
+
+
 def state():
     policy = bq._policy()            # with the cloud models from config.json
     hub = hub_machine()
@@ -640,16 +755,17 @@ def state():
             "cloud_live": j.get("cloud_live") if j.get("status") == "running" else None,
             "prov_live": j.get("prov_live") if j.get("status") == "running" else None,
         })
+    stats_now = pc_stats()          # this machine's own readings: the PC's, or on the hub the hub's (Servers page)
     return {
         "now": time.time(),
         "server": st.get("server"), "model_id": st.get("model_id"), "lemonade": st.get("lemonade"),
         "lemonade_ready": bq.lemonade_ready(jobs, policy) if hasattr(bq, "lemonade_ready") else None,
         "lemonade_turn": bq.last_turn() if hasattr(bq, "last_turn") else {},
         "turn_rule": bq.turn_settings(policy) if hasattr(bq, "turn_settings") else None,
-        "nas": nas_state(policy),
+        "nas": (nas := nas_state(policy)),
         "settings": bq.queue_settings(), "cloud_max": bq.CLOUD_MAX,
         "loaded_key": mr.loaded_key(st.get("model_id"), policy),
-        "providers": provider_list(),
+        "providers": (provs := provider_list()),
         "builtins": builtin_servers(),
         "strata": strata_detail() if not hub and st.get("server") in (None, "strata") else None,
         "detail": st.get("detail"),
@@ -667,7 +783,8 @@ def state():
         "cloud_known": bq.known_cloud_models(policy),
         "cloud_afters": list(bq.CLOUD_AFTERS), "cloud_spills": list(bq.CLOUD_SPILLS),
         "cloud_rounds_choices": list(bq.CLOUD_ROUNDS),
-        "pc": None if hub else pc_stats(),       # on the hub, its own readings aren't the PC's
+        "pc": None if hub else stats_now,       # on the hub, its own readings aren't the PC's
+        "servers_page": _safe(lambda: servers_page(st, hub, provs, nas, jobs, stats=stats_now), []),
         "cloud_record": (rec := bq.cloud_record(policy)),
         "recommend": {t: bq.recommend_chain(t, policy, record=rec) for t in bq.CHAIN_TASKS},
         "chain_own": sorted(t for t in bq.CHAIN_TASKS if t in (policy.get("cloud") or {}) or t in bq.queue_settings()["chains"]),
@@ -1376,6 +1493,12 @@ pre .nh.first { margin-top: 0; }
 .notice .n-head .t { color: var(--muted); font-size: .8rem; white-space: nowrap; }
 .notice .n-model { color: var(--faint); font-size: .78rem; overflow-wrap: anywhere; }
 .notice .n-detail { color: var(--muted); font-size: .84rem; overflow-wrap: anywhere; }
+.srvlist .notice { border-left-color: var(--line); }
+.srvlist .notice.up { border-left-color: var(--ok-line); }
+.srvlist .notice.gone { border-left-color: var(--bad-line); }
+.srvlist .hosts { list-style: none; margin: 4px 0 0; padding: 0; display: grid; gap: 6px; }
+.srvlist .hosts li { display: grid; gap: 2px; font-size: .86rem; }
+.srvlist .hosts .m { color: var(--faint); font-size: .78rem; overflow-wrap: anywhere; }
 .notice .n-fix { font-size: .86rem; display: flex; gap: 12px; flex-wrap: wrap; align-items: baseline; }
 .pop { position: fixed; right: 20px; bottom: 20px; z-index: 50; width: min(380px, calc(100vw - 40px)); padding: 16px;
   border: 1px solid var(--accent); border-radius: 12px; background: var(--panel-2); box-shadow: 0 12px 32px rgba(0,0,0,.45); }
@@ -1532,7 +1655,7 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
 <header class="top"><div class="top-in">
   <a class="brand" href="#" aria-label="Model Router: home"><img src="/favicon.svg" width="26" height="26" alt=""><h1>Model Router</h1></a>
   <nav class="views" aria-label="Views">
-    <a href="#" data-view="queue">Queue<span class="nbadge qbadge" id="qbadge" hidden></span></a><a href="#stats" data-view="stats">Stats</a><a href="#notices" data-view="notices">Notices<span class="nbadge" id="nbadge" hidden></span></a><a href="#settings" data-view="settings">Settings</a><a href="#help" data-view="help">Help</a>
+    <a href="#" data-view="queue">Queue<span class="nbadge qbadge" id="qbadge" hidden></span></a><a href="#stats" data-view="stats">Stats</a><a href="#server-list" data-view="server-list">Servers</a><a href="#notices" data-view="notices">Notices<span class="nbadge" id="nbadge" hidden></span></a><a href="#settings" data-view="settings">Settings</a><a href="#help" data-view="help">Help</a>
   </nav>
   <div class="fresh loading" id="fresh">Loading…</div>
   <div class="servers" id="servers">
@@ -1637,6 +1760,13 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
     </div>
   </section>
   <p class="foot" id="st-foot"></p>
+</main>
+<main id="v-server-list" class="single" hidden>
+  <div class="st-head">
+    <div><h2 class="page">Servers</h2><p class="side">Each machine the queue uses: whether it is connected, what it is
+      doing, and the model servers it hosts. Add or change servers under Settings, Providers.</p></div>
+  </div>
+  <ul class="notices srvlist" id="srvlist"></ul>
 </main>
 <main id="v-notices" class="single" hidden>
   <div class="st-head">
@@ -2619,7 +2749,6 @@ function renderPC() {
   const p = data.pc, box = $("pc-box");
   box.hidden = !p || (!p.mem_total && p.cpu == null && !(p.gpus || []).length && p.cpu_pressure == null && p.mem_pressure == null);
   if (box.hidden) return;
-  const gb = (b) => (b / 2 ** 30).toFixed(b < 10 * 2 ** 30 ? 1 : 0);
   const rows = [];
   if (p.mem_total) { const used = p.mem_total - p.mem_avail, mp = 100 * used / p.mem_total;
     rows.push(["Memory", gb(used) + " of " + gb(p.mem_total) + " GB", mp, mp > 90 ? "bad" : mp > 80 ? "warn" : ""]); }
@@ -2703,7 +2832,7 @@ function alertBanner(msg) { fetchMsg = msg; showBanner(); }
 function actionError(msg) { actMsg = msg; clearTimeout(actTimer); actTimer = setTimeout(() => { actMsg = ""; showBanner(); }, 10000); showBanner(); }
 function fromHash() {
   const [h, q] = location.hash.slice(1).split(/&(.*)/s), p = new URLSearchParams(q || "");
-  if (h === "stats" || h === "help" || h === "notices" || h === "settings") view = h;
+  if (h === "stats" || h === "help" || h === "notices" || h === "settings" || h === "server-list") view = h;
   else { view = "queue"; tab = (h === "finished" || h === "all") ? h : "active";
     filt = {who: (p.get("who") || "").slice(0, 80), status: FILTER_STATUS.includes(p.get("status")) ? p.get("status") : "",
       type: p.get("type") in MODEL_TYPE ? p.get("type") : "", model: (p.get("model") || "").slice(0, 120),
@@ -2732,7 +2861,7 @@ function renderAll(force) {
   const fh = view === "queue" ? filterHash() : "";
   const hash = view !== "queue" ? view : (tab === "active" && !fh ? "" : tab + (fh ? "&" + fh : ""));
   if (location.hash.slice(1) !== hash) history.replaceState(null, "", hash ? "#" + hash : location.pathname + location.search);
-  for (const v of ["queue", "stats", "help", "notices", "settings"]) $("v-" + v).hidden = view !== v;
+  for (const v of ["queue", "stats", "help", "notices", "settings", "server-list"]) $("v-" + v).hidden = view !== v;
   for (const a of document.querySelectorAll(".views a"))
     if (a.dataset.view === view) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
   renderServers();
@@ -2740,6 +2869,7 @@ function renderAll(force) {
   if (view === "queue") { renderLemonReady(); renderToday(); renderTabs(); renderJobs(force); renderSide(); }
   else if (view === "stats") renderStats();
   else if (view === "notices") renderNotices();
+  else if (view === "server-list") renderServerList();
   else if (view === "settings") renderSettings();
   else renderHelp();
   renderNoticeBadge(); renderQueueBadge(); renderPop();
@@ -3242,6 +3372,37 @@ function renderNoticeBadge() {
   b.closest("a").setAttribute("aria-label", unseen ? "Notices, " + unseen + " new" : "Notices");
 }
 let noticesMarked = "";
+const gb = (b) => (b / 2 ** 30).toFixed(b < 10 * 2 ** 30 ? 1 : 0);      // bytes as GB, for readings
+function renderServerList() {
+  // The Servers page (#173): one card per node, with its status and the servers it hosts.
+  const list = $("srvlist"); list.replaceChildren();
+  const nodes = data.servers_page || [];
+  for (const n of nodes) {
+    const state = n.off ? "switched off" : n.connected === true ? "connected" : n.connected === false ? "not connected" : "checking";
+    // Strata is shared: someone else may be using it while the queue runs nothing there.
+    const using = n.kind === "pc" && data.gate ? data.gate.now.filter(q => q.doing === "using" && kindOf(q) !== "batch")
+      .map(q => shortWho(q.who)) : [];             // the queue's own Strata job is counted as running, not as someone else
+    const other = using.length ? "Strata in use by " + using.join(", ") : n.strata_busy ? "Strata in use" : "";
+    const status = [state, n.seen && n.connected !== true ? "last seen " + ago(n.seen) : "",
+      n.connected !== false && !n.off ? (n.running ? n.running + (n.running > 1 ? " jobs" : " job") + " running" : other ? "" : "idle") : "", other];
+    const r = n.readings, read = [];
+    if (r) {
+      if (r.cpu != null) read.push("CPU " + Math.round(r.cpu) + "%");
+      if (r.mem_used != null) read.push("Memory " + gb(r.mem_used) + " of " + gb(r.mem_total) + " GB");
+      (r.gpus || []).forEach((g, i) => read.push((r.gpus.length > 1 ? "GPU " + (i + 1) : "GPU") + " " + gb(g.used) +
+        " of " + gb(g.total) + " GB" + (g.busy != null ? ", " + g.busy + "% busy" : "")));
+    }
+    list.append(el("li", {class: "notice node" + (n.connected === true ? " up" : n.connected === false ? " gone" : "")},
+      el("div", {class: "n-head"}, el("b", {text: n.name}), el("span", {class: "t", text: state})),
+      status.slice(1).some(Boolean) ? el("div", {class: "n-detail", text: status.slice(1).filter(Boolean).join(" · ")}) : null,
+      n.where ? el("div", {class: "mono n-model", text: n.where}) : null,
+      read.length ? el("div", {class: "n-detail", text: read.join(" · ")}) : null,
+      n.note ? el("div", {class: "n-detail", text: n.note}) : null,
+      (n.hosts || []).length ? el("ul", {class: "hosts", "aria-label": "Servers on " + n.name}, ...n.hosts.map(h => el("li", {},
+        el("span", {}, el("b", {text: h.what}), h.state ? " · " + h.state : ""),
+        el("span", {class: "mono m", text: (h.models || []).length ? h.models.join(", ") : "no model"})))) : null));
+  }
+}
 function renderNotices() {
   const list = $("notices"); list.replaceChildren();
   const all = data.notices || [];
