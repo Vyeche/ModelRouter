@@ -1,0 +1,88 @@
+# Setting up the hub on a home server
+
+The hub keeps the queue's jobs on an always-on home server and sends them to the GPU PC, which dials in. It runs as a
+Docker compose stack (for example in Portainer), beside the front door. See [HUB-PLAN.md](HUB-PLAN.md) for why
+and how it works.
+
+Nothing here is switched on by the repo itself: the hub runs only with `MR_HUB=on`, and switching it on needs the
+owner's yes. Use your own values where this guide shows `<placeholders>`.
+
+## 1. An encrypted dataset for the jobs
+
+Prompts and answers can be private, so the hub's jobs get a place of their own. In the home server's web page:
+
+1. Create a dataset only for the hub's jobs, with **encryption on**.
+2. Add a **snapshot task** for it (for example hourly, kept for two weeks).
+3. Make it owned by the user the stack runs as: a numeric `uid:gid`, not root. Set its mode to **700**.
+4. Mount it in the hub's services only, never in another app.
+
+The hub keeps its jobs, settings, notices and the machines' reports (`machines/`) there.
+
+## 2. The secrets
+
+A folder of its own, mounted **read-only** at `/secrets`. You make each file; never commit one or paste it in a
+log. Make a token with:
+
+    python3 -c "import secrets; print(secrets.token_urlsafe(32))"
+
+- `machines`: one line per machine, `<name> <token>`. The home machine's name is also `MODEL_ROUTER_HUB_MACHINE`.
+- `hub-clients`: one line per chat, `<name> <token>`, with ` cloud` at the end for a chat that may allow the cloud.
+- `dashboard-token`: one line of at least 32 characters.
+
+Never use one token in both `machines` and `hub-clients`: the hub then refuses it for both.
+
+## 3. The code
+
+The hub needs the whole repository, not one file. The stack's sync service copies `main` into a `code/` folder,
+mounted read-only in the hub and its dashboard. Both restart by themselves when their code changes.
+
+## 4. The stack's settings
+
+Set these in Portainer, never in the stack file.
+
+- `MR_BIND`: the home server's tailnet address. Publish every port as `"${MR_BIND:?}:<port>:<port>"`, so a missing
+  address stops the deploy instead of opening the port on every network.
+
+**The hub** (`python3 -I /code/hub.py`):
+
+- `MR_HUB=on`
+- `MODEL_ROUTER_HUB_MACHINE=<home machine name>`
+- `MODEL_ROUTER_BATCH_DIR=/jobs`, with the encrypted dataset mounted at `/jobs`
+- `MR_HUB_MACHINES_FILE=/secrets/machines` and `MR_HUB_CLIENTS_FILE=/secrets/hub-clients` (these are the
+  defaults)
+- `MR_HUB_PORT` (default 8181)
+
+**The hub's dashboard** (`python3 -I /code/dashboard.py --port <port>`), a second service with the same image and
+the same `/jobs`:
+
+- `MODEL_ROUTER_HUB=on`, `MODEL_ROUTER_HUB_MACHINE` and `MODEL_ROUTER_BATCH_DIR=/jobs`, as for the hub
+- `MR_DASH_TOKEN_FILE=/secrets/dashboard-token`
+- `MR_DASH_HOSTS=<name>:<port>`: the addresses browsers use for it, comma-separated. Any other is refused.
+- `MR_DASH_BIND=0.0.0.0`: inside the container only; the published port decides who can reach it.
+
+Without all three `MR_DASH_` settings, the dashboard doesn't start.
+
+**Every service:** runs as the dataset's owner (`user: "<uid>:<gid>"`), with `read_only: true`, `cap_drop: [ALL]`
+and `no-new-privileges:true`.
+
+## 5. The PC's side
+
+On the GPU PC, give the worker:
+
+- `MR_HUB_URL`: the hub's address;
+- `MR_HUB_TOKEN_FILE`: a file holding its token from `machines`;
+- `MR_HUB_LANES=on`: only then does it run jobs for the hub.
+
+## 6. Check it
+
+1. `ls -ld` on the dataset shows `drwx------` and the stack's uid.
+2. Send one small job from a chat, and read its result.
+3. The dataset has a snapshot.
+4. The dashboard asks for a sign-in on every address in `MR_DASH_HOSTS`, and refuses any other.
+
+## Good to know
+
+- The hub's cloud lane starts **off**. Turn it on in the hub's settings only if you mean to.
+- Jobs with tools never run from the hub.
+- **Roll back:** set `MR_HUB=off` or stop the stack. The PC's own queue and dashboard work as before, and the hub's
+  jobs stay in the dataset.
