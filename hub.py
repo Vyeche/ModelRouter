@@ -10,12 +10,18 @@ has its own token, and its name comes from the token, never from what it sends:
 
 Everything goes through the spool in the job folder (hub_lanes.SpoolLink), and the queue's own dispatcher runs as
 its own process with MODEL_ROUTER_HUB=on, so it places this PC's lanes on that machine (batch_queue.hub_pc).
-Chats' MCP calls and the dashboard come in later parts of step 3. Nothing here runs until the owner adds this
+
+Chats call the hub's queue at POST /mcp, as they call the front door: the same MCP handling (front_door.Handler),
+the same per-client limits, with a client token from MR_HUB_CLIENTS_FILE ("name token [cloud]" per line). The call is
+answered here, on the hub's own queue, under the rules in remote_calls.py (the GPU PC's worker uses the same ones).
+The dashboard comes in a later part of step 3. Nothing here runs until the owner adds this
 service to the home server stack and sets MR_HUB=on, after the security review (#151).
 
     MR_HUB=on                   required, or it exits at once
     MR_HUB_HOST, MR_HUB_PORT    where it listens (inside the container; the stack publishes the tailnet address)
     MR_HUB_MACHINES_FILE        "name token" per line (tokens of 24 characters or more), default /secrets/machines
+    MR_HUB_CLIENTS_FILE         chats: "name token [cloud]" per line, default /secrets/hub-clients
+    MR_ALLOWED_ORIGINS          browser origins allowed to call /mcp (comma-separated; none by default)
     MODEL_ROUTER_HUB_MACHINE    the machine whose lanes are "this PC's" (one for now: the GPU PC)
     MODEL_ROUTER_BATCH_DIR      the hub's job folder: the encrypted dataset (#152)
 
@@ -33,6 +39,7 @@ sys.path.insert(0, HERE)
 import batch_queue as bq  # noqa: E402
 import front_door as fd  # noqa: E402
 import hub_lanes as hl  # noqa: E402
+import remote_calls as rc  # noqa: E402
 
 MAX_REPORT = 64 << 10       # a machine's report
 MAX_UP = 16 << 20           # what its runs sent since the last call (answers can be long)
@@ -51,6 +58,46 @@ def _item_ok(x):
     return (isinstance(x, dict) and isinstance(x.get("seq"), int) and not isinstance(x.get("seq"), bool)
             and isinstance(x.get("attempt"), str) and 8 <= len(x["attempt"]) <= 64 and x["attempt"].isalnum()
             and (isinstance(x.get("msg"), dict) or (isinstance(x.get("end"), int) and not isinstance(x.get("end"), bool))))
+
+
+class LocalCalls:
+    """front_door.Hub's part that its MCP handling uses (enter, leave, connected, ask), answering each call here on
+    the hub's own queue instead of relaying it to the GPU PC's worker."""
+
+    def __init__(self, call_s=fd.CALL_S):
+        self.limits = fd.Hub()                 # the same per-client and overall limits as the front door
+        self.call_s = call_s
+
+    def enter(self, caller):
+        return self.limits.enter(caller)
+
+    def leave(self, caller):
+        self.limits.leave(caller)
+
+    def connected(self, now=None):
+        return True
+
+    def ask(self, caller, cloud, msg, stop=None):
+        """Run one call on its own thread; wait for it, calling `stop` between waits (SSE keepalives). None if it
+        runs out of time (the front door then answers as it does for a call no one took)."""
+        out, done = [], threading.Event()
+
+        def work():
+            try:
+                out.append(rc.run({"caller": caller, "cloud": cloud, "msg": msg}, hub=True))
+            except Exception as e:             # never leave a caller hanging
+                out.append({"jsonrpc": "2.0", "id": msg.get("id"),
+                            "error": {"code": -32603, "message": f"hub error: {type(e).__name__}"}})
+            finally:
+                done.set()
+        threading.Thread(target=work, daemon=True).start()
+        end = time.time() + self.call_s
+        while not done.wait(timeout=max(0.05, min(fd.KEEPALIVE_S, end - time.time()))):
+            if time.time() >= end:
+                return None
+            if stop:
+                stop()
+        return out[0]
 
 
 class Handler(fd.Handler):
@@ -77,6 +124,8 @@ class Handler(fd.Handler):
         path, _, query = self.path.partition("?")
         if path == "/health":
             return self._send(200, {"ok": True, "hub": True})
+        if path == "/mcp":
+            return self._send(405, extra={"Allow": "POST"})
         if path != "/machine/next":
             return self._send(404)
         name = self._machine(t0, "machine/next")
@@ -99,6 +148,8 @@ class Handler(fd.Handler):
     def do_POST(self):
         t0 = time.time()
         path = self.path.split("?")[0]
+        if path == "/mcp":                     # a chat's call: the front door's handling, answered here
+            return fd.Handler.do_POST(self)
         if path not in ("/machine/report", "/machine/up"):
             return self._send(404)
         name = self._machine(t0, path[1:])
@@ -125,12 +176,14 @@ class Handler(fd.Handler):
         self._send(405)
 
 
-def make_server(host, port, machines_path, next_wait=NEXT_WAIT_S):
+def make_server(host, port, machines_path, next_wait=NEXT_WAIT_S, clients_path=os.devnull, origins=()):
     srv = ThreadingHTTPServer((host, port), Handler)
     srv.daemon_threads = True
     srv.machines = fd.Tokens(machines_path, os.devnull)    # "name token" lines; no worker token here
+    srv.tokens = fd.Tokens(clients_path, os.devnull)       # chats; front_door.Handler reads it as server.tokens
+    srv.hub = LocalCalls()
     srv.next_wait = next_wait
-    srv.origins = set()
+    srv.origins = set(origins)
     last = [0.0]
 
     def kick():
@@ -149,7 +202,9 @@ def main():
     os.environ["MODEL_ROUTER_HUB"] = "on"         # for the dispatcher this starts: this PC's lanes are a machine's
     host = os.environ.get("MR_HUB_HOST", "0.0.0.0")
     port = int(os.environ.get("MR_HUB_PORT", "8181"))
-    srv = make_server(host, port, os.environ.get("MR_HUB_MACHINES_FILE", "/secrets/machines"))
+    srv = make_server(host, port, os.environ.get("MR_HUB_MACHINES_FILE", "/secrets/machines"),
+                      clients_path=os.environ.get("MR_HUB_CLIENTS_FILE", "/secrets/hub-clients"),
+                      origins=[o.strip() for o in (os.environ.get("MR_ALLOWED_ORIGINS") or "").split(",") if o.strip()])
 
     def keep_dispatching():
         while True:

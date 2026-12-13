@@ -26,6 +26,8 @@ import remote_worker as rw  # noqa: E402
 
 MACHINE = "gpu-pc"
 TOKEN = "t" * 32
+CHAT = "c" * 32
+CLOUD_CHAT = "k" * 32
 # The stand-in run: answers the job it is given, as batch_queue's _run_given would, and ends.
 RUN = r'''
 import json, sys, time
@@ -49,7 +51,10 @@ class Hub(unittest.TestCase):
         self.run_py = os.path.join(self.dir, "run.py")
         with open(self.run_py, "w") as f:
             f.write(RUN)
-        self.srv = hub.make_server("127.0.0.1", 0, self.machines, next_wait=1)
+        self.clients = os.path.join(self.dir, "clients")
+        with open(self.clients, "w") as f:
+            f.write(f"laptop {CHAT}\ntrusted {CLOUD_CHAT} cloud\n")
+        self.srv = hub.make_server("127.0.0.1", 0, self.machines, next_wait=1, clients_path=self.clients)
         self.srv.quiet, self.kicks = True, []
         self.srv.kick = lambda: self.kicks.append(1)      # never a real dispatcher in tests
         threading.Thread(target=self.srv.serve_forever, daemon=True).start()
@@ -100,9 +105,9 @@ class Hub(unittest.TestCase):
         self.assertEqual(self.call("POST", "/machine/report", REPORT, token="x" * 32), 401)
         self.assertEqual(self.call("POST", "/machine/report", REPORT, token="tooshort"), 401)   # short tokens never count
         self.assertEqual(self.call("POST", "/machine/report", REPORT, token="b" * 32), 403)    # a name that isn't safe
-        self.assertEqual(self.call("GET", "/mcp"), 404)                                        # none of the door's routes
-        self.assertEqual(self.call("POST", "/mcp", {}), 404)
-        self.assertEqual(self.call("POST", "/worker/reply", {}), 404)
+        self.assertEqual(self.call("POST", "/mcp", {}), 401)              # a machine token isn't a chat's (3b)
+        self.assertEqual(self.call("POST", "/worker/reply", {}), 404)     # none of the door's worker routes
+        self.assertEqual(self.call("GET", "/worker/next"), 404)
         self.assertEqual(self.call("POST", "/machine/report", REPORT), 204)
 
     def test_what_a_machine_sends_is_checked(self):
@@ -276,6 +281,78 @@ class Hub(unittest.TestCase):
             self.assertEqual(os.stat(link.path + suffix).st_mode & 0o077, 0, suffix)
         with self.assertRaises(ValueError):
             hl.SpoolLink("../escape")
+
+
+class ChatsOnTheHub(unittest.TestCase):
+    """Hub plan step 3b: chats call the hub's own queue at /mcp, under the rules the GPU PC's worker uses."""
+    setUp_q, tearDown_q, setUp, tearDown, call = Hub.setUp_q, Hub.tearDown_q, Hub.setUp, Hub.tearDown, Hub.call
+
+    def mcp(self, msg, token=CHAT, stream=False):
+        body = json.dumps(dict({"jsonrpc": "2.0", "id": 7}, **msg)).encode()
+        h = {"Content-Type": "application/json", "Accept": "application/json" + (", text/event-stream" if stream else "")}
+        if token:
+            h["Authorization"] = "Bearer " + token
+        r = urllib.request.Request(self.base + "/mcp", data=body, method="POST", headers=h)
+        try:
+            with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(r, timeout=30) as resp:
+                raw = resp.read().decode()
+                if stream:
+                    raw = [ln[6:] for ln in raw.splitlines() if ln.startswith("data: ")][-1]
+                return resp.status, json.loads(raw)
+        except urllib.error.HTTPError as e:
+            return e.code, None
+
+    def call_tool(self, name, args, **kw):
+        status, reply = self.mcp({"method": "tools/call", "params": {"name": name, "arguments": args}}, **kw)
+        self.assertEqual(status, 200)
+        return reply["result"], reply["result"]["content"][0]["text"]
+
+    def test_only_a_chat_token_gets_in(self):
+        self.assertEqual(self.mcp({"method": "tools/list"}, token=None)[0], 401)
+        self.assertEqual(self.mcp({"method": "tools/list"}, token=TOKEN)[0], 401)     # a machine isn't a chat
+        self.assertEqual(self.call("POST", "/machine/report", REPORT, token=CHAT), 401)  # nor a chat a machine
+        self.assertEqual(self.call("GET", "/mcp"), 405)
+        self.assertEqual(self.mcp({"method": "tools/list"})[0], 200)
+
+    def test_what_a_chat_cant_use_here_isnt_offered(self):
+        _, reply = self.mcp({"method": "tools/list"})
+        submit = next(t for t in reply["result"]["tools"] if t["name"] == "submit")
+        props = submit["inputSchema"]["properties"]
+        for k in ("file_paths", "image_paths", "tools"):
+            self.assertNotIn(k, props)
+        self.assertIn("file_copies", props)
+
+    def test_the_callers_rules_hold_on_the_hub(self):
+        for args, why, token in [({"prompt": "x", "file_paths": ["/etc/hostname"]}, "file_copies", CHAT),
+                                 ({"prompt": "x", "tools": "web"}, "aren't run on the hub", CLOUD_CHAT),
+                                 ({"prompt": "x", "cloud_ok": True}, "cloud_ok isn't allowed", CHAT)]:
+            with self.subTest(why=why):
+                res, text = self.call_tool("submit", args, token=token)
+                self.assertTrue(res.get("isError"))
+                self.assertIn(why, text)
+        self.assertEqual(self.bq.all_jobs(), [])
+
+    def test_a_job_lands_in_the_hubs_queue_under_the_clients_name(self):
+        with mock.patch.object(self.bq, "ensure_dispatcher"):
+            res, text = self.call_tool("submit", {"prompt": "Say hi", "description": "hello",
+                                                  "file_copies": [{"name": "a.txt", "text": "hi"}]}, stream=True)
+        self.assertFalse(res.get("isError"), text)
+        (j,) = self.bq.all_jobs()
+        self.assertEqual((j["who"], j["copies"][0]["name"]), ("laptop", "a.txt"))
+        _, text = self.call_tool("queue", {})
+        self.assertIn(j["id"], text)
+
+    def test_a_cloud_client_may_allow_the_cloud(self):
+        with mock.patch.object(self.bq, "ensure_dispatcher"):
+            res, text = self.call_tool("submit", {"prompt": "x", "description": "a cloud job", "cloud_ok": True},
+                                       token=CLOUD_CHAT)
+        self.assertFalse(res.get("isError"), text)
+        self.assertTrue(self.bq.all_jobs()[0]["cloud_ok"])
+
+    def test_a_call_that_runs_out_of_time_is_answered(self):
+        calls = hub.LocalCalls(call_s=0.3)
+        with mock.patch.object(hub.rc, "run", side_effect=lambda *a, **k: time.sleep(2)):
+            self.assertIsNone(calls.ask("laptop", False, {"id": 1, "method": "tools/list"}))
 
 
 if __name__ == "__main__":

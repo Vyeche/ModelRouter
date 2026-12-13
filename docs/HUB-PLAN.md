@@ -86,8 +86,12 @@ Each step is its own pull request, tested, and can be rolled back alone.
      folder, so prompts stay in the encrypted dataset (#152). A hub with no machine named never reads the home server as if
      it were the PC: its PC lanes are simply down. On the PC, the worker starts the client only with `MR_HUB_URL`
      set, and runs jobs only with `MR_HUB_LANES=on`.
-   - **Still to do in step 3:** chats' MCP calls on the hub (the remote-caller rules, such as names from tokens,
-     no file paths and the cloud per client, shared with the worker so they are kept in one place); the dashboard in
+   - **3b, chats on the hub (done, off):** a chat calls the hub's own queue at `/mcp`, with a token from the hub's
+     clients file, exactly as it calls the front door: the same MCP handling and limits. The rules for callers on
+     other machines (the name from the token, no file paths, the cloud only for clients marked `cloud`) now live in
+     `remote_calls.py`, used by both the hub and the GPU PC's worker. On the hub, tools jobs are refused too, until
+     the owner decides (#157).
+   - **Still to do in step 3:** the dashboard in
      hub mode (status from the machine's report; switches that act on the PC hidden); the hub's lab scores and
      policy (a copy, so `submit` finds a model). Until #159, the hub's cloud lane stays off (its Cloud jobs at once
      set to 0), since the home server isn't signed in to the cloud. Then the security review (#151), and only then the stack
