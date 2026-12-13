@@ -203,18 +203,23 @@ class HubServer(ThreadingHTTPServer):
         """Close connections whose request head is late: shutting the socket down ends the handler's read."""
         while not self.closing.wait(REAP_S):
             now = time.monotonic()
-            with self.heads_lock:
-                late = [c for c, d in self.heads.items() if d <= now]
-                for c in late:
+            with self.heads_lock:       # under the lock: its handler can't close (and its number be reused) meanwhile
+                for c in [c for c, d in self.heads.items() if d <= now]:
                     del self.heads[c]
                     self.reaped.add(c)
-            for c in late:
-                with contextlib.suppress(OSError):
-                    c.shutdown(socket.SHUT_RDWR)
+                    with contextlib.suppress(OSError):
+                        c.shutdown(socket.SHUT_RDWR)
 
     def server_close(self):
         self.closing.set()
         super().server_close()
+
+    def handle_error(self, request, client_address):
+        """A connection the client or the reaper broke off (the parser may answer a cut head) is no error worth a
+        traceback in the log: anyone could fill it that way. Anything else is printed as before."""
+        if isinstance(sys.exc_info()[1], (BrokenPipeError, ConnectionResetError, ConnectionAbortedError)):
+            return
+        super().handle_error(request, client_address)
 
     def process_request(self, request, client_address):
         if not self.slots.acquire(blocking=False):
@@ -356,8 +361,9 @@ class Handler(fd.Handler):
     def do_GET(self):
         t0 = time.time()
         path, _, query = self.path.partition("?")
-        if path == "/health":
-            return self._send(200, {"ok": True, "hub": True})
+        if path == "/health":                  # asked without a sign-in: never keeps the connection (#151)
+            self.close_connection = True
+            return self._send(200, {"ok": True, "hub": True}, extra={"Connection": "close"})
         if path == "/mcp":
             return self._send(405, extra={"Allow": "POST"})
         if path != "/machine/next":

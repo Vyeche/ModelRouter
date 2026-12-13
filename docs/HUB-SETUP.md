@@ -136,6 +136,8 @@ The hub says this to the chat itself, at the start and in its `submit` descripti
 - The hub serves at most 64 connections at once. Each request must send its first line and headers within 10
   seconds, or the hub closes the connection. So idle or very slow connections can't keep others out. Answers that
   take longer, such as a machine waiting for its next job, aren't cut.
+  `/health` answers without a sign-in and then closes the connection. Something on your network that keeps
+  opening new connections can still crowd the hub; that's one reason it listens only on the tailnet.
 - The hub's cloud lane starts **off**. Turned on in the hub's settings, cloud-allowed jobs go to the PC, which runs
   them with its own cloud sign-in and its own limit. The home server holds no cloud key (#159).
 - Jobs with tools never run from the hub.

@@ -3,6 +3,7 @@
 small stand-in script, not a model.
     python3 -I -m unittest discover -s tests -p test_hub.py
 """
+import contextlib
 import json
 import os
 import subprocess
@@ -371,6 +372,62 @@ class Hub(unittest.TestCase):
             finally:
                 srv.shutdown()
                 srv.server_close()
+
+    def test_the_next_request_on_a_kept_connection_is_timed_too(self):
+        """A connection kept open after an answer gets HEAD_S for its next request, and /health never keeps one."""
+        import socket
+        with mock.patch.object(hub, "HEAD_S", 0.5), mock.patch.object(hub, "REAP_S", 0.05):
+            srv = hub.make_server("127.0.0.1", 0, self.machines, next_wait=0.2, clients_path=self.clients,
+                                  home=MACHINE)
+            srv.quiet, srv.kick = True, lambda: None
+            threading.Thread(target=srv.serve_forever, daemon=True).start()
+            try:
+                c = socket.create_connection(srv.server_address, timeout=5)
+                c.sendall(b"GET /health HTTP/1.1\r\nHost: x\r\n\r\n")
+                got = b""
+                while not got.endswith(b"}"):
+                    got += c.recv(1000)
+                self.assertIn(b"Connection: close", got)
+                self.assertEqual(c.recv(100), b"")                       # /health closes at once
+                c.close()
+                h = {"Authorization": "Bearer " + TOKEN}
+                c = socket.create_connection(srv.server_address, timeout=5)
+                c.sendall(("GET /machine/next HTTP/1.1\r\nHost: x\r\n" + "".join(
+                    f"{k}: {v}\r\n" for k, v in h.items()) + "\r\n").encode())
+                got = c.recv(1000)
+                self.assertTrue(got.startswith(b"HTTP/1.1 20"), got[:40])
+                self.assertNotIn(b"Connection: close", got)              # kept open for the next request
+                t0 = time.monotonic()
+                c.settimeout(5)
+                while c.recv(1000):                                      # the rest of the answer, then the close
+                    pass
+                self.assertLess(time.monotonic() - t0, 3)               # closed for the idle next request
+                c.close()
+            finally:
+                srv.shutdown()
+                srv.server_close()
+
+    def test_a_cut_connection_leaves_no_traceback(self):
+        import io
+        import socket
+        with mock.patch.object(hub, "HEAD_S", 0.3), mock.patch.object(hub, "REAP_S", 0.05), \
+                mock.patch.object(sys, "stderr", io.StringIO()) as err:
+            srv = hub.make_server("127.0.0.1", 0, self.machines, home=MACHINE)
+            threading.Thread(target=srv.serve_forever, daemon=True).start()
+            try:
+                for head in (b"GET /health HTTP/1", b"POST /mcp HTTP/1.1\r\nExpect: 100-continue\r\n"):
+                    c = socket.create_connection(srv.server_address, timeout=5)
+                    c.sendall(head)
+                    c.settimeout(3)
+                    with contextlib.suppress(OSError):
+                        while c.recv(1000):
+                            pass
+                    c.close()
+                time.sleep(0.3)
+            finally:
+                srv.shutdown()
+                srv.server_close()
+        self.assertNotIn("Traceback", err.getvalue())
 
     def test_a_cut_off_request_is_never_run(self):
         """The reaper's cut ends the read: what came before it is not taken as a whole request."""
