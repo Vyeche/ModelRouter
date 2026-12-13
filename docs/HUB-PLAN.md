@@ -48,6 +48,15 @@ Each step is its own pull request, tested, and can be rolled back alone.
 2. **The machine side.** The worker on the GPU PC grows from "relay MCP calls" to "report my lanes and run jobs for
    the hub": Strata's loaded model and free memory, whether a Lemonade turn may start, cloud on or off. It runs a job
    with the same code as today and streams back status and the answer.
+   - **2a (done):** a job can run with its store held in memory (`run_given` in `batch_queue.py`): the hub sends
+     the job, the jobs it reads and the settings; every change comes back as plain data, and the machine's own
+     queue files are never touched. The machine still applies its own rules (reviews never local, the cloud only
+     with `cloud_ok` and not under Local only, tools on Strata only) and refuses files for now. Tests run every
+     outcome both ways and expect the same saved job.
+   - **2b (next):** the wire, off by default until the security review: the machine reports its lanes; the hub
+     starts a job with an attempt id and accepts changes only for that attempt and only the fields a run may set;
+     a machine that stops reporting puts its jobs back to waiting, and a late answer is dropped; cancel becomes a
+     message; logs stay free of prompts and answers.
 3. **The hub.** The home server stack runs the queue, the dispatcher and the dashboard from the repo (still Python standard
    library, still synced from Gitea's `main`). The PC's lanes become remote lanes fed by step 2. The Ollama box
    is one of the spare servers (the owner's ask: it is turned on and off with them, not by its own switch), and the
@@ -73,6 +82,15 @@ Each step is its own pull request, tested, and can be rolled back alone.
 
 Each client keeps its local `model-router` (stdio) server until the hub has proven itself. Switching back means
 pointing a client at its local server again; after step 4, also copying new jobs back from the home server.
+
+## Open questions for the owner (before step 2b's wire format is fixed)
+
+- **Files named in a job** (`file_paths`) are read when the job runs, on the machine that runs it. Once chats on
+  the GPU PC send jobs through the hub, either the hub may ask a machine to read any path it names, or files are
+  refused (as they are for other machines' chats today) and the text goes in the prompt. Suggested: refuse, and
+  later let a chat attach file contents when it submits.
+- **"An added server on this PC"** (a provider that shares the PC's lane) means the GPU PC today. On the hub it would
+  mean the home server. Suggested: the GPU PC reports such servers as its own lanes.
 
 ## Decisions (owner, 2026-12-12)
 
