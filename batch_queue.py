@@ -868,7 +868,8 @@ def _settings_path():
 
 def queue_settings():
     """How many jobs each lane may run at once, as set on the dashboard: cloud_parallel (0-CLOUD_MAX; 0 = never
-    the cloud), pc (this PC's lane, Strata and Lemonade, on or off) and ollama (the Ollama box's lane). A value
+    the cloud), pc (this PC's lane, Strata and Lemonade, on or off) and spare (the spare servers, the Ollama box
+    among them). `ollama` is still read and saved for old settings files and undo, but nothing uses it. A value
     that is missing or odd falls back to its default."""
     s = dict(SETTINGS_DEFAULTS)
     try:
@@ -1108,7 +1109,7 @@ def ollama_settings(policy, qs=None):
     if os.environ.get("MODEL_ROUTER_OLLAMA") == "off":     # the tests set this: never send to the real Ollama box
         o["enabled"] = False
     o["paused"] = os.path.exists(os.path.join(os.path.dirname(jobs_dir()), "ollama-paused"))
-    o["off"] = not (qs or queue_settings())["ollama"]   # turned off on the dashboard
+    o["off"] = not (qs or queue_settings())["spare"]    # it is one of the spare servers: their switch turns it on and off
     return o
 
 

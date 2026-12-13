@@ -753,6 +753,10 @@ class BatchUnits(unittest.TestCase):
         open(os.path.join(os.path.dirname(bq.jobs_dir()), "ollama-paused"), "w").close()
         self.assertTrue(bq.ollama_settings(pol)["paused"])
         self.assertFalse(bq.ollama_settings(pol)["enabled"])        # the tests' off switch wins over the policy
+        # the Ollama box is one of the spare servers: their switch turns it on and off; the old own switch does nothing
+        qs = bq.queue_settings()
+        self.assertTrue(bq.ollama_settings(pol, dict(qs, spare=False, ollama=True))["off"])
+        self.assertFalse(bq.ollama_settings(pol, dict(qs, spare=True, ollama=False))["off"])
         STATE["ollama"] = None
 
     def test_added_server_runs_queue_jobs_and_local_only_does_not_block_it(self):

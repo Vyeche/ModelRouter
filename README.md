@@ -305,8 +305,9 @@ The GIF and both screenshots use demo data.
 - **Each job has a description:** one line, in the submitting model's own words, saying what the job is for. The
   MCP `submit` tool requires it; on the CLI it's `--desc`. Without one, the start of the prompt stands in (shown dimmer).
 - **Limits:** how many jobs each place may run at once. The cloud from 0 (off) to 5 (2 by default), this PC
-  (Strata and Lemonade) on or off, and the Ollama box on or off. A change applies to the next job a place starts;
-  jobs already running finish. With this PC off, jobs go to the Ollama box or the cloud (only jobs that allow it),
+  (Strata and Lemonade) on or off, and the spare servers (the Ollama box among them) on or off. A change applies to
+  the next job a place starts; jobs already running finish. With this PC off, jobs go to the spare servers or the
+  cloud (only jobs that allow it),
   or wait until it's back on. Saved in `~/.local/state/model-router/batch/settings.json`. Under it, the cloud
   models in the order they are tried (full names), and a line for any model sitting out after a failure.
 - **Local only (privacy switch):** a "Local only" button in the top bar, on every view. While it's on, nothing goes
@@ -362,8 +363,8 @@ The GIF and both screenshots use demo data.
   is refused. Saved in `config.json` (`"providers"`, owner-only, other keys kept); the key is never shown again or
   sent to the page, and moving a provider to a new address drops its key. Each one is checked every minute
   (Working / Check failed). Every change also goes to Notices.
-- **Spare servers (off by default):** a switch in the top bar, and a row under Limits once one is added. While it's
-  on, every added server on this PC, the home network or Tailscale (LM Studio, a phone running a local model; never
+- **Spare servers (off by default):** a switch in the top bar, and a row under Limits once there is one. The Ollama
+  box is one of them: this switch turns it on and off. While it's on, every added server on this PC, the home network or Tailscale (LM Studio, a phone running a local model; never
   a cloud one) helps the queue like the Ollama box: it takes chat and code jobs when
   nothing local fits them, or when they have waited 1 minute without a start here (at once if it comes before this
   PC's models in the Chat, Code or Default local order, below). One job at a time per server, with the first of its
