@@ -123,6 +123,10 @@ Each step is its own pull request, tested, and can be rolled back alone.
 4. **The hub next to the local queues** (decision 5). Start the hub with its own empty job folder, settings and lab
    scores, and give each chat both: its machine's own queue (local files, the cloud signed in there) and the hub
    (any machine's models, file copies). Nothing is moved; the GPU PC's queue keeps working as it does now.
+   - **Built (#154, off):** the hub tells each chat, at the start and in `submit`'s description, that it takes
+     self-contained jobs with `file_copies`, and that files, images and tools jobs go to the machine's own queue.
+     [HUB-SETUP.md](HUB-SETUP.md) says how to add the hub as a second server (`model-router-hub`). The live check
+     (a job through each queue, and one with a file copy) waits for the hub to run.
 5. **More machines.** Any machine on the tailnet can run the client and offer its models (for example the llama.cpp
    boxes, which today are "added servers").
 

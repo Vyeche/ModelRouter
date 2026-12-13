@@ -34,6 +34,12 @@ TOOLS_REFUSED = ("tools jobs (web search, reading Gitea and the like) aren't run
                  "machine's queue.")
 
 
+HUB_NOTE = ("This is the hub: the queue on the home server, shared by your machines, using whichever machine's models are "
+            "on. Send it self-contained jobs: put any file's text in file_copies (no file paths, images or tools "
+            "here). For a job that needs files on your own machine, images or tools, use your machine's own "
+            "model-router server instead.")
+
+
 def _refusal(mid, text):
     return {"jsonrpc": "2.0", "id": mid, "result": {"content": [{"type": "text", "text": f"Error: {text}"}],
                                                     "isError": True}}
@@ -98,6 +104,13 @@ def run(item, hub=False):
         for t in (reply.get("result") or {}).get("tools", []):
             for k in ("file_paths", "image_paths") + (("tools",) if hub else ()):
                 t.get("inputSchema", {}).get("properties", {}).pop(k, None)
+            if hub and t.get("name") == "submit":          # hub step 4: which of the two queues a job belongs in
+                t["description"] = HUB_NOTE + "\n\n" + t.get("description", "")
+        return reply
+    if hub and msg.get("method") == "initialize":
+        reply = ms.handle(msg)
+        res = (reply or {}).get("result") or {}
+        res["instructions"] = HUB_NOTE + "\n\n" + res.get("instructions", "")
         return reply
     _local.who = _caller(item)
     try:
