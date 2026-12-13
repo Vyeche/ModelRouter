@@ -1771,7 +1771,37 @@ def cloud_slots_used(jobs):
     return sum(1 for j in jobs if j.get("status") == "running" and (j.get("ran_on") or {}).get("server") == "nvidia")
 
 
-def dispatch():
+class LocalPC:
+    """This PC as the dispatcher sees it: what one pass reads from it (report) and how work starts on its lanes
+    (start, start_turn). Its lanes are Strata and Lemonade, the cloud (omp and its keys live here) and added servers
+    on this PC itself. The hub (docs/HUB-PLAN.md) puts a PC on another machine behind the same calls; the Ollama
+    box and added servers on the network stay with the dispatcher."""
+
+    def tidy(self):
+        finish_dead_turn()                 # a Lemonade turn whose process died: put its jobs back, Strata back
+
+    def report(self, waiting):
+        """Everything a pass reads from this PC, as plain data: Strata/Lemonade's state, strata-gate, memory
+        pressure and the last Lemonade turn. With nothing waiting only the gate and the last turn are read."""
+        try:
+            gate_busy = bool(gate().status().get("gate"))
+        except Exception:
+            gate_busy = True
+        return {"state": mr.live_state(timeout=3) if waiting else {}, "gate_busy": gate_busy,
+                "mem": mem_pressure() if waiting else None, "last_turn": last_turn()}
+
+    def start(self, job_id, where, model_id="", think=False, ran_on=None):
+        """A job on one of this PC's lanes; returns something with .poll()."""
+        return _spawn(job_id, where, model_id, think, ran_on=ran_on)
+
+    def start_turn(self, plan):
+        """A Lemonade turn (lemonade_turn) in its own process; returns something with .poll()."""
+        return subprocess.Popen([sys.executable, "-I", os.path.realpath(__file__), "_lemonade_turn", plan["model"]],
+                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                start_new_session=True, env=dict(os.environ, MR_TURN_WHY=plan.get("why") or ""))
+
+
+def dispatch(pc=None):
     """One per machine. Three lanes, each FIFO among the jobs that fit it:
     - this PC (Strata or Lemonade): one job at a time, through strata-gate (the PC's GPU is shared with other callers);
     - the Ollama box: one job at a time, beside the PC lane (its own GPU, so no gate: strata-gate guards the PC only);
@@ -1783,12 +1813,13 @@ def dispatch():
     lock = _lock("dispatcher.lock")
     if lock is None:
         return 0
+    pc = pc or LocalPC()                    # this PC's lanes; everything else runs from here (_spawn)
     local, cloud, nas, provs_run = None, [], None, []
     idle_since = None
     short, short_key = False, None          # Strata's loaded model short of memory (kept between loops: hysteresis)
     while True:
         cleanup()
-        finish_dead_turn()
+        pc.tidy()
         policy = _policy()
         qs = queue_settings()
         lcache = {}
@@ -1822,11 +1853,12 @@ def dispatch():
             for j in jobs)
         prov_busy = {(j.get("ran_on") or {}).get("provider") for j in jobs
                      if j.get("status") == "running" and (j.get("ran_on") or {}).get("server") == "provider"}
-        state = mr.live_state(timeout=3) if waiting else {}
+        rep = pc.report(bool(waiting))
+        state, last = rep["state"], rep["last_turn"]
         if waiting:
             key = mr.loaded_key(state.get("model_id"), policy) if state.get("server") == "strata" else None
             was = short and key == short_key
-            short, short_key = short_of_memory(key, policy, mem_pressure(), was), key
+            short, short_key = short_of_memory(key, policy, rep["mem"], was), key
             if short and not was:
                 notify("memory", key, "Strata's model is short of memory (something else is using it, such as a "
                        "virtual machine): jobs that may use the cloud go there first until it eases")
@@ -1836,19 +1868,13 @@ def dispatch():
                                           for j in jobs)
         nas_loaded = mr.ollama_loaded() if (waiting and not busy_nas and osets["enabled"] and not osets["paused"]
                                             and not osets["off"]) else None
-        try:
-            gate_busy = bool(gate().status().get("gate"))
-        except Exception:
-            gate_busy = True
+        gate_busy = rep["gate_busy"]
         idle_since = None if (busy_local or gate_busy) else (idle_since or now)
         t = turn_settings(policy)
         if qs["pc"] and not busy_local and waiting:
-            plan = lemonade_plan(jobs, state, policy, now, idle_for=now - idle_since if idle_since else 0)
+            plan = lemonade_plan(jobs, state, policy, now, idle_for=now - idle_since if idle_since else 0, last=last)
             if plan:
-                local = subprocess.Popen([sys.executable, "-I", os.path.realpath(__file__), "_lemonade_turn", plan["model"]],
-                                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                         start_new_session=True,
-                                         env=dict(os.environ, MR_TURN_WHY=plan.get("why") or ""))
+                local = pc.start_turn(plan)
                 busy_local = True
         for job in waiting:
             hold = parent_hold(job)
@@ -1866,12 +1892,13 @@ def dispatch():
                 if not pick:
                     return False
                 p = next(x for x in provs if x["id"] == pick[0])
-                pc = prov.on_this_pc(p["base_url"])
-                provs_run.append(_spawn(job["id"], "provider", f"{pick[0]}/{pick[1]}", False,
-                                        ran_on={"server": "provider", "provider": pick[0], "name": p["name"],
-                                                "model": pick[1], "pc_lane": pc or None}))
+                on_pc = prov.on_this_pc(p["base_url"])
+                ran_on = {"server": "provider", "provider": pick[0], "name": p["name"], "model": pick[1],
+                          "pc_lane": on_pc or None}
+                provs_run.append((pc.start if on_pc else _spawn)(job["id"], "provider", f"{pick[0]}/{pick[1]}", False,
+                                                                 ran_on=ran_on))
                 prov_busy.add(pick[0])
-                busy_local = busy_local or pc
+                busy_local = busy_local or on_pc
                 return True
             picked = provider_pick(job, provs)
             gone = provider_gone(job, picked, now)
@@ -1894,7 +1921,7 @@ def dispatch():
                     return False
                 waited = now - job.get("created", now)
                 hold = (state.get("server") == "strata" and not job.get("lemonade_skipped") and waited < t["collect_s"]
-                        and now - (last_turn().get("ended") or 0) >= t["min_gap_s"])
+                        and now - (last.get("ended") or 0) >= t["min_gap_s"])
                 name = runnable_on_ollama(job, nas_loaded, policy, fallback=not hold)
                 if not name or held_back(weak, "ollama", name, job, qs, policy) or same_as_draft(job, "ollama", name, now):
                     return False
@@ -1915,10 +1942,10 @@ def dispatch():
                 waited = now - job.get("created", now)
                 hold_for_turn = (state.get("server") == "strata" and not job.get("lemonade_skipped")
                                  and waited < t["collect_s"]
-                                 and now - (last_turn().get("ended") or 0) >= t["min_gap_s"])
+                                 and now - (last.get("ended") or 0) >= t["min_gap_s"])
                 here = runnable_here(job, state, policy, fallback=not hold_for_turn)
                 if here and not same_as_draft(job, here[0], here[1], now):
-                    local = _spawn(job["id"], here[0], here[1], here[2])
+                    local = pc.start(job["id"], here[0], here[1], here[2])
                     busy_local = True
                     continue
             if not past and to_nas():        # past: marks send it to the cloud, not to a smaller helper
@@ -1931,7 +1958,7 @@ def dispatch():
                     job.get("fits") == {} or job.get("local_all_off") or now - job.get("created", now) >= qs["cloud_after"]
                     or spill_ready(job, waiting, qs, now) or skip_pc) \
                     and cloud_models(job.get("task"), policy, qs, job):
-                cloud.append(_spawn(job["id"], "nvidia"))
+                cloud.append(pc.start(job["id"], "nvidia"))          # omp and the cloud keys live on the PC
                 cloud_busy += 1
                 continue
             wf = waiting_for(job, policy, qs, short, provs)
@@ -3601,7 +3628,7 @@ def _median_run_s(default):
     return runs[len(runs) // 2] if runs else default
 
 
-def lemonade_plan(jobs, state, policy, now=None, idle_for=0):
+def lemonade_plan(jobs, state, policy, now=None, idle_for=0, last=None):
     """Whether to take a Lemonade turn now, from the lab scores and the queue's own stats, or None.
     Jobs that only Lemonade models fit vote for their best one. Go when either
       - batch_min of them wait and Strata has had nothing else to do for idle_s (chosen 2026-12-08: a pure
@@ -3620,7 +3647,7 @@ def lemonade_plan(jobs, state, policy, now=None, idle_for=0):
     restore = (policy["models"].get(lk) or {}).get("switch") or ""
     if not restore.startswith("strata-model "):
         return None                               # can't bring this model back by command: leave it alone
-    if now - (last_turn().get("ended") or 0) < t["min_gap_s"]:
+    if now - ((last_turn() if last is None else last).get("ended") or 0) < t["min_gap_s"]:   # last: the PC's report
         return None
     lemon = [j for j in jobs if j.get("status") == "waiting" and j.get("fits") and not parent_hold(j) and not j.get("tools")
              and not j.get("lemonade_skipped")
