@@ -40,6 +40,7 @@ RUN_FIELDS = frozenset({
     "provider_skipped", "ran_on", "retries", "second_look", "status", "tool_calls"})
 STATUSES = frozenset({"waiting", "running", "done", "failed", "cancelled"})
 NOTICE_KINDS = frozenset({"failed", "limit", "login", "timeout"})   # the kinds a run raises (batch_queue.notify calls)
+TURN_MAX_BYTES = 12 << 20      # one turn's jobs, about: the hub sends replies of up to 16 MB, the PC reads 32
 REFUSED_PAUSE_S = 120      # a job the machine turned down waits this long before that machine is asked again
 # ...on that lane only: the Ollama box and added servers may still take it at once
 PAUSE_FIELD = {"strata": "pc_not_before", "lemonade": "pc_not_before", "nvidia": "cloud_not_before",
@@ -133,7 +134,7 @@ def _clean_report(r):
     cf = r.get("cloud_free")
     return {"state": state, "gate_busy": r.get("gate_busy") is not False, "mem": mem,
             "last_turn": {"ended": ended} if _num(ended) else {},
-            "turns": False,          # first cut: a turn picks jobs from the queue itself (docs/HUB-PLAN.md)
+            "turns": r.get("turns") is True,         # the machine takes a Lemonade turn now (#156)
             "cloud_free": min(max(0, cf), bq.CLOUD_MAX) if isinstance(cf, int) and not isinstance(cf, bool) else 0,
             "running": [a for a in (r.get("running") if isinstance(r.get("running"), list) else [])
                         if isinstance(a, str) and len(a) <= 64][:64]}
@@ -295,6 +296,16 @@ class RemoteRun:
         return self.pc.ended.get(self.attempt)
 
 
+class TurnRun:
+    """What start_turn returns: .poll() is None while any of the turn's jobs is still out, then 0."""
+
+    def __init__(self, pc, attempts, jobs=()):
+        self.pc, self.attempts, self.jobs = pc, attempts, list(jobs)
+
+    def poll(self):
+        return 0 if all(a in self.pc.ended for a in self.attempts) else None
+
+
 class RemotePC:
     def __init__(self, machine, link):
         bq._machine_path(machine)              # checks the name
@@ -364,7 +375,38 @@ class RemotePC:
         return RemoteRun(self, attempt)
 
     def start_turn(self, plan):
-        raise RuntimeError("a PC on another machine takes no Lemonade turns yet (its report says so)")
+        """A Lemonade turn on the machine (#156): the plan's jobs, each held here as running under an attempt of its
+        own, go in one item; the machine runs them as its own turn would and sends each job's changes back, then
+        {"left": why} for any it didn't finish. Returns something with .poll(), done once every job's attempt is."""
+        load_name, now = plan.get("load_name") or plan["model"], time.time()
+        turn, attempts, jobs, ids, size = secrets.token_hex(8), {}, [], set(), 0
+        for jid in plan.get("jobs") or []:
+            if len(attempts) >= bq.TURN_JOBS_MAX:
+                break
+            try:
+                job = bq.load(jid)
+            except ValueError:
+                continue
+            if job.get("status") != "waiting" or job.get("remote"):
+                continue                       # taken or changed since the plan
+            part = self._payload(job, "lemonade", load_name, False)["jobs"]
+            more = sum(len(json.dumps(j)) for j in part if j["id"] not in ids)
+            if attempts and size + more > TURN_MAX_BYTES:
+                break
+            a = secrets.token_hex(8)
+            bq.update(jid, status="running", pid=None, started=now, ran_on={"server": "lemonade", "model": load_name},
+                      remote={"machine": self.machine, "attempt": a})
+            self.attempts[a], self.started[a], self.lanes[a] = jid, now, "lemonade"
+            attempts[jid], size = a, size + more
+            for j in part:
+                if j["id"] not in ids:
+                    jobs.append(j)
+                    ids.add(j["id"])
+        if attempts:
+            self.link.send(self.machine, {"kind": "turn", "attempt": turn, "payload": {
+                "model": plan["model"], "why": str(plan.get("why") or "")[:300], "attempts": attempts, "jobs": jobs,
+                "settings": bq.queue_settings()}})
+        return TurnRun(self, list(attempts.values()), attempts)
 
     def pending(self):
         """Attempts still out on the machine: the dispatcher keeps running to take in their changes."""
@@ -443,6 +485,11 @@ class RemotePC:
                           n.get("until") if isinstance(n.get("until"), (int, float)) else None)
                 return "applied"
             return "dropped"
+        if isinstance(msg.get("left"), str):         # a Lemonade turn ended before finishing it: not a try (#156)
+            if job.get("status") == "running":
+                bq.update(jid, status="waiting", pid=None, ran_on=None, remote=None, lemonade_skipped=True,
+                          last_retry=f"{self.machine}'s Lemonade turn left it: {msg['left'][:200]}")
+            return "left"
         if isinstance(msg.get("refused"), str):
             if job.get("status") == "running":
                 lane = self.lanes.get(attempt) or "strata"

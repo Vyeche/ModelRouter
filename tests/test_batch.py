@@ -3,6 +3,7 @@ port) and a fake omp for the cloud. Nothing real is contacted. Run from the repo
     python3 -I -m unittest tests.test_batch
 Needs strata-gate on PATH (or STRATA_GATE); the gate's lock files go to a temp XDG_RUNTIME_DIR.
 """
+import io
 import json
 import os
 import shutil
@@ -14,6 +15,7 @@ import threading
 import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CLI = os.path.join(ROOT, "model_router.py")
@@ -1255,6 +1257,84 @@ class BatchUnits(unittest.TestCase):
         self.assertEqual(cmds[0], "strata-model stop switch")               # inside the gate switch, not a new one
         self.assertTrue(cmds[-1].startswith("strata-model qwen"))
         self.assertLess(turn["held_s"], 15)                                 # not held until the helper exits
+
+    def _hub_turn(self, jobs, machine_end):
+        """The hub's side (hub_lanes.RemotePC) and the machine's joined in-process: machine_end(payload, out) plays
+        the machine; what it sends waits until the hub's next pass takes it. (the PC, the turn's run, its item)"""
+        import hub_lanes as hl
+        inbox, sent = [], []
+
+        class Link:
+            def report(self, machine):
+                return time.time(), {"running": []}
+
+            def send(self, machine, item):
+                sent.append(item)
+                code = machine_end(item["payload"], inbox.append)
+                inbox.extend({"attempt": a, "end": code} for a in item["payload"]["attempts"].values())
+
+            def take(self, machine):
+                out, inbox[:] = list(inbox), []
+                return out
+        key = next(iter(jobs[0]["fits"]))
+        pc = hl.RemotePC("gpu-pc", Link())
+        run = pc.start_turn({"model": key, "load_name": self.bq._policy()["models"][key]["health_ids"][0],
+                             "jobs": [j["id"] for j in jobs], "why": "a test"})
+        return pc, run, sent[0]
+
+    def test_a_turn_for_the_hub_ends_its_jobs_as_a_local_turn_does(self):
+        """#156: the hub sends the turn; the machine runs it (lemonade_turn on the jobs sent) and puts Strata back."""
+        bq = self.bq
+        self._turn_rig()
+        jobs = self._chat_jobs(2)
+
+        def machine(payload, out):
+            bq.run_given_turn(payload, out, own_process=True)
+            return 0
+        pc, run, _ = self._hub_turn(jobs, machine)
+        self.assertEqual([bq.load(j["id"])["status"] for j in jobs], ["running"] * 2)   # held for the turn
+        pc.report(True)
+        load_name = bq._policy()["models"][next(iter(jobs[0]["fits"]))]["health_ids"][0]
+        for j in jobs:
+            j = bq.load(j["id"])
+            self.assertEqual((j["status"], j["ran_on"]["server"], j["remote"]), ("done", "lemonade", None), j.get("error"))
+            self.assertTrue(j["answer"].startswith("lemonade:" + load_name))
+        self.assertEqual(run.poll(), 0)
+        self.assertEqual((STATE["strata"], STATE["lemonade"]), ("qwen3.8-flash-next-iq3_s", None))   # Strata back
+        self.assertFalse(os.path.exists(bq._marker_path()))
+        turn = bq.last_turn()
+        self.assertEqual((len(turn["ran"]), turn["restored"], turn["why"]), (2, True, "a test"))
+
+    def test_a_turn_for_the_hub_that_is_stopped_puts_its_jobs_back_and_strata_too(self):
+        bq = self.bq
+        self._turn_rig()
+        jobs = self._chat_jobs(2)
+        old_handler, real_run = signal.getsignal(signal.SIGTERM), bq._run
+
+        def killed(job_id, *a, **k):            # the turn gets SIGTERM while running its first job
+            os.kill(os.getpid(), signal.SIGTERM)
+            time.sleep(1)
+
+        def machine(payload, out):
+            out_lines = io.StringIO()
+            bq._run = killed
+            try:
+                with mock.patch.object(bq, "_IN_OWN_PROCESS", False), self.assertRaises(SystemExit):
+                    bq._turn_given_main(io.StringIO(json.dumps(payload) + "\n"), out_lines)
+            finally:
+                bq._run = real_run
+                signal.signal(signal.SIGTERM, old_handler)
+            for line in out_lines.getvalue().splitlines():
+                out(json.loads(line))
+            return -15
+        pc, run, _ = self._hub_turn(jobs, machine)
+        pc.report(True)
+        first, second = (bq.load(j["id"]) for j in jobs)
+        self.assertEqual((first["status"], first["tries"], first["remote"]), ("waiting", 1, None))   # it was running
+        self.assertEqual((second["status"], second.get("tries", 0), second["lemonade_skipped"]), ("waiting", 0, True))
+        self.assertEqual(STATE["strata"], "qwen3.8-flash-next-iq3_s")
+        self.assertFalse(os.path.exists(bq._marker_path()))
+        self.assertEqual(run.poll(), 0)
 
     def test_lemonade_turn_failure_still_puts_strata_back(self):
         bq = self.bq

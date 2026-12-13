@@ -144,20 +144,23 @@ class GivenJob:
     def __init__(self, jobs, settings, send):
         self.jobs = {j["id"]: json.loads(json.dumps(j)) for j in jobs}
         self.settings, self.send = settings, send
+        self.lock = threading.RLock()          # a hub turn's cancels come in on a thread of their own
 
     def load(self, job_id):
-        if job_id not in self.jobs:
-            raise ValueError(f"no such job: {job_id}")
-        return json.loads(json.dumps(self.jobs[job_id]))     # a fresh copy each time, as a file read gives
+        with self.lock:
+            if job_id not in self.jobs:
+                raise ValueError(f"no such job: {job_id}")
+            return json.loads(json.dumps(self.jobs[job_id]))     # a fresh copy each time, as a file read gives
 
     def update(self, job_id, **kw):
-        job = self.load(job_id)
-        if job.get("status") == "cancelled" and kw.get("status") != "cancelled":
+        with self.lock:
+            job = self.load(job_id)
+            if job.get("status") == "cancelled" and kw.get("status") != "cancelled":
+                return job
+            job.update(kw)
+            self.jobs[job_id] = json.loads(json.dumps(job))
+            self.send({"update": json.loads(json.dumps(dict(kw, id=job_id)))})
             return job
-        job.update(kw)
-        self.jobs[job_id] = json.loads(json.dumps(job))
-        self.send({"update": json.loads(json.dumps(dict(kw, id=job_id)))})
-        return job
 
     def notify(self, kind, model, detail="", until=None):
         with contextlib.suppress(Exception):
@@ -213,23 +216,10 @@ def run_given(payload, send, own_process=False):
         return 0
     own, hub = queue_settings(), _settings_from(settings)       # own: read from this machine before the swap
     hub["local_only"] = bool(hub.get("local_only") or own.get("local_only"))    # either side's Local only holds
-    here = None
-    if job.get("image_copies"):
-        # The images came as data with the job (#158): checked again here, whatever the hub checked, and written to
-        # a private folder for this run only. The job's image paths are this machine's for the run; the hub keeps
-        # its own (it takes back only a run's results).
-        try:
-            got = clean_image_copies(job.pop("image_data", None))
-        except ValueError as e:
-            got, bad = [], str(e)
-        else:
-            bad = None
-        if bad or len(got) != len(job["image_copies"]):
-            send({"refused": f"the job's images didn't come with it ({bad or 'missing'})"})
-            return 0
-        _sweep_hub_images()
-        here = tempfile.mkdtemp(prefix=HUB_IMAGES_PREFIX)
-        job["images"] = _save_image_copies(jid, got, here)
+    here, bad = _given_images(job)
+    if bad:
+        send({"refused": bad})
+        return 0
     store = GivenJob(jobs, hub, send)
     _GIVEN, before = store, _GIVEN
     try:
@@ -242,6 +232,121 @@ def run_given(payload, send, own_process=False):
         _GIVEN = before
         if here:
             shutil.rmtree(here, ignore_errors=True)
+
+
+def _given_images(job):
+    """A hub job's image copies (#158), sent as data with it: checked again here, whatever the hub checked, and
+    written to a private folder for this run only; the job's image paths become this machine's for the run (the
+    hub keeps its own: it takes back only a run's results). (the folder or None, why it can't run or None)."""
+    if not job.get("image_copies"):
+        return None, None
+    try:
+        got = clean_image_copies(job.pop("image_data", None))
+    except ValueError as e:
+        got, bad = [], str(e)
+    else:
+        bad = None
+    if bad or len(got) != len(job["image_copies"]):
+        return None, f"the job's images didn't come with it ({bad or 'missing'})"
+    _sweep_hub_images()
+    here = tempfile.mkdtemp(prefix=HUB_IMAGES_PREFIX)
+    job["images"] = _save_image_copies(job["id"], got, here)
+    return here, None
+
+
+TURN_JOBS_MAX = 20      # jobs the hub sends for one Lemonade turn (#156); a turn runs about 10 minutes
+
+
+def run_given_turn(payload, out, own_process=False, box=None):
+    """A Lemonade turn for the hub (#156): lemonade_turn, run here on the jobs the hub sent, with their store in
+    memory. payload: {"model", "why", "attempts": {job id: attempt}, "jobs": [the turn's jobs and the jobs they
+    read], "settings"}. out(item) gets {"attempt", "msg"}: each job's changes as run_given sends them, then
+    {"left": why} for each job the turn didn't finish (it goes back to waiting on the hub, not counted as a try).
+    This machine decides: its own Lemonade models, its own turn limits and lock, its own refusals per job.
+    box["store"] gets the turn's store as soon as there is one (for cancels, and so a stop can still report what
+    was left). Only in a process of its own."""
+    global _GIVEN
+    if not (own_process or _IN_OWN_PROCESS):
+        raise RuntimeError("run_given_turn runs only in a process of its own: batch_queue.py _turn_given")
+    raw = payload.get("attempts") if isinstance(payload.get("attempts"), dict) else {}
+    attempts = {k: v for k, v in list(raw.items())[:TURN_JOBS_MAX]
+                if isinstance(k, str) and ID.fullmatch(k) and isinstance(v, str) and 8 <= len(v) <= 64 and v.isalnum()}
+    jobs = [j for j in (payload.get("jobs") or []) if isinstance(j, dict) and ID.fullmatch(str(j.get("id") or ""))]
+    settings, key, policy = payload.get("settings"), str(payload.get("model") or ""), _policy()
+
+    def refuse(jids, why):
+        for jid in jids:
+            out({"attempt": attempts[jid], "msg": {"refused": why}})
+    if not isinstance(settings, dict):
+        refuse(attempts, "the turn's settings are missing")
+        return None
+    own, hub = queue_settings(), _settings_from(settings)
+    hub["local_only"] = bool(hub.get("local_only") or own.get("local_only"))
+    if (policy["models"].get(key) or {}).get("server") != "lemonade":
+        refuse(attempts, f"{key or 'that model'} isn't a Lemonade model on this machine")
+        return None
+    if os.path.exists(_marker_path()):
+        refuse(attempts, "a Lemonade turn here hasn't put Strata back yet")
+        return None
+    current = [None]
+
+    def route(msg):                            # a change goes up under the attempt of the job it is about
+        up = msg.get("update") if isinstance(msg.get("update"), dict) else None
+        if up and up.get("status") == "running":
+            current[0] = up.get("id")
+        jid = up.get("id") if up else current[0]          # a notice: the job running now
+        if jid in attempts:
+            out({"attempt": attempts[jid], "msg": msg})
+    store = GivenJob(jobs, hub, route)
+    store.ok, store.out = {}, out
+    if box is not None:
+        box["store"] = store
+    folders, ok = [], store.ok
+    for jid in attempts:
+        job = store.jobs.get(jid)
+        if job is None:
+            refuse([jid], "the job didn't come with the turn")
+            continue
+        here, bad = _given_images(job)
+        if here:
+            folders.append(here)
+        why = bad or given_refusal(job, "lemonade", own, hub)
+        if why:
+            refuse([jid], why)
+            job["status"] = "refused"          # never picked by the turn
+            continue
+        if jid in (box or {}).get("cancelled", ()):
+            job["status"] = "cancelled"        # cancelled on the hub before the turn began
+            continue
+        for k in ("pid", "in_turn", "ran_on", "remote", "lemonade_skipped"):
+            job.pop(k, None)
+        job["status"] = "waiting"              # running on the hub (held for this turn); waiting for the turn here
+        ok[jid] = attempts[jid]
+    if not ok:
+        return store
+    _GIVEN, before = store, _GIVEN
+    os.environ["MR_TURN_WHY"] = str(payload.get("why") or "")[:300]
+    try:
+        rec = lemonade_turn(key, wait=False)
+    finally:
+        _GIVEN = before
+        for f in folders:
+            shutil.rmtree(f, ignore_errors=True)
+    if rec.get("outcome") == TURN_BUSY:
+        refuse([j for j in ok if store.jobs[j].get("status") == "waiting"], TURN_BUSY)
+        return store
+    given_turn_left(store, f"the Lemonade turn ended ({rec.get('outcome') or 'no outcome'}) before it finished")
+    return store
+
+
+def given_turn_left(store, why):
+    """{"left": why} for each of a hub turn's jobs still waiting (not reached, or put back by a failed try)."""
+    if store is None:
+        return
+    with store.lock:
+        for jid, a in store.ok.items():
+            if store.jobs[jid].get("status") == "waiting":
+                store.out({"attempt": a, "msg": {"left": why[:300]}})
 
 
 def load(job_id):
@@ -2200,7 +2305,10 @@ def dispatch(pc=None):
             if plan:
                 local = pc.start_turn(plan)
                 busy_local = True
+        taken = set(getattr(local, "jobs", None) or ())     # a hub turn holds its jobs now: not on another lane too
         for job in waiting:
+            if job["id"] in taken:
+                continue
             hold = parent_hold(job)
             if hold:
                 if hold != "failed" and hold != job.get("waiting_for"):
@@ -4160,7 +4268,10 @@ def _finish_dead_turn(m):
     _turn_log(rec)
 
 
-def lemonade_turn(key):
+TURN_BUSY = "another Lemonade turn is running here"
+
+
+def lemonade_turn(key, wait=True):
     """One Lemonade turn, in its own process (the dispatcher waits for it like a local job). The rule
     (2026-12-08): the queue may batch Lemonade work; AI Git Bot and other Strata callers wait on the gate meanwhile.
     Holds one strata-gate switch: stops Strata's model, starts lemond and loads the model, runs the jobs one at a
@@ -4170,7 +4281,9 @@ def lemonade_turn(key):
     policy = _policy()
     t = turn_settings(policy)
     rec = {"model": key, "started": time.time(), "ran": [], "left": [], "outcome": None}
-    lock = _turn_lock(block=True)       # kept open until this process exits; see finish_dead_turn
+    lock = _turn_lock(block=wait)       # kept open until this process exits; see finish_dead_turn
+    if lock is None:                    # wait=False (a turn for the hub): never queue behind this PC's own turn
+        return {"model": key, "outcome": TURN_BUSY}
     stopped = None
     def on_term(*_):
         raise SystemExit("stopped by SIGTERM")         # so the finally below still puts Strata back
@@ -4255,6 +4368,48 @@ def lemonade_turn(key):
     if stopped:
         raise stopped
     return rec
+
+
+def _turn_given_main(inp, outp):
+    """`batch_queue.py _turn_given`: run_given_turn in this process, cancels read from inp on a thread of its own.
+    A cancel marks the job cancelled in the store, as a local cancel marks an in-turn job: the turn goes on."""
+    global _IN_OWN_PROCESS
+    _IN_OWN_PROCESS = True
+    lock = threading.Lock()
+
+    def out(item):
+        with lock:
+            outp.write(json.dumps(item) + "\n")
+            outp.flush()
+    try:
+        payload = json.loads(inp.readline() or "{}")
+    except ValueError:
+        payload = {}
+    payload = payload if isinstance(payload, dict) else {}
+    box = {}
+
+    def cancels():
+        for line in inp:
+            try:
+                jid = json.loads(line).get("cancel")
+            except (ValueError, AttributeError):
+                continue
+            if not isinstance(jid, str):
+                continue
+            box.setdefault("cancelled", set()).add(jid)        # before the turn begins: it skips the job
+            store = box.get("store")
+            if store is not None and jid in store.ok:
+                with contextlib.suppress(ValueError):
+                    if store.load(jid).get("status") not in ("done", "failed", "cancelled"):
+                        store.update(jid, status="cancelled", finished=time.time(), in_turn=False,
+                                     cancelled_by="its sender")
+    threading.Thread(target=cancels, daemon=True).start()
+    try:
+        run_given_turn(payload, out, box=box)
+    except BaseException:
+        given_turn_left(box.get("store"), "the Lemonade turn was stopped before it reached this job")
+        raise
+    return 0
 
 
 def _turn_log(rec):
@@ -4389,6 +4544,8 @@ def main(argv=None):
         rr.add_argument(n)
     sub.add_parser("_lemonade_turn").add_argument("model")
     sub.add_parser("_run_given")       # one job for the hub: its payload on stdin, its changes as JSON lines on stdout
+    sub.add_parser("_turn_given")      # a Lemonade turn for the hub: its payload as the first line of stdin, then
+    #                                    {"cancel": job id} lines; each change as {"attempt", "msg"} lines on stdout
     a = ap.parse_args(argv)
     try:
         if a.cmd == "_dispatch":
@@ -4411,6 +4568,8 @@ def main(argv=None):
             except ValueError:
                 payload = {}
             return run_given(payload if isinstance(payload, dict) else {}, send)
+        if a.cmd == "_turn_given":
+            return _turn_given_main(sys.stdin, sys.stdout)
         if a.cmd == "submit":
             job = submit(a.prompt, a.who, a.think, a.yesno, a.file, a.image, a.max_tokens, a.cloud_ok, a.desc,
                          a.continue_from, a.task, a.tools, a.model, a.difficulty, a.combine)

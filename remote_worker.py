@@ -13,6 +13,7 @@ Rules for callers on other machines are in remote_calls.py (the hub uses the sam
 Standard library only. It exits when its own code or the queue's code changes, so systemd restarts it on the new
 code (systemd/model-router-worker.service).
 """
+import contextlib
 import hashlib
 import json
 import os
@@ -54,10 +55,12 @@ class HubRunner:
     """Jobs the hub sent, each in its own process and session. send_up(item) gets {"attempt", "msg"} for each
     change and {"attempt", "end": exit code} once it is over (also when it was stopped or died)."""
 
-    def __init__(self, send_up, argv=None):
+    def __init__(self, send_up, argv=None, turn_argv=None):
         self.send_up = send_up
         self.argv = argv or [sys.executable, "-I", os.path.join(HERE, "batch_queue.py"), "_run_given"]
+        self.turn_argv = turn_argv or [sys.executable, "-I", os.path.join(HERE, "batch_queue.py"), "_turn_given"]
         self.procs, self.lanes = {}, {}
+        self.members = {}          # a Lemonade turn's attempt -> {job id: that job's attempt} (#156)
         self.lock = threading.Lock()
 
     def handle(self, item):
@@ -67,6 +70,8 @@ class HubRunner:
             return
         if item.get("kind") == "cancel":
             return self.cancel(attempt)
+        if item.get("kind") == "turn" and isinstance(item.get("payload"), dict):
+            return self.handle_turn(attempt, item["payload"])
         if item.get("kind") != "job" or not isinstance(item.get("payload"), dict):
             return
         if not hub_lanes_on():
@@ -83,17 +88,70 @@ class HubRunner:
             return self._refuse(attempt, full)
         threading.Thread(target=self._relay, args=(attempt, p, item["payload"]), daemon=True).start()
 
+    def handle_turn(self, attempt, payload):
+        """A Lemonade turn (#156): one process runs the jobs listed in payload["attempts"], each under its own
+        attempt; this PC's own rules decide (turn_refusal, then batch_queue.run_given_turn per job)."""
+        raw = payload.get("attempts") if isinstance(payload.get("attempts"), dict) else {}
+        members = {k: v for k, v in list(raw.items())[:ms.bq.TURN_JOBS_MAX]
+                   if isinstance(k, str) and ms.bq.ID.fullmatch(k) and isinstance(v, str) and 8 <= len(v) <= 64
+                   and v.isalnum() and v != attempt}
+        with self.lock:
+            if attempt in self.procs or attempt in self.members:
+                return
+            why = (None if hub_lanes_on() else HUB_LANES_OFF) or self.full("turn") or turn_refusal()
+            if not why and members:
+                p = subprocess.Popen(self.turn_argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                     stderr=subprocess.DEVNULL, start_new_session=True, text=True)
+                self.procs[attempt], self.lanes[attempt], self.members[attempt] = p, "turn", members
+        if why or not members:
+            for a in members.values():
+                self._refuse(a, why or "no jobs")
+            self.send_up({"attempt": attempt, "end": 0})
+            return
+        threading.Thread(target=self._relay_turn, args=(attempt, p, dict(payload, attempts=members)),
+                         daemon=True).start()
+
+    def _relay_turn(self, attempt, p, payload):
+        members = payload["attempts"]
+        mine = set(members.values())
+        try:
+            p.stdin.write(json.dumps(payload) + "\n")       # stdin stays open: cancels follow
+            p.stdin.flush()
+        except OSError:
+            pass
+        for line in p.stdout:
+            try:
+                item = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(item, dict) and item.get("attempt") in mine and isinstance(item.get("msg"), dict):
+                self.send_up({"attempt": item["attempt"], "msg": item["msg"]})
+        code = p.wait()
+        with contextlib.suppress(OSError):
+            p.stdin.close()
+        with self.lock:
+            self.procs.pop(attempt, None)
+            self.lanes.pop(attempt, None)
+            self.members.pop(attempt, None)
+        for a in members.values():
+            self.send_up({"attempt": a, "end": code})
+        self.send_up({"attempt": attempt, "end": code})
+        if code:                   # died or was stopped: put Strata back now if the turn couldn't
+            with contextlib.suppress(Exception):
+                ms.bq.finish_dead_turn()
+
     def _refuse(self, attempt, why):
         self.send_up({"attempt": attempt, "msg": {"refused": why}})
         self.send_up({"attempt": attempt, "end": 0})
 
     def full(self, lane):
         """Why this PC can't take one more hub job on `lane` now, or None (security review #151: a hub, even a
-        compromised one, never makes it run more than its own limits allow). Called under self.lock."""
+        compromised one, never makes it run more than its own limits allow). Called under self.lock. A Lemonade
+        turn ("turn") is one run on this PC's lane, however many jobs it holds."""
         if len(self.procs) >= HUB_RUNS_MAX:
             return f"this machine already runs {HUB_RUNS_MAX} jobs for the hub"
         on = lambda name: sum(1 for a in self.procs if self.lanes.get(a) == name)     # noqa: E731
-        if lane in ("strata", "lemonade") and on("strata") + on("lemonade"):
+        if lane in ("strata", "lemonade", "turn") and on("strata") + on("lemonade") + on("turn"):
             return "this PC's lane already runs a job for the hub"
         if lane == "provider" and on("provider") >= HUB_PROVIDER_RUNS:
             return "this machine's added servers already run jobs for the hub"
@@ -125,6 +183,13 @@ class HubRunner:
     def cancel(self, attempt):
         with self.lock:
             p = self.procs.get(attempt)
+            turn = next(((t, j) for t, m in self.members.items() for j, a in m.items() if a == attempt), None)
+            if turn and p is None:                    # one job of a turn: the turn goes on without it
+                tp = self.procs.get(turn[0])
+                with contextlib.suppress(OSError, ValueError, AttributeError):
+                    tp.stdin.write(json.dumps({"cancel": turn[1]}) + "\n")
+                    tp.stdin.flush()
+                return
         if p is not None and p.poll() is None:
             try:
                 os.killpg(p.pid, signal.SIGTERM)       # the run leads its own session: it and its children only
@@ -133,16 +198,34 @@ class HubRunner:
 
     def running(self):
         with self.lock:
-            return sorted(self.procs)
+            return sorted(set(self.procs) | {a for m in self.members.values() for a in m.values()})
+
+    def turn_running(self):
+        with self.lock:
+            return bool(self.members)
 
     def running_on(self, lane):
         with self.lock:
             return sum(1 for a in self.procs if self.lanes.get(a) == lane)
 
 
+def turn_refusal():
+    """Why this PC takes no Lemonade turn for the hub now, or None: its lane off on its own dashboard, a turn that
+    hasn't put Strata back yet, or a turn of its own running (its lock)."""
+    if not ms.bq.queue_settings().get("pc"):
+        return "this PC's lane is off here"
+    if os.path.exists(ms.bq._marker_path()):
+        return "a Lemonade turn here hasn't put Strata back yet"
+    lock = ms.bq._turn_lock(block=False)
+    if lock is None:
+        return ms.bq.TURN_BUSY
+    lock.close()
+    return None
+
+
 def machine_report(runner):
     """What this PC can take for the hub now, as plain data: batch_queue.LocalPC's readings (Strata/Lemonade,
-    strata-gate, memory, the last Lemonade turn), no Lemonade turns yet, the cloud jobs it takes on top of what
+    strata-gate, memory, the last Lemonade turn), whether it takes a Lemonade turn now (#156), the cloud jobs it takes on top of what
     its own queue and the hub already run here (its keys, its own limit and Local only), and the hub's attempts
     running here."""
     rep = ms.bq.LocalPC().report(True)
@@ -153,7 +236,8 @@ def machine_report(runner):
     return {"state": rep.get("state") or {}, "gate_busy": bool(rep.get("gate_busy")),
             "mem": list(rep["mem"]) if rep.get("mem") else None,
             "last_turn": {"ended": (rep.get("last_turn") or {}).get("ended")},
-            "turns": False, "cloud_free": max(0, ms.bq.cloud_cap(own) - busy), "running": runner.running()}
+            "turns": hub_lanes_on() and not runner.turn_running() and turn_refusal() is None,
+            "cloud_free": max(0, ms.bq.cloud_cap(own) - busy), "running": runner.running()}
 
 
 class HubClient:
@@ -167,12 +251,12 @@ class HubClient:
     REPORT_EVERY_S = 10
     UP_BATCH = 200
 
-    def __init__(self, base, token, state_path, report_fn=None, argv=None, lab_path=None):
+    def __init__(self, base, token, state_path, report_fn=None, argv=None, lab_path=None, turn_argv=None):
         if not base.startswith(("http://", "https://")):
             raise ValueError("MR_HUB_URL must start with http:// or https://")
         self.base, self.token, self.state_path = base.rstrip("/"), token, state_path
         self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-        self.runner = HubRunner(self.send_up, argv)
+        self.runner = HubRunner(self.send_up, argv, turn_argv)
         self.report_fn = report_fn or machine_report
         self.lab_path = lab_path or ms.bq.mr.LAB          # this PC's AI Model Lab scores, sent when the hub's differ
         self.lab_refused = None
@@ -305,6 +389,9 @@ class HubClient:
                 self.wake.wait(5)
                 self.wake.clear()
         threading.Thread(target=self._forever, args=(self.up_once, stop, up_pause), daemon=True).start()
+        # A hub turn that died puts Strata back (the PC's own dispatcher does it too, but runs only with jobs of its own)
+        threading.Thread(target=self._forever, args=(ms.bq.finish_dead_turn, stop, lambda _: stop.wait(60)),
+                         daemon=True).start()
         self._forever(self.next_once, stop, None)
 
 
