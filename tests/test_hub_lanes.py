@@ -332,6 +332,38 @@ class TheMachineEnd(unittest.TestCase):
         self.assertLess(msgs[-1]["end"], 0)                    # stopped by a signal
         self.assertEqual(runner.running(), [])
 
+    def test_a_hub_cant_make_this_pc_run_more_than_its_limits(self):
+        """Security review (#151): one job on this PC's lane, its own cloud limit, and a cap on all hub runs."""
+        got = []
+        runner = rw.HubRunner(got.append, argv=[sys.executable, "-I", "-c", "import time; time.sleep(60)"])
+        self.settings(cloud_parallel=2)
+        sent = [("1", "strata"), ("2", "lemonade"), ("3", "nvidia"), ("4", "nvidia"), ("5", "nvidia"),
+                ("6", "provider"), ("7", "provider"), ("8", "provider")]
+        try:
+            with mock.patch.dict(os.environ, {"MR_HUB_LANES": "on"}):
+                for n, lane in sent:
+                    runner.handle({"kind": "job", "attempt": n * 16, "payload": {"where": lane}})
+            refused = {m["attempt"][0]: m["msg"]["refused"] for m in got if "refused" in (m.get("msg") or {})}
+            self.assertEqual(sorted(runner.running()), ["1" * 16, "3" * 16, "4" * 16, "6" * 16])
+            self.assertIn("lane already runs", refused["2"])
+            self.assertIn("cloud lane is full", refused["5"])
+            self.assertIn("already runs 4 jobs", refused["7"])
+        finally:
+            for a in runner.running():
+                runner.cancel(a)
+            for a in ("1", "3", "4", "6"):
+                self.wait_end(got, a * 16)
+
+    def test_the_cloud_limit_counts_this_pcs_own_cloud_jobs(self):
+        got = []
+        runner = rw.HubRunner(got.append, argv=[sys.executable, "-I", "-c", ""])
+        self.settings(cloud_parallel=1)
+        td.DispatchRouting.waiting(self, 1, status="running", cloud_ok=True, ran_on={"server": "nvidia"},
+                                   pid=os.getpid())
+        with mock.patch.dict(os.environ, {"MR_HUB_LANES": "on"}):
+            runner.handle({"kind": "job", "attempt": "9" * 16, "payload": {"where": "nvidia"}})
+        self.assertIn("cloud lane is full", got[0]["msg"]["refused"])
+
     def test_odd_items_are_ignored(self):
         got = []
         runner = rw.HubRunner(got.append)

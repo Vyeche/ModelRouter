@@ -508,6 +508,26 @@ class ChatsOnTheHub(unittest.TestCase):
         _, text = self.call_tool("queue", {})
         self.assertIn(j["id"], text)
 
+    def test_each_client_sees_and_changes_only_its_own_jobs(self):
+        """Security review (#151): the hub holds every client's jobs; one token must not reach the others'."""
+        with mock.patch.object(self.bq, "ensure_dispatcher"):
+            self.call_tool("submit", {"prompt": "Mine, private", "description": "the laptop's job"})
+        (j,) = self.bq.all_jobs()
+        for name, args in (("result", {"job_id": j["id"]}), ("cancel", {"job_id": j["id"]}),
+                           ("rate", {"job_id": j["id"], "rating": 1}),
+                           ("submit", {"prompt": "x", "description": "a follow-up", "continue_from": j["id"]})):
+            with self.subTest(tool=name):
+                res, text = self.call_tool(name, args, token=CLOUD_CHAT)          # another client
+                self.assertTrue(res.get("isError"))
+                self.assertIn("only its own jobs", text)
+        _, text = self.call_tool("queue", {"who": "laptop"}, token=CLOUD_CHAT)    # asking for another's: its own
+        self.assertNotIn(j["id"], text)
+        self.assertEqual(self.bq.load(j["id"])["status"], "waiting")              # not cancelled
+        res, text = self.call_tool("result", {"job_id": j["id"]})                 # its owner still can
+        self.assertFalse(res.get("isError"), text)
+        _, text = self.call_tool("queue", {})
+        self.assertIn(j["id"], text)
+
     def test_a_cloud_client_may_allow_the_cloud(self):
         with mock.patch.object(self.bq, "ensure_dispatcher"):
             res, text = self.call_tool("submit", {"prompt": "x", "description": "a cloud job", "cloud_ok": True},

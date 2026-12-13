@@ -28,6 +28,8 @@ METHODS = {"initialize", "ping", "tools/list", "tools/call"}
 TOOLS = {"advise", "submit", "result", "queue", "cancel", "rate"}
 CLOUD_REFUSED = ("cloud_ok isn't allowed for this client. Ask the owner to mark it `cloud` in the clients file "
                  "(the front door's or the hub's), or leave cloud_ok off.")
+NOT_YOURS = ("no job with that id for this client: on the hub, each client sees and changes only its own jobs "
+             "(12 hex characters, as submit returned them).")
 TOOLS_REFUSED = ("tools jobs (web search, reading Gitea and the like) aren't run on the hub yet: send them to your own "
                  "machine's queue.")
 
@@ -35,6 +37,11 @@ TOOLS_REFUSED = ("tools jobs (web search, reading Gitea and the like) aren't run
 def _refusal(mid, text):
     return {"jsonrpc": "2.0", "id": mid, "result": {"content": [{"type": "text", "text": f"Error: {text}"}],
                                                     "isError": True}}
+
+
+def _caller(item):
+    """The name jobs are kept under for this caller: its name from the clients file, as submit stores it."""
+    return str(item.get("caller") or "remote")[:60]
 
 
 def run(item, hub=False):
@@ -68,15 +75,31 @@ def run(item, hub=False):
                 pj = None
             if not isinstance(pj, dict):
                 return _refusal(msg.get("id"), PARENT_UNKNOWN)
+            if hub and pj.get("who") != _caller(item):
+                return _refusal(msg.get("id"), NOT_YOURS)     # another client's answer never goes into this job
             if pj.get("files") or pj.get("images"):
                 return _refusal(msg.get("id"), FILES_REFUSED)
+    if hub and msg.get("method") == "tools/call":
+        # On the hub, each client sees and changes only its own jobs (security review #151): the hub holds every
+        # machine's and every client's jobs, so one client's token must not reach the others'.
+        name, args = (msg.get("params") or {}).get("name"), ms.unwrap((msg.get("params") or {}).get("arguments"))
+        if name in ("result", "cancel", "rate"):
+            jid = str(args.get("job_id") or "").strip()
+            try:
+                j = ms.bq.load(jid) if ms.bq.ID.fullmatch(jid) else None
+            except (ValueError, OSError):
+                j = None
+            if not isinstance(j, dict) or j.get("who") != _caller(item):
+                return _refusal(msg.get("id"), NOT_YOURS)
+        if name == "queue":
+            msg = dict(msg, params=dict(msg["params"], arguments=dict(args, who=_caller(item))))
     if msg.get("method") == "tools/list":                # don't offer what a remote caller can't use
         reply = ms.handle(msg)
         for t in (reply.get("result") or {}).get("tools", []):
             for k in ("file_paths", "image_paths") + (("tools",) if hub else ()):
                 t.get("inputSchema", {}).get("properties", {}).pop(k, None)
         return reply
-    _local.who = str(item.get("caller") or "remote")[:60]
+    _local.who = _caller(item)
     try:
         reply = ms.handle(msg)
     finally:
