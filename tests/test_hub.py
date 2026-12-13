@@ -692,7 +692,9 @@ class TheServersPage(unittest.TestCase):
         self.assertEqual((pc["running"], box["running"]), (0, 1))
         self.assertEqual((pc["strata_busy"], box["strata_busy"]), (False, False))
         hl.SpoolLink(MACHINE).put_report(dict(REPORT, gate_busy=True))           # someone else uses Strata there
-        self.assertTrue(self.page(hub={"machine": MACHINE})[1]["strata_busy"])
+        hl.SpoolLink("box").put_report(dict(REPORT, gate_busy=True))             # no strata-gate there: always "busy"
+        nodes = self.page(hub={"machine": MACHINE})
+        self.assertEqual((nodes[1]["strata_busy"], nodes[2]["strata_busy"]), (True, False))
         self.assertEqual([(h["what"], h["models"]) for h in pc["hosts"]],
                          [("Strata", [td.STRATA]), ("Lemonade", []), ("Box LM", ["qwen-small"])])
         self.assertIn("shares the PC's lane", pc["hosts"][2]["state"])        # on the GPU PC itself (#178)
@@ -706,6 +708,29 @@ class TheServersPage(unittest.TestCase):
         pc, box = nodes[1], nodes[2]
         self.assertEqual((pc["name"], pc["connected"], pc["seen"], pc["hosts"]), (MACHINE, False, None, []))
         self.assertEqual((box["connected"], box["seen"]), (False, seen))
+        hl.SpoolLink(MACHINE).put_report(dict(REPORT, gate_busy=True, servers=[dict(self.SERVER, pc_lane=True)]))
+        nodes = self.page(hub={"machine": MACHINE}, now=time.time() + self.bq.MACHINE_LEASE_S + 5)
+        pc = nodes[1]                                       # its last report is old: not shown as how it is now
+        self.assertEqual((pc["connected"], pc["strata_busy"]), (False, False))
+        self.assertEqual([(h["what"], h["state"]) for h in pc["hosts"]], [("Box LM", "not offered while away")])
+
+    def test_a_server_that_stopped_answering_shows_when_it_last_did(self):
+        import dashboard
+        down = dict(self.UP, status=False)
+        with dashboard._pstat_lock:
+            dashboard._pstat["a"] = {"ok": False, "when": time.time(), "ok_when": 1000.0}
+        try:
+            (node,) = [n for n in self.page(providers=[down]) if n["name"] == "192.168.1.50"]
+        finally:
+            with dashboard._pstat_lock:
+                dashboard._pstat.pop("a", None)
+        self.assertEqual((node["connected"], node["seen"]), (False, 1000.0))
+
+    def test_a_broken_page_never_breaks_the_state(self):
+        import dashboard
+        with mock.patch.object(dashboard, "servers_page", side_effect=ValueError("odd")), \
+                mock.patch.object(dashboard, "nas_state", return_value=None):
+            self.assertEqual(dashboard.state()["servers_page"], [])
 
     def test_the_state_carries_the_page(self):
         import dashboard

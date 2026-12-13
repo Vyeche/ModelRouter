@@ -98,7 +98,8 @@ def gate_state():
                         else r.get(k) for k in keep} for r in recent]}
 
 
-_pstat = {}            # provider id -> {"ok", "why", "models", "when"}: the last check, kept in memory
+_pstat = {}            # provider id -> {"ok", "why", "models", "when", "ok_when"}: the last check (and the last one
+#                        that answered, for the Servers page), kept in memory
 _pstat_lock = threading.Lock()
 PROVIDER_CHECK_S = 60
 
@@ -106,7 +107,9 @@ PROVIDER_CHECK_S = 60
 def _check_provider(p):
     ok, ids, why = prov.check(p["base_url"], p.get("api_key"), 5)
     with _pstat_lock:
-        _pstat[p["id"]] = {"ok": ok, "why": why, "models": ids, "when": time.time()}
+        now = time.time()
+        _pstat[p["id"]] = {"ok": ok, "why": why, "models": ids, "when": now,
+                           "ok_when": now if ok else (_pstat.get(p["id"]) or {}).get("ok_when")}
 
 
 def provider_list():
@@ -431,6 +434,8 @@ def nas_state(policy):
         return None
     if time.time() - _nas["t"] > 15:
         _nas.update(t=time.time(), v=mr.ollama_loaded(timeout=2))
+        if _nas["v"] is not None:
+            _nas["ok"] = _nas["t"]                   # the last time it answered (Servers page)
     return {"loaded": _nas["v"], "paused": o.get("paused"), "off": o.get("off"),
             "fits": [n for n in (_nas["v"] or []) if mr.loaded_key(n, policy)],
             "keys": [k for k in (mr.loaded_key(n, policy) for n in (_nas["v"] or [])) if k]}   # lab keys loaded now
@@ -637,25 +642,30 @@ def servers_page(st, hub, providers, nas, jobs, stats=None, now=None):
     nodes.append(own)
     if hub:
         names = hl.Fleet.known()
-        for name in ([home] if home else []) + [n for n in names if n != home]:
+        for name in ([home] if home else []) + [n for n in names if n != home][:hl.MACHINES_MAX]:
             got = None
             with contextlib.suppress(Exception):
                 got = hl.SpoolLink(name).report(name) if name in names else None
             rep = hl._clean_report(got[1]) if got and isinstance(got[1], dict) else {}
-            hosts = _runtimes(rep.get("state") or {}) if name == home and rep else []
+            connected = bool(got and now - got[0] < bq.MACHINE_LEASE_S)
+            # A quiet machine's last report isn't how it is now: no Strata state, and its servers aren't offered.
+            hosts = _runtimes(rep.get("state") or {}) if name == home and connected else []
             for sv in rep.get("servers") or []:
-                hosts.append({"what": sv["name"], "state": "offered" + (
-                    " · shares the PC's lane" if sv.get("pc_lane") and name == home else ""), "models": sv["models"]})
+                hosts.append({"what": sv["name"], "models": sv["models"], "state": "not offered while away"
+                              if not connected else "offered" + (" · shares the PC's lane" if sv.get("pc_lane")
+                                                                  and name == home else "")})
             nodes.append({"name": name, "kind": "machine", "where": "the GPU PC" if name == home else "",
-                          "connected": bool(got and now - got[0] < bq.MACHINE_LEASE_S), "seen": got[0] if got else None,
+                          "connected": connected, "seen": got[0] if got else None,
                           "running": busy(lambda r, n=name: r.get("machine") == n or (n == home and pc_jobs(r))),
-                          "readings": None, "hosts": hosts, "strata_busy": bool(rep.get("gate_busy")),
+                          "readings": None, "hosts": hosts,
+                          # Only the GPU PC has Strata; a machine without strata-gate always reports it busy.
+                          "strata_busy": bool(name == home and connected and rep.get("gate_busy")),
                           "note": "Hasn't reported to the hub yet." if not got else
                           "" if name == home else "Offers the hub only its added servers."})
     if nas:
         up = nas.get("loaded") is not None
         nodes.append({"name": "Ollama box", "kind": "ollama", "where": _host(mr.OLLAMA), "connected": up,
-                      "seen": _nas["t"] if up else None, "note": "", "readings": None,
+                      "seen": _nas["t"] if up else _nas.get("ok"), "note": "", "readings": None,
                       "running": busy(lambda r: r.get("server") == "ollama"),
                       "hosts": [{"what": "Ollama", "state": "paused" if nas.get("paused") else "off" if nas.get("off")
                                  else "loaded" if nas.get("loaded") else "no model", "models": nas.get("loaded") or []}]})
@@ -664,10 +674,10 @@ def servers_page(st, hub, providers, nas, jobs, stats=None, now=None):
         if p.get("kind") != "local":
             continue                        # cloud providers aren't nodes; Settings lists them
         with _pstat_lock:
-            checked = (_pstat.get(p["id"]) or {}).get("when")
+            checked = (_pstat.get(p["id"]) or {}).get("ok_when")       # the last check it answered
         h = {"what": p.get("name") or p["id"], "state": "switched off" if not p.get("on") else
              "answering" if p.get("status") else "not answering" if p.get("status") is False else "checking",
-             "models": list(p.get("models") or []), "ok": p.get("status"), "when": checked if p.get("status") else None}
+             "models": list(p.get("models") or []), "ok": p.get("status"), "when": checked}
         if prov.on_this_pc(p.get("base_url") or ""):
             own["hosts"].append(h)
             continue
@@ -687,6 +697,14 @@ def servers_page(st, hub, providers, nas, jobs, stats=None, now=None):
             h.pop("ok", None)
             h.pop("when", None)
     return nodes
+
+
+def _safe(fn, fallback):
+    """fn(), or fallback if it fails: one page's data never breaks the state every view reads."""
+    try:
+        return fn()
+    except Exception:
+        return fallback
 
 
 def state():
@@ -766,7 +784,7 @@ def state():
         "cloud_afters": list(bq.CLOUD_AFTERS), "cloud_spills": list(bq.CLOUD_SPILLS),
         "cloud_rounds_choices": list(bq.CLOUD_ROUNDS),
         "pc": None if hub else stats_now,       # on the hub, its own readings aren't the PC's
-        "servers_page": servers_page(st, hub, provs, nas, jobs, stats=stats_now),
+        "servers_page": _safe(lambda: servers_page(st, hub, provs, nas, jobs, stats=stats_now), []),
         "cloud_record": (rec := bq.cloud_record(policy)),
         "recommend": {t: bq.recommend_chain(t, policy, record=rec) for t in bq.CHAIN_TASKS},
         "chain_own": sorted(t for t in bq.CHAIN_TASKS if t in (policy.get("cloud") or {}) or t in bq.queue_settings()["chains"]),
@@ -3362,7 +3380,8 @@ function renderServerList() {
   for (const n of nodes) {
     const state = n.off ? "switched off" : n.connected === true ? "connected" : n.connected === false ? "not connected" : "checking";
     // Strata is shared: someone else may be using it while the queue runs nothing there.
-    const using = n.kind === "pc" && data.gate ? data.gate.now.filter(q => q.doing === "using").map(q => shortWho(q.who)) : [];
+    const using = n.kind === "pc" && data.gate ? data.gate.now.filter(q => q.doing === "using" && kindOf(q) !== "batch")
+      .map(q => shortWho(q.who)) : [];             // the queue's own Strata job is counted as running, not as someone else
     const other = using.length ? "Strata in use by " + using.join(", ") : n.strata_busy ? "Strata in use" : "";
     const status = [state, n.seen && n.connected !== true ? "last seen " + ago(n.seen) : "",
       n.connected !== false && !n.off ? (n.running ? n.running + (n.running > 1 ? " jobs" : " job") + " running" : other ? "" : "idle") : "", other];
