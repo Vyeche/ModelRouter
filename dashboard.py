@@ -240,15 +240,18 @@ def _median(xs):
 _stats_cache = {"key": None, "value": None}
 
 
-def read_nudges(limit=20000):
-    """The queue reminders agents' hooks were given (`model-router nudge`): [{t, who, kind}], newest last."""
-    path = os.path.join(os.path.dirname(mr.LOG), "nudges.jsonl")
+def read_nudges():
+    """The queue reminders agents' hooks were given (`model-router nudge`): [{t, who, kind}], newest last. All of
+    them, so "All time" covers the same span as the job counts beside it (a line is about 50 bytes).
+    MODEL_ROUTER_NUDGES names another file (the tests use it to stay out of the home folder)."""
+    path = os.environ.get("MODEL_ROUTER_NUDGES") or os.path.join(os.path.dirname(mr.LOG), "nudges.jsonl")
+    out = []
     try:
-        with open(path, errors="replace") as f:
-            lines = f.readlines()[-limit:]
+        f = open(path, errors="replace")
     except OSError:
         return []
-    out = []
+    with f:
+        lines = list(f)
     for line in lines:
         try:
             n = json.loads(line)
