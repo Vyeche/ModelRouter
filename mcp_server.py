@@ -64,7 +64,8 @@ def tool_submit(args):
                     cloud_ok=bool(args.get("cloud_ok")), description=args.get("description"),
                     continue_from=args.get("continue_from") or None, task=args.get("task") or None,
                     tools=args.get("tools") or None, model=args.get("model") or None,
-                    difficulty=args.get("difficulty") or None, combine=bool(args.get("combine")))
+                    difficulty=args.get("difficulty") or None, combine=bool(args.get("combine")),
+                    copies=args.get("file_copies") or [])
     if job["status"] not in bq.OPEN:
         return bq.describe(job)
     task = f" Guessed task: {job['task']} ({job.get('why')})." if job.get("task") else ""
@@ -151,6 +152,15 @@ TOOLS = [
                                        "model handles which level."},
          "image_paths": {"type": "array", "items": {"type": "string"}, "description": "Local image files (never sent to the cloud)."},
          "file_paths": {"type": "array", "items": {"type": "string"}, "description": "Local text files to include. They are read when the job runs, not when you submit it: a file you change while it waits is read as changed. A follow-up (continue_from) that names no files gets the earlier job's files again."},
+         "file_copies": {"type": "array", "maxItems": 20,
+                         "items": {"type": "object", "required": ["name", "text"], "additionalProperties": False,
+                                   "properties": {"name": {"type": "string", "maxLength": 200},
+                                                  "text": {"type": "string"}}},
+                         "description": ("Copies of text files sent with the job: read each file yourself and put its "
+                                         "name and text here. Use these when the queue may run on another machine "
+                                         "(file_paths name files on the queue's own machine). The job uses each copy "
+                                         "as it was when sent. At most 20, 2 MB in all. A follow-up (continue_from) "
+                                         "that sends none gets the earlier job's copies again.")},
          "max_tokens": {"type": "integer", "minimum": 1, "maximum": 32000, "description": "Answer length cap."},
          "cloud_ok": {"type": "boolean", "description": "Allow NVIDIA/OpenRouter (the prompt and files leave this PC). Default false."},
          "model": {"type": "string", "maxLength": 200,

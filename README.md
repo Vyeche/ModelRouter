@@ -263,6 +263,9 @@ So the next model can take the work on:
 - **Files carry over.** A follow-up that names no files gets the earlier job's files again (those that still
   exist); one that names its own gets only those. Either way the model is told which files it has, and told not
   to guess at ones it doesn't. Files are read when a job runs, not when it is submitted.
+- **File copies.** Instead of paths, a sender can attach copies (`file_copies`: name and text, at most 20 and 2 MB in
+  all). The job carries the text, so it runs the same on any machine; that is how a chat on another machine sends
+  files (`docs/REMOTE.md`). A copy is used as it was when sent. A follow-up that sends none gets the earlier copies.
 - **Honest notes.** The note is told it only read files (it "proposed", never "changed"), and a note for an
   answer that was, or may have been, cut off says so, so the next step checks the last item.
 - **Cloud stays opt-in along a chain.** A follow-up may use `cloud_ok` only if the job it continues had it too,
@@ -599,8 +602,10 @@ folder: `MODEL_ROUTER_CONFIG` points at an empty file, and the lab is a small te
 - `test_router.py` (26): scoring, denylist, context limits, thinking variants, switch target, task guessing, and a check that the router itself never runs commands.
 - `test_batch.py` story (1 ordered end-to-end story with a fake Strata, a fake Lemonade and a fake omp): runs on Strata; refuses a review; waits for the right model while Lemonade is loaded and runs an unplaced job on Lemonade by exact name with thinking off; a guard 503 sends a job back to waiting; cancel; thinking on where the good score needs it; cloud only with `cloud_ok`, skipping a 410 model and remembering it; images never to the cloud; `@` neutralised for omp; bad ids; the per-caller limit; the MCP server.
 - `test_batch.py` dashboard (1): sign-in redirect, wrong token, wrong Host, cookie flags, and cancel refused without the custom header, from another Origin, or when not signed in.
+- `test_dispatch.py` (17): where the dispatcher sends each waiting job, in one real pass with the machine's state stood in: this PC, the Ollama box, added servers, the cloud and their switches and limits, Lemonade holds and follow-ups; and another PC object can drive it (hub step 1).
+- `test_run.py` (44): what running a job writes back for each outcome, run here and again the way a machine runs one for the hub (nothing written on that machine, the same saved job); the machine's own rules for hub jobs; and file copies.
 - `test_nudge.py` (9): the reminder: side-job shapes in all four agents, code and notes left alone, Codex patches, once per session per 5 minutes, recorded without content, the output for each agent, `agy`'s next-step delivery, the command never fails, the dashboard's count, and the hook files.
-- `test_remote.py` (13): the front door and worker end to end on 127.0.0.1: tokens (short, wrong and worker tokens never work as client tokens), Origin, the MCP basics (202, 400, 405, no batches), the caller name comes from the token, file paths and unapproved `cloud_ok` refused, no worker means a quick plain answer, only the MCP tools run, call limits, no chunked bodies, one answer per request, and a follow-up of a job that has files on the GPU PC is refused.
+- `test_remote.py` (13): the front door and worker end to end on 127.0.0.1: tokens (short, wrong and worker tokens never work as client tokens), Origin, the MCP basics (202, 400, 405, no batches), the caller name comes from the token, file paths and unapproved `cloud_ok` refused, no worker means a quick plain answer, only the MCP tools run, call limits, no chunked bodies, one answer per request, a follow-up of a job that has files on the GPU PC is refused (one with only copies is fine), and `file_copies` is offered.
 - `test_batch.py` units (4): description fallback, moving jobs (top, up, down, bottom; only waiting jobs); a Lemonade job never posts to a model that isn't loaded; a waiting job expires; a cloud chain that fails sends the job back to waiting.
 
 ## Contributors

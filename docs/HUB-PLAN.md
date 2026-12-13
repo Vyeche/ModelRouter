@@ -61,9 +61,9 @@ Each step is its own pull request, tested, and can be rolled back alone.
    library, still synced from Gitea's `main`). The PC's lanes become remote lanes fed by step 2. The Ollama box
    is one of the spare servers (the owner's ask: it is turned on and off with them, not by its own switch), and the
    hub runs it itself.
-4. **Moving the queue.** Stop new jobs, let running ones finish, copy the job folder, settings, notices and lab
-   scores to the home server, count files before and after, start the hub, point the clients at it. The GPU PC's local queue
-   is kept, switched off, for rollback.
+4. **The hub next to the local queues** (decision 5). Start the hub with its own empty job folder, settings and lab
+   scores, and give each chat both: its machine's own queue (local files, the cloud signed in there) and the hub
+   (any machine's models, file copies). Nothing is moved; the GPU PC's queue keeps working as it does now.
 5. **More machines.** Any machine on the tailnet can run the client and offer its models (for example the llama.cpp
    boxes, which today are "added servers").
 
@@ -80,22 +80,23 @@ Each step is its own pull request, tested, and can be rolled back alone.
 
 ## Rollback
 
-Each client keeps its local `model-router` (stdio) server until the hub has proven itself. Switching back means
-pointing a client at its local server again; after step 4, also copying new jobs back from the home server.
-
-## Open questions for the owner (before step 2b's wire format is fixed)
-
-- **Files named in a job** (`file_paths`) are read when the job runs, on the machine that runs it. Once chats on
-  the GPU PC send jobs through the hub, either the hub may ask a machine to read any path it names, or files are
-  refused (as they are for other machines' chats today) and the text goes in the prompt. Suggested: refuse, and
-  later let a chat attach file contents when it submits.
-- **"An added server on this PC"** (a provider that shares the PC's lane) means the GPU PC today. On the hub it would
-  mean the home server. Suggested: the GPU PC reports such servers as its own lanes.
+Each client keeps its local `model-router` (stdio) server (decision 5), so there is nothing to switch back: turning
+the hub off leaves the local queues as they are. Jobs that were sent to the hub stay on the home server.
 
 ## Decisions (owner, 2026-12-12)
 
 1. **"Sum total" means pooled capacity:** each job runs on one model on one machine. Splitting a single job across
    machines is out of scope.
 2. **First machines:** the GPU PC and the home server's own Ollama. The llama.cpp boxes and other PCs come in step 5.
-3. **Cloud keys stay on the GPU PC:** cloud jobs run only while it's on. Moving the keys to the home server is a later choice.
+3. **The cloud goes out from wherever it is signed in** (updated the same day): the GPU PC's queue uses its own
+   keys as today; the hub could too, once signed in on the home server. Nothing copies keys between machines.
 4. **Private prompts stored on the home server: yes,** in a dataset of their own, encrypted, readable only by the stack's user.
+5. **Two kinds of queue, side by side.** A machine keeps its own queue and dashboard: jobs sent there may name its
+   local files (`file_paths`) and use the cloud signed in there, as today. Jobs sent to the hub can't: the home server can't
+   see the sender's disk, and no machine reads another machine's files. They carry copies instead (`file_copies`:
+   name and text, made by the sender when it submits). Both dashboards can run at once.
+6. **Only self-contained jobs go through the hub:** a prompt plus file copies, an answer back (for example a piece
+   of code to fix). A job that needs a project installed where it runs (a checkout, a build, its tools) stays on the
+   machine that has the project; running projects on other machines is a different system.
+7. **Added servers that share the GPU PC's lane** (an LM Studio on the PC itself) are reported by the PC as its own
+   lanes, so the hub never takes them for the home server's.

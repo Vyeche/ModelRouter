@@ -1660,9 +1660,38 @@ def short_description(text, prompt):
 ENDED_BADLY = ("failed", "expired", "cancelled", "refused")
 
 
+COPIES_MAX = 20                   # file copies one job may carry...
+COPIES_MAX_BYTES = 2 * 1024 * 1024  # ...and their text in all (one file's limit; the front door takes 4 MB a call)
+COPY_NAME_MAX = 200
+
+
+def clean_copies(copies):
+    """File copies a sender attached, checked: [{"name", "text"}], names one plain line. They are what a chat on
+    another machine sends instead of paths: the job uses the text as it was when sent, wherever it runs."""
+    if not copies:
+        return []
+    if not isinstance(copies, (list, tuple)):
+        raise ValueError("file_copies must be a list of {name, text}")
+    if len(copies) > COPIES_MAX:
+        raise ValueError(f"at most {COPIES_MAX} file copies per job, not {len(copies)}")
+    out, size = [], 0
+    for c in copies:
+        if not isinstance(c, dict) or not isinstance(c.get("name"), str) or not isinstance(c.get("text"), str):
+            raise ValueError("each file copy is {name, text}, both text")
+        name = c["name"].strip()
+        if not name or len(name) > COPY_NAME_MAX or any(ch in name for ch in "\r\n\t\0"):
+            raise ValueError(f"a file copy's name is one line of 1 to {COPY_NAME_MAX} characters")
+        size += len(c["text"].encode("utf-8", "replace"))
+        if size > COPIES_MAX_BYTES:
+            raise ValueError(f"file copies are over {COPIES_MAX_BYTES // (1024 * 1024)} MB in all: send fewer or "
+                             "shorter ones")
+        out.append({"name": name, "text": c["text"]})
+    return out
+
+
 def submit(prompt, who, think=False, yesno=False, files=(), images=(), max_tokens=None, cloud_ok=False,
            description=None, continue_from=None, task=None, tools=None, model=None, difficulty=None, combine=False,
-           _check_of=None):
+           _check_of=None, copies=()):
     """combine: two models work on it. The job is submitted as a first draft, and a second job (the one returned)
     has a different model check the draft against the task and give the final answer. Both are ordinary jobs:
     each goes only where it would be allowed on its own, and each counts against the limits."""
@@ -1671,7 +1700,8 @@ def submit(prompt, who, think=False, yesno=False, files=(), images=(), max_token
                          "choose, and the checking step gets text only")
     if combine:
         draft = submit(prompt, who, think, False, files, images, max_tokens, cloud_ok,
-                       "First draft: " + short_description(description, prompt), continue_from, task, None, None, difficulty)
+                       "First draft: " + short_description(description, prompt), continue_from, task, None, None, difficulty,
+                       copies=copies)
         if draft["status"] not in OPEN:
             return draft
         update(draft["id"], combine="draft")
@@ -1686,6 +1716,7 @@ def submit(prompt, who, think=False, yesno=False, files=(), images=(), max_token
         # the checking step has the draft's level; it is the sender's word only if the sender gave one
         return update(check["id"], difficulty_by=draft.get("difficulty_by"), difficulty_why=draft.get("difficulty_why"))
     prompt = str(prompt or "").strip()
+    copies = clean_copies(copies)
     difficulty = (str(difficulty).strip().lower() or None) if difficulty else None
     if difficulty and difficulty not in mr.DIFFICULTIES:
         raise ValueError(f"difficulty must be one of {', '.join(mr.DIFFICULTIES)}, not {difficulty!r}")
@@ -1725,11 +1756,12 @@ def submit(prompt, who, think=False, yesno=False, files=(), images=(), max_token
         if not os.path.isfile(p):
             raise ValueError(f"no such file: {p}")
     inherited = False
-    if parent and not files and not images and parent.get("files"):
+    if parent and not files and not images and not copies and (parent.get("files") or parent.get("copies")):
         # A follow-up that names no files gets the earlier job's again: without them the next model only has the
-        # note and answer, and guesses at the code (it did). Ones that are gone since are left out.
-        files = [p for p in parent["files"] if os.path.isfile(p)]
-        inherited = bool(files)
+        # note and answer, and guesses at the code (it did). Ones that are gone since are left out; copies stay.
+        files = [p for p in parent.get("files") or [] if os.path.isfile(p)]
+        copies = list(parent.get("copies") or [])
+        inherited = bool(files or copies)
     cleanup()
     mine = [j for j in all_jobs() if j.get("who") == who and j.get("status") in OPEN]
     if len(mine) >= MAX_OPEN:
@@ -1740,6 +1772,8 @@ def submit(prompt, who, think=False, yesno=False, files=(), images=(), max_token
            "status": "waiting", "created": time.time(), "tries": 0, "answer": None, "error": None,
            "ran_on": None, "task": None, "fits": None, "description": short_description(description, prompt),
            "described_by": "submitter" if str(description or "").strip() else "prompt", "tools": tools}
+    if copies:
+        job["copies"] = copies
     job["order"] = job["created"]
     if parent:
         job.update(continue_from=parent["id"], chain=parent.get("chain") or parent["id"],
@@ -1748,7 +1782,7 @@ def submit(prompt, who, think=False, yesno=False, files=(), images=(), max_token
     if groups:
         job["tool_groups"] = groups
     policy = _policy()
-    extra = sum(os.path.getsize(p) for p in files)
+    extra = sum(os.path.getsize(p) for p in files) + sum(len(c["text"].encode("utf-8", "replace")) for c in copies)
     if parent:   # room for the note and the earlier answer that go before the prompt
         extra += min(len(parent.get("answer") or "") or CHAIN_ANSWER_CHARS, CHAIN_ANSWER_CHARS) + 4000
     if task and str(task) not in TASKS_YOU_CAN_NAME:
@@ -2117,10 +2151,10 @@ def _chain_files_line(job, parent):
     lines = []
     if cut:
         lines.append("The earlier answer was cut off before its end: its last item may be incomplete.")
-    if job.get("files"):
+    if job.get("files") or job.get("copies"):
         lines.append("The files for this step are attached below" + (" (the same ones the earlier job had)."
                                                                       if job.get("files_inherited") else "."))
-    elif parent.get("files"):
+    elif parent.get("files") or parent.get("copies"):
         lines.append("The earlier job's files are NOT attached to this step. Don't guess what is in them: work "
                      "only from the note and answer above, and say what you would need to see.")
     if parent.get("images") and not job.get("images"):
@@ -2136,7 +2170,7 @@ NOTE_ASK = ("You just finished the task below. Write a handoff note so another m
 
 
 def note_prompt(job, answer):
-    files = "".join(f"\n- {p}" for p in job.get("files") or [])
+    files = "".join(f"\n- {p}" for p in file_names(job))
     return (f"{NOTE_ASK}\n\n## Task\n{_trim(job.get('prompt'), 6000)}"
             + (f"\n\n## Files given{files}" if files else "")
             + f"\n\n## Your answer\n{_trim(answer, 6000)}")
@@ -2152,8 +2186,8 @@ def plain_note(job, answer, ran_on=None, why=None, by=None):
     ro = ran_on or job.get("ran_on") or {}
     lines = [f"Task: {job.get('description') or _trim(job.get('prompt'), 200)}",
              f"Done by: {ro.get('model') or '?'} on {ro.get('server') or '?'}"]
-    if job.get("files"):
-        lines.append("Files: " + ", ".join(job["files"]))
+    if file_names(job):
+        lines.append("Files: " + ", ".join(file_names(job)))
     lines.append("Answer starts: " + _trim(" ".join((answer or "").split()), 600))
     return {"note": "\n".join(lines), "by": by or "plain (the model couldn't write one" + (f": {why}" if why else "") + ")",
             "auto": True, "why": why, "written": time.time()}
@@ -2161,7 +2195,7 @@ def plain_note(job, answer, ran_on=None, why=None, by=None):
 
 def write_note(job, answer, where, model_id, ran_on=None, inside_turn=None):
     """Ask the model that answered for a handoff note; a plain one, saying why, if it can't."""
-    ask = dict(job, prompt=note_prompt(job, answer), files=[], images=[], yesno=False, think=False,
+    ask = dict(job, prompt=note_prompt(job, answer), files=[], copies=[], images=[], yesno=False, think=False,
                max_tokens=NOTE_TOKENS, writing_note=True)
     try:
         if where == "strata":
@@ -2242,6 +2276,8 @@ def second_look(job, answer):
                 files += f"\n--- {os.path.basename(p)} ---\n" + g._read(p, g.MAX_TEXT_BYTES).decode("utf-8", "replace")[:3000]
             except (OSError, ValueError):
                 pass
+        for c in (job.get("copies") or [])[:3]:
+            files += f"\n--- {c['name']} ---\n" + c["text"][:3000]
         ask = (SECOND_LOOK_ASK + "## TASK\n" + str(job.get("prompt") or "")[:6000]
                + ("\n\n## FILES THE TASK CAME WITH (trimmed)" + files if files else "")
                + "\n\n## ANSWER\n" + str(answer)[:24000] + "\n\n## Your one line (PASS or FAIL, then why)")
@@ -2339,9 +2375,21 @@ def reader():
         return _Plain
 
 
+def copies_text(job):
+    """The file copies sent with the job, as they go to the model after the prompt ("" when there are none)."""
+    parts = [f"--- {c['name']} (a copy sent with the job) ---\n{c['text']}" for c in job.get("copies") or []]
+    return ("\n\n" + "\n\n".join(parts)) if parts else ""
+
+
+def file_names(job):
+    """What a job came with, for notes and the page: its files' paths, then its copies' names."""
+    return list(job.get("files") or []) + [f"{c['name']} (copy)" for c in job.get("copies") or []]
+
+
 def body_text(job, g):
     parts = [f"--- {p} ---\n{g._read(p, g.MAX_TEXT_BYTES).decode('utf-8', 'replace')}" for p in job["files"]]
-    return (g.YESNO + "\n\n" if job["yesno"] else "") + job["prompt"] + ("\n\n" + "\n\n".join(parts) if parts else "")
+    return ((g.YESNO + "\n\n" if job["yesno"] else "") + job["prompt"] + ("\n\n" + "\n\n".join(parts) if parts else "")
+            + copies_text(job))
 
 
 def clean(answer):
@@ -2362,7 +2410,7 @@ def run_strata(job, model_id, think):
     if model != model_id:
         raise Retry(f"Strata now has {model or 'nothing'} loaded, not {model_id}")
     try:
-        return g.ask(job["prompt"], who=job["who"] + " (batch)", yesno=job["yesno"], think=think,
+        return g.ask(job["prompt"] + copies_text(job), who=job["who"] + " (batch)", yesno=job["yesno"], think=think,
                      images=job["images"], files=job["files"], max_tokens=job["max_tokens"],
                      wait=NOTE_WAIT if job.get("writing_note") else GATE_WAIT), model
     except g.Busy as e:
@@ -3496,6 +3544,7 @@ def retry(job_id):
     if old.get("status") == "refused":
         raise ValueError("a refused job would be refused again")
     return submit(old["prompt"], old["who"], think=old.get("think"), yesno=old.get("yesno"), files=old.get("files") or [],
+                  copies=old.get("copies") or [],
                   images=old.get("images") or [], max_tokens=old.get("max_tokens"), cloud_ok=old.get("cloud_ok"),
                   description=old.get("description") if old.get("described_by") == "submitter" else None,
                   continue_from=old.get("continue_from"), tools=old.get("tools"),

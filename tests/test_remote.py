@@ -156,6 +156,7 @@ class FrontDoor(unittest.TestCase):
         tools = json.loads(self.post({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})[2])["result"]["tools"]
         submit = next(t for t in tools if t["name"] == "submit")
         self.assertNotIn("file_paths", submit["inputSchema"]["properties"])     # not offered remotely
+        self.assertIn("file_copies", submit["inputSchema"]["properties"])       # copies travel with the job
         self.assertIn("prompt", submit["inputSchema"]["properties"])
 
     def test_files_on_this_pc_and_unapproved_cloud_are_refused(self):
@@ -184,6 +185,14 @@ class FrontDoor(unittest.TestCase):
             ms.bq.load = orig
         self.assertEqual(seen, ["0123456789ab"])
         self.assertIn("file_paths and image_paths", r["result"]["content"][0]["text"])
+        # a parent that has only copies is fine: they travel with the job, nothing is read here
+        ms.bq.load = lambda jid: {"id": jid, "copies": [{"name": "a.txt", "text": "a"}]}
+        started, ms.bq.ensure_dispatcher = ms.bq.ensure_dispatcher, lambda: None    # no real dispatcher from a test
+        try:
+            r = self.call("submit", {"prompt": "go on", "description": "d", "continue_from": "0123456789ab"})
+        finally:
+            ms.bq.load, ms.bq.ensure_dispatcher = orig, started
+        self.assertNotIn("file_paths and image_paths", r["result"]["content"][0]["text"])
         # a parent that can't be found or isn't a job id is refused, never taken as having no files
         for bad in ("fedcba987654", "../../etc/x"):
             r = self.call("submit", {"prompt": "go on", "description": "d", "continue_from": bad})

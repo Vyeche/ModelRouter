@@ -22,8 +22,9 @@ GPU PC: remote_worker.py --dials out, takes requests, answers----+   (the GPU PC
 ## Rules for remote callers
 
 - The queue shows the caller as the client's name from the clients file, never a name the client picks.
-- `file_paths` and `image_paths` are refused: they would read files on the GPU PC. Put the text in the prompt.
-  So is `continue_from` a job that has files, because a follow-up reads its parent's files again.
+- `file_paths` and `image_paths` are refused: they would read files on the GPU PC. Send the files' text in
+  `file_copies` instead (name and text; at most 20, 2 MB in all): copies travel with the job. `continue_from` a job
+  that has file paths is refused too, because a follow-up reads its parent's files again; one with copies is fine.
 - `cloud_ok` works only for clients marked `cloud` in the clients file. Everything else stays local.
 - Every rule of the queue still holds: reviews never on local models, tools jobs on Strata only, and so on.
 - Only the six MCP tools run remotely, at most 8 calls at once per client (32 in all) and 16 at once on the GPU PC.
