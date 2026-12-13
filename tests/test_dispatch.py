@@ -27,8 +27,19 @@ class _Proc:
 
 
 class DispatchRouting(unittest.TestCase):
-    setUp = tb.BatchUnits.setUp
     tearDown = tb.BatchUnits.tearDown
+
+    def setUp(self):
+        """BatchUnits' setup without strata-gate: these tests stand in for the gate, so they run where it isn't
+        installed (CI, a GitHub user's PC)."""
+        saved = tb.GATE
+        tb.GATE = saved or os.devnull
+        try:
+            tb.BatchUnits.setUp(self)
+        finally:
+            tb.GATE = saved
+        if not saved:
+            os.environ.pop("STRATA_GATE", None)
 
     def waiting(self, n, **kw):
         j = dict(id=f"{n:012x}", status="waiting", created=time.time() - 5 + n * 0.01, order=1000 + n,
