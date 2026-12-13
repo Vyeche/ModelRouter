@@ -8,7 +8,9 @@ changing them.
 import base64
 import json
 import os
+import shutil
 import sys
+import tempfile
 import time
 import unittest
 from unittest import mock
@@ -470,6 +472,37 @@ class ImageCopies(unittest.TestCase):
         self.assertFalse(res.get("isError"), res)                       # copies only: a follow-up is fine
         res = call({"prompt": "x", "description": "d", "image_paths": [__file__]}, 3)
         self.assertIn("image_copies", res["content"][0]["text"])        # paths still refused, with the way round
+
+    def test_running_it_again_sends_the_copies_again(self):
+        j = self.submit("What is in this picture?", image_copies=[self.copy()])
+        self.bq.update(j["id"], status="done", finished=time.time())
+        with mock.patch.object(self.bq, "ensure_dispatcher", lambda: None):
+            again = self.bq.retry(j["id"])
+        self.assertEqual(again["image_copies"], j["image_copies"])
+        self.assertNotEqual(again["images"], j["images"])               # its own files
+        with open(again["images"][0], "rb") as f:
+            self.assertEqual(f.read(), PNG)
+        self.assertIsNone(self.bq.given_refusal(dict(again, status="running"), "strata",
+                                                self.bq.queue_settings(), self.bq.queue_settings()))
+        os.remove(j["images"][0])
+        self.bq.update(again["id"], status="done", finished=time.time())
+        os.remove(again["images"][0])
+        with self.assertRaises(ValueError):
+            self.bq.retry(again["id"])                                      # images gone: said plainly
+
+    def test_folders_left_by_a_cancelled_run_are_swept(self):
+        tmp = tempfile.mkdtemp(prefix="mr-sweep-")
+        old, new, other = (os.path.join(tmp, n) for n in ("mr-hub-images-old", "mr-hub-images-new", "keep-me"))
+        for d in (old, new, other):
+            os.mkdir(d)
+        for d in (old, other):
+            os.utime(d, (time.time() - 7200, time.time() - 7200))
+        try:
+            with mock.patch.object(self.bq.tempfile, "gettempdir", return_value=tmp):
+                self.bq._sweep_hub_images()
+            self.assertEqual(sorted(os.listdir(tmp)), ["keep-me", "mr-hub-images-new"])
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
 
     def test_the_machine_refuses_images_that_didnt_come_or_are_wrong(self):
         j = self.submit(image_copies=[self.copy()])

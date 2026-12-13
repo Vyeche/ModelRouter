@@ -227,7 +227,8 @@ def run_given(payload, send, own_process=False):
         if bad or len(got) != len(job["image_copies"]):
             send({"refused": f"the job's images didn't come with it ({bad or 'missing'})"})
             return 0
-        here = tempfile.mkdtemp(prefix="mr-hub-images-")
+        _sweep_hub_images()
+        here = tempfile.mkdtemp(prefix=HUB_IMAGES_PREFIX)
         job["images"] = _save_image_copies(jid, got, here)
     store = GivenJob(jobs, hub, send)
     _GIVEN, before = store, _GIVEN
@@ -1821,6 +1822,22 @@ def clean_image_copies(copies):
                              "or smaller ones")
         out.append((name, kind, raw))
     return out
+
+
+HUB_IMAGES_PREFIX = "mr-hub-images-"
+
+
+def _sweep_hub_images(older_than=3600):
+    """Private image folders left by hub runs that were stopped by a signal (a cancel), which skips their clean-up:
+    removed before the next run makes its own. A run lasts well under an hour."""
+    base = tempfile.gettempdir()
+    with contextlib.suppress(OSError):
+        for n in os.listdir(base):
+            p = os.path.join(base, n)
+            with contextlib.suppress(OSError):
+                if n.startswith(HUB_IMAGES_PREFIX) and os.path.isdir(p) and not os.path.islink(p) \
+                        and os.stat(p).st_uid == os.getuid() and time.time() - os.path.getmtime(p) > older_than:
+                    shutil.rmtree(p, ignore_errors=True)
 
 
 def images_dir():
@@ -3722,9 +3739,19 @@ def retry(job_id):
         raise ValueError("this job hasn't finished")
     if old.get("status") == "refused":
         raise ValueError("a refused job would be refused again")
+    images, image_copies = old.get("images") or [], []
+    if old.get("image_copies"):            # sent as copies: again as copies, so it still runs anywhere (#158)
+        try:
+            for c, p in zip(old["image_copies"], images):
+                with open(p, "rb") as f:
+                    image_copies.append({"name": c["name"], "type": c["type"],
+                                         "data": base64.b64encode(f.read()).decode()})
+        except OSError:
+            raise ValueError("this job's images are gone, so it can't run again") from None
+        images = []
     return submit(old["prompt"], old["who"], think=old.get("think"), yesno=old.get("yesno"), files=old.get("files") or [],
-                  copies=old.get("copies") or [],
-                  images=old.get("images") or [], max_tokens=old.get("max_tokens"), cloud_ok=old.get("cloud_ok"),
+                  copies=old.get("copies") or [], image_copies=image_copies,
+                  images=images, max_tokens=old.get("max_tokens"), cloud_ok=old.get("cloud_ok"),
                   description=old.get("description") if old.get("described_by") == "submitter" else None,
                   continue_from=old.get("continue_from"), tools=old.get("tools"),
                   task=old.get("task") if "task named by the caller" in str(old.get("why") or "") else None)
