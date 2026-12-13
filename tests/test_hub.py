@@ -744,6 +744,41 @@ class TheHubsDashboardSignIn(unittest.TestCase):
             srv.server_close()
 
 
+class WhereTheDashboardRuns(unittest.TestCase):
+    """A badge by the title, the tab's name and the sign-in page tell the hub's dashboard from a PC's own."""
+
+    def pages(self, hub):
+        import dashboard
+        with mock.patch.dict(os.environ, {"MODEL_ROUTER_HUB": "on" if hub else ""}):
+            return dashboard.page_html(), dashboard.login_html()
+
+    def test_the_hub_says_hub_server(self):
+        page, login = self.pages(True)
+        self.assertIn("<title>Model Router · Hub server</title>", page)
+        self.assertRegex(page, r'<h1>Model Router</h1><span class="where hub" title="[^"]+">Hub server</span></a>')
+        self.assertIn('aria-label="Model Router (Hub server): home"', page)
+        self.assertIn("<title>Model Router · Hub server: sign in</title>", login)
+        self.assertIn('class="where hub"', login)
+        self.assertIn("MR_DASH_TOKEN_FILE", login)                  # where the hub's token really is
+        self.assertNotIn("~/.config/model-router/dashboard-token", login)
+        self.assertNotIn("{msg}", login)
+
+    def test_a_pc_says_this_pc(self):
+        page, login = self.pages(False)
+        self.assertIn("<title>Model Router · This PC</title>", page)
+        self.assertRegex(page, r'<h1>Model Router</h1><span class="where local" title="[^"]+">This PC</span></a>')
+        self.assertNotIn('class="where hub"', page)
+        self.assertIn('class="where local"', login)
+        self.assertIn("~/.config/model-router/dashboard-token", login)
+
+    def test_a_wrong_token_keeps_the_badge(self):
+        import dashboard
+        with mock.patch.dict(os.environ, {"MODEL_ROUTER_HUB": "on"}):
+            page = dashboard.login_html('<p class="err">That token is not right.</p>')
+        self.assertIn("That token is not right.", page)
+        self.assertIn('class="where hub"', page)
+
+
 class TheHubsDashboard(unittest.TestCase):
     """Hub plan step 3d: on the hub, the dashboard's PC group is the machine, from its last report."""
     setUp = td.DispatchRouting.setUp

@@ -549,6 +549,37 @@ def hub_on():
     return os.environ.get("MODEL_ROUTER_HUB", "").strip().lower() == "on"
 
 
+def where():
+    """Where this dashboard runs, for the badge by its title and the tab's name, so the hub's dashboard and a PC's
+    own can be told apart at a glance: (label, css class, what it means)."""
+    if hub_on():
+        return "Hub server", "hub", "This dashboard runs on the hub: its queue keeps working while the PC is off."
+    return "This PC", "local", "This dashboard runs on this PC and shows this PC's own queue."
+
+
+def _badge():
+    label, cls, tip = where()
+    return f'<span class="where {cls}" title="{tip}">{label}</span>'
+
+
+def page_html():
+    label = where()[0]
+    return (PAGE.replace("<title>Model Router</title>", f"<title>Model Router · {label}</title>")
+                .replace('aria-label="Model Router: home"', f'aria-label="Model Router ({label}): home"')
+                .replace("<h1>Model Router</h1></a>", f"<h1>Model Router</h1>{_badge()}</a>"))
+
+
+def login_html(msg=""):
+    label = where()[0]
+    page = (LOGIN.replace("<title>Model Router: sign in</title>", f"<title>Model Router · {label}: sign in</title>")
+                 .replace("<h1>Model Router</h1>", f"<h1>Model Router {_badge()}</h1>"))
+    if hub_on():
+        page = page.replace("The token is in <code>~/.config/model-router/dashboard-token</code> on the PC that runs "
+                            "the dashboard.", "The token is in the hub's <code>dashboard-token</code> file (its "
+                            "<code>MR_DASH_TOKEN_FILE</code>), readable only by the hub and its admin.")
+    return page.replace("{msg}", msg)
+
+
 def hub_signin(env=None):
     """How the hub's dashboard signs people in, from its settings: (token, addresses, bind address). Raises
     SystemExit with the reason when one is missing, so it never starts without a sign-in (#153):
@@ -852,7 +883,7 @@ class Handler(BaseHTTPRequestHandler):
         if not self._host_ok():
             return self._send(421, '{"error": "wrong host"}')
         if self.path == "/login":
-            return self._send(200, LOGIN.replace("{msg}", ""), "text/html")
+            return self._send(200, login_html(), "text/html")
         if self.path in ("/favicon.svg", "/favicon.ico"):    # no secrets in a logo: no sign-in needed
             return self._send(200, LOGO_SVG, "image/svg+xml")
         if not self._authed():
@@ -860,7 +891,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(401, '{"error": "sign in again"}')
             return self._redirect("/login")
         if self.path == "/":
-            return self._send(200, PAGE, "text/html")
+            return self._send(200, page_html(), "text/html")
         if self.path == "/api/state":
             try:
                 return self._send(200, json.dumps(state()))
@@ -878,7 +909,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._redirect("/", f"{COOKIE}={self.server.token}; Path=/; Max-Age={30 * 86400}; "
                                            "HttpOnly; SameSite=Strict")
             time.sleep(1.5)   # slow down guessing
-            return self._send(401, LOGIN.replace("{msg}", '<p class="err">That token is not right.</p>'), "text/html")
+            return self._send(401, login_html('<p class="err">That token is not right.</p>'), "text/html")
         if self.path not in ("/api/cancel", "/api/job", "/api/settings", "/api/notices", "/api/providers") or self.headers.get("X-Batch-Dashboard") != "1" \
                 or not self._authed():
             return self._send(403, '{"error": "refused"}')
@@ -1048,6 +1079,9 @@ button { margin-top: 14px; width: 100%; padding: 9px; border: 0; border-radius: 
   font: 600 .92rem "Fira Sans", system-ui, sans-serif; cursor: pointer; transition: background .15s ease-out; }
 button:hover { background: #ff9216; }
 .err { color: #f07a6e; margin: 12px 0 0; }
+.where { margin-left: 6px; padding: 1px 8px; border: 1px solid #464646; border-radius: 999px; color: #a9a9a9;
+  font-size: .74rem; font-weight: 600; vertical-align: 2px; }
+.where.hub { border-color: rgba(230,126,0,.55); background: rgba(230,126,0,.14); color: #ffa53d; }
 </style></head><body>
 <form method="post" action="/login">
   <h1>Model Router</h1>
@@ -1513,6 +1547,9 @@ pre .nh.first { margin-top: 0; }
 /* ---- header: brand, views, live dot */
 .brand { display: flex; align-items: center; gap: 10px; color: inherit; text-decoration: none; }
 .brand img { display: block; border-radius: 7px; }
+.where { padding: 1px 8px; border: 1px solid var(--line); border-radius: 999px; color: var(--muted); font-size: .74rem;
+  font-weight: 600; letter-spacing: .02em; white-space: nowrap; }
+.where.hub { border-color: var(--accent-line); background: var(--accent-soft); color: var(--accent-text); }
 .views { display: flex; gap: 2px; padding: 3px; border: 1px solid var(--line); border-radius: 9px; background: var(--panel);
   min-width: 0; max-width: 100%; overflow-x: auto; scrollbar-width: none; }
 .views::-webkit-scrollbar { display: none; }
