@@ -590,7 +590,8 @@ The [wiki](../../wiki) has the how-to pages, for you and for the AI agents that 
 - [Troubleshooting](../../wiki/Troubleshooting): symptoms and what to check.
 
 In the repo: [docs/REMOTE.md](docs/REMOTE.md) (using the queue from other machines) and
-[docs/REMOTE-PLAN.md](docs/REMOTE-PLAN.md) (why it's split that way).
+[docs/REMOTE-PLAN.md](docs/REMOTE-PLAN.md) (why it's split that way), and
+[docs/HUB-PLAN.md](docs/HUB-PLAN.md) (the next step: the home server holds the queue and dashboard, every machine adds its models).
 
 ## Tests
 `python3 -W ignore -I -m unittest discover -s tests` (66 tests). They never touch real servers or files in the home

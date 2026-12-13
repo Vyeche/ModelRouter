@@ -4,6 +4,9 @@
 PC that dials out to it, cut at the MCP tool boundary: the queue files stay on the GPU PC for now. How to use it:
 [REMOTE.md](REMOTE.md).
 
+**Next:** the owner asked for the home server to hold the queue and dashboard too, with every machine adding its models.
+That plan is [HUB-PLAN.md](HUB-PLAN.md).
+
 The ask: run Model Router on the home server (Portainer) instead of only on the GPU PC, so other machines, such as a second
 workstation, can use it too.
 
