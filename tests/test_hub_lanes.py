@@ -174,7 +174,31 @@ class HubLanes(unittest.TestCase):
         self.assertEqual(pc.receive({"attempt": a, "msg": {"refused": "this PC's lane is off here"}}), "refused")
         j = self.bq.load(jid)
         self.assertEqual((j["status"], j["remote"]), ("waiting", None))
-        self.assertGreater(j["not_before"], time.time() + 60)
+        self.assertGreater(j["pc_not_before"], time.time() + 60)       # only this machine's PC lane waits...
+        self.assertNotIn("not_before", j)                               # ...the Ollama box may take it at once
+
+    def test_a_job_another_pc_turned_down_can_go_to_the_ollama_box(self):
+        self.settings(spare=True)
+        self.job(1, pc_not_before=time.time() + 120)
+        started, _ = td.DispatchRouting.one_pass(self, ollama=td.OLLAMA)
+        self.assertEqual(started, [(f"{1:012x}", "ollama", td.OLLAMA)])
+
+    def test_a_restarted_hub_takes_back_the_attempts_still_running(self):
+        pc, jid, a = self.started()
+        fresh = hl.RemotePC(MACHINE, pc.link)                          # the hub restarted (a sync of main)
+        self.assertEqual(fresh.receive({"attempt": a, "msg": {"update": {"id": jid, "status": "done", "answer": "ok"}}}),
+                         "applied")
+        self.assertEqual(self.bq.load(jid)["answer"], "ok")
+        self.assertEqual(hl.RemotePC("other-pc", pc.link).attempts, {})    # another machine's jobs aren't its
+
+    def test_starting_a_job_here_clears_an_old_remote_attempt(self):
+        pc, jid, a = self.started()
+        self.bq.update(jid, status="waiting")
+        with mock.patch.object(self.bq.subprocess, "Popen", lambda *x, **k: mock.Mock(pid=None)):
+            self.bq._spawn(jid, "ollama", td.OLLAMA)
+        self.assertIsNone(self.bq.load(jid)["remote"])
+        self.assertEqual(pc.receive({"attempt": a, "end": -1}), "ended")
+        self.assertEqual(self.bq.load(jid)["status"], "running")          # the late end left the Ollama run alone
 
     def test_every_field_a_run_can_write_is_known(self):
         """Read from the code: each keyword of every update() reachable from _run is in RUN_FIELDS, so a new field
@@ -308,6 +332,8 @@ class TheMachineEnd(unittest.TestCase):
             json.dumps(r)                                          # plain data
             self.settings(local_only=True)
             self.assertEqual(rw.machine_report(runner)["cloud_free"], 0)
+            self.settings(pc=False)                         # this PC's lane off on its own dashboard: no model offered
+            self.assertEqual(rw.machine_report(runner)["state"], {})
 
     def test_the_worker_never_runs_a_hub_job_on_its_own_threads(self):
         src = open(os.path.join(ROOT, "remote_worker.py")).read()
