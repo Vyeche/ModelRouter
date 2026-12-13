@@ -76,10 +76,12 @@ def git(*a):
     return subprocess.run(["git", *a], capture_output=True, text=True, check=True).stdout.strip()
 
 
-@unittest.skipUnless(shutil.which("busybox") and shutil.which("git"), "needs busybox and git")
+SHELL = ["busybox", "sh"] if shutil.which("busybox") else ["sh"]
+
+
 class TheSyncScript(unittest.TestCase):
-    """The sync service's script, run for one pass under busybox sh (as in the alpine/git image) against a
-    throwaway copy of this repository and a throwaway code folder."""
+    """The sync service's script, run for one pass under busybox sh as in the alpine/git image (or the plain sh,
+    where busybox isn't installed) against a throwaway copy of this repository and a throwaway code folder."""
 
     def setUp(self):
         self.t = tempfile.mkdtemp(prefix="mr-sync-")
@@ -95,7 +97,7 @@ class TheSyncScript(unittest.TestCase):
         shutil.rmtree(self.t)
 
     def sync(self):
-        r = subprocess.run(["busybox", "sh", "-c", self.script], capture_output=True, text=True, timeout=60)
+        r = subprocess.run([*SHELL, "-c", self.script], capture_output=True, text=True, timeout=60)
         return r.stdout + r.stderr
 
     def test_one_pass_after_another(self):
