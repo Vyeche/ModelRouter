@@ -99,8 +99,22 @@ Each step is its own pull request, tested, and can be rolled back alone.
    - **3d, the dashboard on the hub (done, off):** the PC group is named after the machine and filled from its last
      report ("not connected" when it hasn't reported within the lease, "in use" while its Strata is busy). It never
      reads the home server as if it were the PC: the Strata activity and the PC's readings are hidden there.
-   - **Step 3 is built.** Next: the security review (#151), the encrypted dataset (#152) and the dashboard's sign-in
-     on the hub (#153); only then the stack change, with the owner's yes.
+   - **Step 3 is built, and reviewed (#151).** The review's fixes, each with a test:
+     - a machine's values must be of the kind a run writes, or the whole update is dropped;
+     - only the home machine is served on the machine routes until step 5, with at most 4 calls open at once, and
+       the hub closes connections past 64 at once;
+     - items are kept only for the machine's live runs, and the incoming spool is capped;
+     - a token in both the machines file and the chats file works as neither;
+     - lab scores are checked row by row (names as text, scores as finite numbers) and tried for every task before
+       they are kept; the PC doesn't send refused ones again until they change;
+     - the hub restarts when any of its code changes;
+     - the PC takes at most one hub job on its lane, stays within its own cloud limit (its own jobs counted) and
+       runs at most 4 hub jobs at once;
+     - on the hub, each chat sees and changes only its own jobs (the front door is unchanged).
+   - **For the stack change:** publish the hub's port only on the tailnet address, written `${MR_BIND:?}` so a
+     missing address stops the deploy instead of opening every interface.
+   - Next: the encrypted dataset (#152) and the dashboard's sign-in on the hub (#153); only then the stack change,
+     with the owner's yes.
 4. **The hub next to the local queues** (decision 5). Start the hub with its own empty job folder, settings and lab
    scores, and give each chat both: its machine's own queue (local files, the cloud signed in there) and the hub
    (any machine's models, file copies). Nothing is moved; the GPU PC's queue keeps working as it does now.

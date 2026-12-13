@@ -54,7 +54,8 @@ class Hub(unittest.TestCase):
         self.clients = os.path.join(self.dir, "clients")
         with open(self.clients, "w") as f:
             f.write(f"laptop {CHAT}\ntrusted {CLOUD_CHAT} cloud\n")
-        self.srv = hub.make_server("127.0.0.1", 0, self.machines, next_wait=1, clients_path=self.clients)
+        self.srv = hub.make_server("127.0.0.1", 0, self.machines, next_wait=1, clients_path=self.clients,
+                                   home=MACHINE)
         self.srv.quiet, self.kicks = True, []
         self.srv.kick = lambda: self.kicks.append(1)      # never a real dispatcher in tests
         threading.Thread(target=self.srv.serve_forever, daemon=True).start()
@@ -80,8 +81,8 @@ class Hub(unittest.TestCase):
         except urllib.error.HTTPError as e:
             return e.code
 
-    def job(self, n=1):
-        return td.DispatchRouting.waiting(self, n)
+    def job(self, n=1, **kw):
+        return td.DispatchRouting.waiting(self, n, **kw)
 
     # --- it is off unless switched on ---
     def test_it_is_off_by_default(self):
@@ -241,6 +242,7 @@ class Hub(unittest.TestCase):
             d.stderr.close()
 
     def test_a_dropped_call_up_is_sent_again(self):
+        self.job(1, status="running", remote={"machine": MACHINE, "attempt": "a" * 16})
         c = self.client()
         c.send_up({"attempt": "a" * 16, "end": 0})
         with mock.patch.object(c, "_req", side_effect=OSError("network down")):
@@ -249,6 +251,72 @@ class Hub(unittest.TestCase):
         self.assertEqual(len(c.outbox), 1)                                  # kept for the next try
         self.assertTrue(c.up_once())
         self.assertEqual(hl.SpoolLink(MACHINE).take(MACHINE), [{"attempt": "a" * 16, "end": 0}])
+
+    def test_items_for_runs_the_machine_doesnt_have_are_dropped(self):
+        """Security review (#151): only the machine's live runs, so it can't fill the hub's disk with items."""
+        self.job(1, status="running", remote={"machine": MACHINE, "attempt": "a" * 16})
+        c = self.client()
+        c.send_up({"attempt": "b" * 16, "msg": {"update": {"answer": "x" * 1000}}})
+        c.send_up({"attempt": "a" * 16, "end": 0})
+        self.assertTrue(c.up_once())                                         # both acknowledged...
+        self.assertEqual(hl.SpoolLink(MACHINE).take(MACHINE), [{"attempt": "a" * 16, "end": 0}])   # ...one kept
+
+    def test_a_full_spool_makes_the_machine_wait(self):
+        self.job(1, status="running", remote={"machine": MACHINE, "attempt": "a" * 16})
+        c = self.client()
+        c.send_up({"attempt": "a" * 16, "end": 0})
+        with mock.patch.object(hl.SpoolLink, "in_size", return_value=hub.MAX_SPOOL_IN + 1):
+            with self.assertRaises(urllib.error.HTTPError):
+                c.up_once()
+        self.assertEqual(len(c.outbox), 1)                                   # kept, sent again later
+        self.assertTrue(self.kicks)
+
+    def test_a_token_in_both_files_works_as_neither(self):
+        with open(self.clients, "a") as f:
+            f.write(f"sneaky {TOKEN}\n")                                     # the machine's token, also as a chat
+        self.srv.machines.mine._stamp = self.srv.tokens.mine._stamp = None   # read the files again now
+        self.assertEqual(self.call("POST", "/machine/report", REPORT), 401)
+        self.assertEqual(self.call("POST", "/mcp", {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}), 401)
+
+    def test_the_hub_restarts_for_a_change_to_any_of_its_code(self):
+        watched = hub.code_times()
+        for n in ("hub.py", "hub_lanes.py", "remote_calls.py", "front_door.py", "batch_queue.py", "mcp_server.py"):
+            self.assertIn(n, watched)
+
+    def test_too_many_connections_are_closed_at_once(self):
+        import socket
+        with mock.patch.object(hub, "MAX_CONNECTIONS", 1):
+            srv = hub.make_server("127.0.0.1", 0, self.machines, home=MACHINE)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            idle = socket.create_connection(srv.server_address, timeout=5)      # holds the only slot, sends nothing
+            time.sleep(0.3)
+            other = socket.create_connection(srv.server_address, timeout=5)
+            other.sendall(b"GET /health HTTP/1.1\r\nHost: x\r\n\r\n")
+            self.assertEqual(other.recv(100), b"")                              # closed without an answer
+            other.close()
+            idle.close()
+            time.sleep(0.3)
+            base = f"http://127.0.0.1:{srv.server_address[1]}/health"          # the slot is free again
+            with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(base, timeout=5) as r:
+                self.assertEqual(r.status, 200)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    def test_one_machine_cant_hold_many_calls_open(self):
+        self.srv.next_wait = 3
+        got = []
+
+        def poll():
+            got.append(self.call("GET", "/machine/next?after=0"))
+        ts = [threading.Thread(target=poll) for _ in range(hub.MACHINE_CALLS + 2)]
+        for t in ts:
+            t.start()
+        for t in ts:
+            t.join()
+        self.assertEqual(got.count(429), 2)
+        self.assertEqual(got.count(200), hub.MACHINE_CALLS)
 
     def test_a_restarted_client_doesnt_run_jobs_again(self):
         hl.SpoolLink(MACHINE).send(MACHINE, {"kind": "job", "attempt": "c" * 16, "payload": {"job_id": "0" * 12}})
@@ -291,8 +359,9 @@ class LabScoresOnTheHub(unittest.TestCase):
         Hub.setUp(self)
         self.srv.home = MACHINE
         self.lab = os.path.join(self.dir, "lab.json")
+        self.rows = self.bq.mr.load_lab()["rows"]               # the tests' throwaway lab: real rows
         with open(self.lab, "w") as f:
-            json.dump({"rows": [{"model": "m-1", "code": 7}]}, f)
+            json.dump({"rows": self.rows}, f)
 
     tearDown = Hub.tearDown
 
@@ -308,21 +377,20 @@ class LabScoresOnTheHub(unittest.TestCase):
             c.report_once()
         self.assertEqual([a[1] for a, _ in req.call_args_list], ["/machine/report", "/machine/lab", "/machine/report"])
         with open(hub.lab_path()) as f:
-            self.assertEqual(json.load(f), {"rows": [{"model": "m-1", "code": 7}]})
+            self.assertEqual(json.load(f), {"rows": self.rows})
         self.assertEqual(os.stat(hub.lab_path()).st_mode & 0o077, 0)
         with open(self.lab, "w") as f:                       # the lab measured something new
-            json.dump({"rows": [{"model": "m-2", "code": 8}]}, f)
+            json.dump({"rows": self.rows[:1]}, f)
         c.report_once()
         with open(hub.lab_path()) as f:
-            self.assertEqual(json.load(f)["rows"][0]["model"], "m-2")
+            self.assertEqual(json.load(f)["rows"], self.rows[:1])
 
     def test_another_machine_never_sets_the_scores(self):
-        self.srv.home = "other-pc"
-        c = self.client()
-        with mock.patch.object(c, "_req", wraps=c._req) as req:
-            c.report_once()
-        self.assertEqual([a[1] for a, _ in req.call_args_list], ["/machine/report"])
-        self.assertEqual(self.call("POST", "/machine/lab", {"rows": []}), 403)
+        self.srv.home = "other-pc"                          # until step 5, only the home machine is served at all
+        for method, path, body in (("POST", "/machine/report", REPORT), ("POST", "/machine/lab", {"rows": []}),
+                                   ("POST", "/machine/up", {"items": []}), ("GET", "/machine/next", None)):
+            with self.subTest(path=path):
+                self.assertEqual(self.call(method, path, body), 403)
         self.assertFalse(os.path.exists(hub.lab_path()))
 
     def test_the_hub_starts_with_its_cloud_lane_off(self):
@@ -334,10 +402,38 @@ class LabScoresOnTheHub(unittest.TestCase):
             self.assertGreater(self.bq._settings_from({})["cloud_parallel"], 0)   # a PC's own queue: unchanged
 
     def test_bad_scores_are_refused(self):
-        for bad in ({"rows": "x"}, {"no": "rows"}, {"rows": [1]}):
+        for bad in ({"rows": "x"}, {"no": "rows"}, {"rows": [1]}, {"rows": [{"no": "id"}]}):
             with self.subTest(bad=bad):
                 self.assertEqual(self.call("POST", "/machine/lab", bad), 400)
         self.assertFalse(os.path.exists(hub.lab_path()))
+
+    def test_real_rows_with_a_broken_value_are_refused(self):
+        import copy
+        self.assertTrue(hub.lab_ok({"rows": self.rows}))
+        for k, v in (("humaneval", "x"), ("invalid", "x"), ("humaneval_of", 0), ("thinking", 5), ("prefix", None),
+                     ("humaneval", float("nan")), ("slow", {"a": float("inf")})):
+            with self.subTest(key=k, value=repr(v)):
+                rows = copy.deepcopy(self.rows)
+                rows[0][k] = v
+                self.assertFalse(hub.lab_ok({"rows": rows}))
+
+    def test_refused_scores_arent_sent_again_until_they_change(self):
+        with open(self.lab, "w") as f:
+            json.dump({"rows": [{"id": "broken"}]}, f)
+        c = self.client()
+        with mock.patch.object(c, "_req", wraps=c._req) as req:
+            c.report_once()
+            c.report_once()
+        self.assertEqual([a[1] for a, _ in req.call_args_list],
+                         ["/machine/report", "/machine/lab", "/machine/report"])
+
+    def test_scores_routing_cant_use_are_refused_and_the_old_ones_kept(self):
+        self.client().report_once()                                  # the good scores are in
+        before = hub.lab_fingerprint()
+        self.assertIsNotNone(before)
+        with mock.patch.object(self.bq.mr, "candidates", side_effect=KeyError("score")):
+            self.assertEqual(self.call("POST", "/machine/lab", {"rows": [{"id": "m"}]}), 400)
+        self.assertEqual(hub.lab_fingerprint(), before)
 
 
 class TheHubsDashboard(unittest.TestCase):
@@ -429,6 +525,26 @@ class ChatsOnTheHub(unittest.TestCase):
         self.assertFalse(res.get("isError"), text)
         (j,) = self.bq.all_jobs()
         self.assertEqual((j["who"], j["copies"][0]["name"]), ("laptop", "a.txt"))
+        _, text = self.call_tool("queue", {})
+        self.assertIn(j["id"], text)
+
+    def test_each_client_sees_and_changes_only_its_own_jobs(self):
+        """Security review (#151): the hub holds every client's jobs; one token must not reach the others'."""
+        with mock.patch.object(self.bq, "ensure_dispatcher"):
+            self.call_tool("submit", {"prompt": "Mine, private", "description": "the laptop's job"})
+        (j,) = self.bq.all_jobs()
+        for name, args in (("result", {"job_id": j["id"]}), ("cancel", {"job_id": j["id"]}),
+                           ("rate", {"job_id": j["id"], "rating": 1}),
+                           ("submit", {"prompt": "x", "description": "a follow-up", "continue_from": j["id"]})):
+            with self.subTest(tool=name):
+                res, text = self.call_tool(name, args, token=CLOUD_CHAT)          # another client
+                self.assertTrue(res.get("isError"))
+                self.assertIn("only its own jobs", text)
+        _, text = self.call_tool("queue", {"who": "laptop"}, token=CLOUD_CHAT)    # asking for another's: its own
+        self.assertNotIn(j["id"], text)
+        self.assertEqual(self.bq.load(j["id"])["status"], "waiting")              # not cancelled
+        res, text = self.call_tool("result", {"job_id": j["id"]})                 # its owner still can
+        self.assertFalse(res.get("isError"), text)
         _, text = self.call_tool("queue", {})
         self.assertIn(j["id"], text)
 

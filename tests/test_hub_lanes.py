@@ -142,6 +142,25 @@ class HubLanes(unittest.TestCase):
         pc.start(j["id"], "strata", td.STRATA)
         return pc, j["id"], link.sent[0]["attempt"]
 
+    def test_values_of_the_wrong_kind_are_never_taken(self):
+        """Security review (#151): a machine's values reach the dispatcher and the dashboard; a wrong kind there
+        would stop every lane, so the whole update is dropped."""
+        pc, jid, a = self.started()
+        for bad in ({"ran_on": "x"}, {"not_before": "x"}, {"draft": {"at": "x"}}, {"answer": {}},
+                    {"fits": 5}, {"tool_calls": ["x"]}, {"finished": float("inf")}, {"retries": True},
+                    {"ran_on": {"server": 5}}, {"handoff": {"a": {"b": {"c": {"d": {"e": 1}}}}}}):
+            with self.subTest(bad=str(bad)):
+                msg = {"attempt": a, "msg": {"update": dict(bad, id=jid, status="done")}}
+                self.assertEqual(pc.receive(msg), "dropped")
+                self.assertEqual(self.bq.load(jid)["status"], "running")
+        good = {"id": jid, "status": "done", "answer": "ok", "ran_on": {"server": "strata", "model": "m"},
+                "finished": time.time(), "fits": {"k": True}, "draft": None}
+        self.assertEqual(pc.receive({"attempt": a, "msg": {"update": good}}), "applied")
+
+    def test_a_report_of_the_wrong_kind_is_cleaned(self):
+        r = hl._clean_report({"mem": [10 ** 400, 1], "running": 5, "cloud_free": 10 ** 9, "last_turn": {"ended": "x"}})
+        self.assertEqual((r["mem"], r["running"], r["cloud_free"], r["last_turn"]), (None, [], self.bq.CLOUD_MAX, {}))
+
     def test_only_the_fields_a_run_writes_are_taken(self):
         pc, jid, a = self.started()
         r = pc.receive({"attempt": a, "msg": {"update": {"id": jid, "answer": "x", "prompt": "rewritten", "who": "me",
@@ -312,6 +331,49 @@ class TheMachineEnd(unittest.TestCase):
         msgs = self.wait_end(got, "d" * 16)
         self.assertLess(msgs[-1]["end"], 0)                    # stopped by a signal
         self.assertEqual(runner.running(), [])
+
+    def test_a_hub_cant_make_this_pc_run_more_than_its_limits(self):
+        """Security review (#151): one job on this PC's lane, its own cloud limit, and a cap on all hub runs."""
+        got = []
+        runner = rw.HubRunner(got.append, argv=[sys.executable, "-I", "-c", "import time; time.sleep(60)"])
+        self.settings(cloud_parallel=2)
+        sent = [("1", "strata"), ("2", "lemonade"), ("3", "nvidia"), ("4", "nvidia"), ("5", "nvidia"),
+                ("6", "provider"), ("7", "provider"), ("8", "provider")]
+        try:
+            with mock.patch.dict(os.environ, {"MR_HUB_LANES": "on"}):
+                for n, lane in sent:
+                    runner.handle({"kind": "job", "attempt": n * 16, "payload": {"where": lane}})
+            refused = {m["attempt"][0]: m["msg"]["refused"] for m in got if "refused" in (m.get("msg") or {})}
+            self.assertEqual(sorted(runner.running()), ["1" * 16, "3" * 16, "4" * 16, "6" * 16])
+            self.assertIn("lane already runs", refused["2"])
+            self.assertIn("cloud lane is full", refused["5"])
+            self.assertIn("already runs 4 jobs", refused["7"])
+        finally:
+            for a in runner.running():
+                runner.cancel(a)
+            for a in ("1", "3", "4", "6"):
+                self.wait_end(got, a * 16)
+
+    def test_the_runner_never_sends_while_holding_its_lock(self):
+        """send_up takes HubClient's lock, and HubClient.busy() takes the runner's inside its own: sending while
+        holding the runner's lock could lock both up, and then the worker never restarts for new code."""
+        held = []
+        runner = rw.HubRunner(lambda m: held.append(runner.lock.locked()), argv=[sys.executable, "-I", "-c", ""])
+        with mock.patch.dict(os.environ, {"MR_HUB_LANES": "on"}), mock.patch.object(rw, "HUB_RUNS_MAX", 0):
+            runner.handle({"kind": "job", "attempt": "f" * 16, "payload": {"where": "strata"}})     # refused: full
+        with mock.patch.dict(os.environ, {"MR_HUB_LANES": ""}):
+            runner.handle({"kind": "job", "attempt": "e" * 16, "payload": {"where": "strata"}})     # refused: off
+        self.assertEqual(held, [False] * 4)
+
+    def test_the_cloud_limit_counts_this_pcs_own_cloud_jobs(self):
+        got = []
+        runner = rw.HubRunner(got.append, argv=[sys.executable, "-I", "-c", ""])
+        self.settings(cloud_parallel=1)
+        td.DispatchRouting.waiting(self, 1, status="running", cloud_ok=True, ran_on={"server": "nvidia"},
+                                   pid=os.getpid())
+        with mock.patch.dict(os.environ, {"MR_HUB_LANES": "on"}):
+            runner.handle({"kind": "job", "attempt": "9" * 16, "payload": {"where": "nvidia"}})
+        self.assertIn("cloud lane is full", got[0]["msg"]["refused"])
 
     def test_odd_items_are_ignored(self):
         got = []

@@ -41,6 +41,9 @@ MAX_RUNNING = 16            # requests running here at once; more are answered "
 # then one exit message. machine_report says what this PC can take now. The network side joins them in step 3.
 
 HUB_LANES_OFF = "this machine doesn't run jobs for the hub (MR_HUB_LANES is off)"
+HUB_RUNS_MAX = 4               # hub jobs running here at once, all lanes together
+HUB_PROVIDER_RUNS = 2          # of them on added servers
+HUB_REPLY_MAX = 32 << 20       # the most this PC reads of one answer from the hub
 
 
 def hub_lanes_on():
@@ -67,16 +70,38 @@ class HubRunner:
         if item.get("kind") != "job" or not isinstance(item.get("payload"), dict):
             return
         if not hub_lanes_on():
-            self.send_up({"attempt": attempt, "msg": {"refused": HUB_LANES_OFF}})
-            self.send_up({"attempt": attempt, "end": 0})
-            return
+            return self._refuse(attempt, HUB_LANES_OFF)
         with self.lock:
             if attempt in self.procs:
                 return
-            p = subprocess.Popen(self.argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                                 start_new_session=True, text=True)
-            self.procs[attempt], self.lanes[attempt] = p, item["payload"].get("where")
+            full = self.full(item["payload"].get("where"))
+            if not full:
+                p = subprocess.Popen(self.argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                     start_new_session=True, text=True)
+                self.procs[attempt], self.lanes[attempt] = p, item["payload"].get("where")
+        if full:                    # sent after the lock is let go: send_up takes the client's lock (busy() the other way)
+            return self._refuse(attempt, full)
         threading.Thread(target=self._relay, args=(attempt, p, item["payload"]), daemon=True).start()
+
+    def _refuse(self, attempt, why):
+        self.send_up({"attempt": attempt, "msg": {"refused": why}})
+        self.send_up({"attempt": attempt, "end": 0})
+
+    def full(self, lane):
+        """Why this PC can't take one more hub job on `lane` now, or None (security review #151: a hub, even a
+        compromised one, never makes it run more than its own limits allow). Called under self.lock."""
+        if len(self.procs) >= HUB_RUNS_MAX:
+            return f"this machine already runs {HUB_RUNS_MAX} jobs for the hub"
+        on = lambda name: sum(1 for a in self.procs if self.lanes.get(a) == name)     # noqa: E731
+        if lane in ("strata", "lemonade") and on("strata") + on("lemonade"):
+            return "this PC's lane already runs a job for the hub"
+        if lane == "provider" and on("provider") >= HUB_PROVIDER_RUNS:
+            return "this machine's added servers already run jobs for the hub"
+        if lane == "nvidia":
+            own = ms.bq.queue_settings()
+            if ms.bq.cloud_slots_used(ms.bq.all_jobs()) + on("nvidia") >= ms.bq.cloud_cap(own):
+                return "this machine's cloud lane is full (its own limit, its own jobs counted)"
+        return None
 
     def _relay(self, attempt, p, payload):
         try:
@@ -150,6 +175,7 @@ class HubClient:
         self.runner = HubRunner(self.send_up, argv)
         self.report_fn = report_fn or machine_report
         self.lab_path = lab_path or ms.bq.mr.LAB          # this PC's AI Model Lab scores, sent when the hub's differ
+        self.lab_refused = None
         self.lock, self.wake = threading.Lock(), threading.Event()
         st = self._load()
         num = lambda v: v if isinstance(v, int) and not isinstance(v, bool) else 0      # noqa: E731
@@ -185,7 +211,9 @@ class HubClient:
                                    headers={"Authorization": "Bearer " + self.token,
                                             **({"Content-Type": "application/json"} if data else {})})
         with self.opener.open(r, timeout=timeout) as resp:
-            raw = resp.read()
+            raw = resp.read(HUB_REPLY_MAX + 1)
+            if len(raw) > HUB_REPLY_MAX:
+                raise ValueError("the hub's answer is too large")
             return resp.status, (json.loads(raw) if raw else None)
 
     def send_up(self, item):
@@ -208,8 +236,15 @@ class HubClient:
                 raw = f.read()
         except OSError:
             return                                       # no scores here: nothing to send
-        if hashlib.sha256(json.dumps(json.loads(raw), sort_keys=True).encode()).hexdigest()[:32] != theirs:
-            self._req("POST", "/machine/lab", json.loads(raw), timeout=60)
+        mine = hashlib.sha256(json.dumps(json.loads(raw), sort_keys=True).encode()).hexdigest()[:32]
+        if mine != theirs and mine != self.lab_refused:
+            try:
+                self._req("POST", "/machine/lab", json.loads(raw), timeout=60)
+            except urllib.error.HTTPError as e:
+                if e.code != 400:
+                    raise
+                self.lab_refused = mine           # the hub can't route with these: not again until they change
+                sys.stderr.write("the hub refused this PC's lab scores (it keeps its old ones)\n")
 
     def up_once(self):
         """Send what waits in the outbox; drop what the hub acknowledged. True if the outbox is now empty."""

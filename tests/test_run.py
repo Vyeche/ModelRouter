@@ -214,6 +214,10 @@ class RunOutcomesForTheHub(RunOutcomes):
         for m in msgs:                              # the hub's side: apply what came back
             if "update" in m:
                 fields = dict(m["update"])
+                import hub_lanes                    # the hub refuses a whole update with a value of the wrong kind:
+                bad = {k: v for k, v in fields.items()       # every real run's must pass (security review #151)
+                       if k in hub_lanes.RUN_FIELDS and not hub_lanes.field_ok(k, v)}
+                self.assertEqual(bad, {}, "a real run's update the hub would drop")
                 bq.update(fields.pop("id"), **fields)
             elif "notice" in m:
                 bq.notify(**m["notice"])
