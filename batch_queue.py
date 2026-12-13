@@ -298,7 +298,7 @@ def run_given_turn(payload, out, own_process=False, box=None):
         if jid in attempts:
             out({"attempt": attempts[jid], "msg": msg})
     store = GivenJob(jobs, hub, route)
-    store.ok, store.out = {}, out
+    store.ok, store.out = {}, out              # ok: the jobs this turn may run (all_jobs lists only these, #175)
     if box is not None:
         box["store"] = store
     folders, ok = [], store.ok
@@ -384,7 +384,8 @@ def update(job_id, **kw):
 
 def all_jobs():
     if _GIVEN is not None:                      # only the jobs the hub sent (spread_order looks at running cloud jobs)
-        return sorted((_GIVEN.load(i) for i in _GIVEN.jobs), key=lambda j: j.get("created", 0))
+        ids = _GIVEN.jobs if getattr(_GIVEN, "ok", None) is None else _GIVEN.ok    # a turn: only its vetted jobs
+        return sorted((_GIVEN.load(i) for i in ids), key=lambda j: j.get("created", 0))
     out = []
     for name in os.listdir(jobs_dir()):
         if name.endswith(".json") and ID.fullmatch(name[:-5]):
@@ -1171,7 +1172,7 @@ def _settings_from(saved):
     """Queue settings from a saved dict, each value checked: one that is missing or odd falls back to its default."""
     s = dict(SETTINGS_DEFAULTS)
     if os.environ.get("MODEL_ROUTER_HUB", "").strip().lower() == "on":
-        s["cloud_parallel"] = 0      # the hub starts with its cloud lane off: the home server isn't signed in (#159)
+        s["cloud_parallel"] = 0      # the hub starts with its cloud lane off; on, cloud jobs go to the PC's cloud (#159)
     if not isinstance(saved, dict):
         saved = {}
     c = saved.get("cloud_parallel")

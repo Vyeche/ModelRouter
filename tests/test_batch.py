@@ -1286,9 +1286,12 @@ class BatchUnits(unittest.TestCase):
         """#156: the hub sends the turn; the machine runs it (lemonade_turn on the jobs sent) and puts Strata back."""
         bq = self.bq
         self._turn_rig()
-        jobs = self._chat_jobs(2)
+        jobs = self._chat_jobs(3)
+        bq.update(jobs[2]["id"], status="running", cloud_live={"model": "nvidia/x"})   # a cloud job running meanwhile
+        jobs = jobs[:2]
 
         def machine(payload, out):
+            self.assertTrue(any(set(j) == {"id", "status", "created", "cloud_live"} for j in payload["jobs"]))
             bq.run_given_turn(payload, out, own_process=True)
             return 0
         pc, run, _ = self._hub_turn(jobs, machine)
