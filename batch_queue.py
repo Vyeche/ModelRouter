@@ -170,12 +170,12 @@ def given_refusal(job, where, own, hub):
     (hub: the settings the hub sent): a review never runs on a local model; the cloud only with cloud_ok, not under
     Local only (here or on the hub) and not with this machine's cloud lane at 0; this PC's lane (Strata, Lemonade)
     only while it is on here, and added servers only while Spare servers is on here; no tools jobs yet (what the
-    tools read would be stored on the hub: the owner's call); no file paths or images (they would be read from
-    this machine; file copies travel with the job)."""
+    tools read would be stored on the hub: the owner's call); no file or image paths (they would be read from
+    this machine; file and image copies travel with the job)."""
     if where not in GIVEN_LANES:
         return f"lane {where!r} isn't one this machine runs for the hub"
-    if job.get("files") or job.get("images"):
-        return "file paths and images can't be run for the hub: send file copies"
+    if job.get("files") or (job.get("images") and not job.get("image_copies")):
+        return "file paths and image paths can't be run for the hub: send file copies and image copies"
     if job.get("tools") or job.get("tool_groups"):
         return "tools jobs aren't run for the hub yet"
     if where == "nvidia":
@@ -213,6 +213,23 @@ def run_given(payload, send, own_process=False):
         return 0
     own, hub = queue_settings(), _settings_from(settings)       # own: read from this machine before the swap
     hub["local_only"] = bool(hub.get("local_only") or own.get("local_only"))    # either side's Local only holds
+    here = None
+    if job.get("image_copies"):
+        # The images came as data with the job (#158): checked again here, whatever the hub checked, and written to
+        # a private folder for this run only. The job's image paths are this machine's for the run; the hub keeps
+        # its own (it takes back only a run's results).
+        try:
+            got = clean_image_copies(job.pop("image_data", None))
+        except ValueError as e:
+            got, bad = [], str(e)
+        else:
+            bad = None
+        if bad or len(got) != len(job["image_copies"]):
+            send({"refused": f"the job's images didn't come with it ({bad or 'missing'})"})
+            return 0
+        _sweep_hub_images()
+        here = tempfile.mkdtemp(prefix=HUB_IMAGES_PREFIX)
+        job["images"] = _save_image_copies(jid, got, here)
     store = GivenJob(jobs, hub, send)
     _GIVEN, before = store, _GIVEN
     try:
@@ -223,6 +240,8 @@ def run_given(payload, send, own_process=False):
         return _run(jid, where, str(payload.get("model") or ""), bool(payload.get("think")))
     finally:
         _GIVEN = before
+        if here:
+            shutil.rmtree(here, ignore_errors=True)
 
 
 def load(job_id):
@@ -700,6 +719,22 @@ def cleanup():
                 os.remove(_path(job["id"]))
             except OSError:
                 pass
+    _drop_unused_image_copies()
+
+
+def _drop_unused_image_copies():
+    """Image copies whose job is gone (cleaned up, or never saved) are removed with it."""
+    folder = images_dir()
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return
+    used = {os.path.basename(p) for j in all_jobs() for p in (j.get("images") or [])}
+    for n in names:
+        if n not in used and ID.fullmatch(n.split("-", 1)[0]):
+            with contextlib.suppress(OSError):
+                if time.time() - os.path.getmtime(os.path.join(folder, n)) > 600:    # not one being submitted now
+                    os.remove(os.path.join(folder, n))
 
 
 # ---------------------------------------------------------------- matching ----
@@ -1748,13 +1783,89 @@ def clean_copies(copies):
     return out
 
 
+IMAGE_COPIES_MAX = 4                     # images one job may carry as copies...
+IMAGE_COPIES_MAX_BYTES = 2 * 1024 * 1024  # ...in all, decoded (base64 makes it about 2.7 MB: under the 4 MB a call)
+IMAGE_TYPES = {"image/png": (b"\x89PNG\r\n\x1a\n",), "image/jpeg": (b"\xff\xd8\xff",),
+               "image/gif": (b"GIF87a", b"GIF89a"), "image/webp": (b"RIFF",)}
+_IMAGE_EXT = {"image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp"}
+
+
+def clean_image_copies(copies):
+    """Images a sender attached as copies (#158), checked: [{"name", "type", "data": base64}] -> [(name, type,
+    bytes)]. What a chat on another machine sends instead of image paths. The type must match the bytes."""
+    if not copies:
+        return []
+    if not isinstance(copies, (list, tuple)):
+        raise ValueError("image_copies must be a list of {name, type, data}")
+    if len(copies) > IMAGE_COPIES_MAX:
+        raise ValueError(f"at most {IMAGE_COPIES_MAX} image copies per job, not {len(copies)}")
+    out, size = [], 0
+    for c in copies:
+        if not isinstance(c, dict) or not all(isinstance(c.get(k), str) for k in ("name", "type", "data")):
+            raise ValueError("each image copy is {name, type, data}, all text (data in base64)")
+        name, kind = c["name"].strip(), c["type"].strip().lower()
+        if not name or len(name) > COPY_NAME_MAX or any(ch in name for ch in "\r\n\t\0"):
+            raise ValueError(f"an image copy's name is one line of 1 to {COPY_NAME_MAX} characters")
+        if kind not in IMAGE_TYPES:
+            raise ValueError(f"an image copy's type is one of {', '.join(sorted(IMAGE_TYPES))}, not {kind!r}")
+        if len(c["data"]) > (IMAGE_COPIES_MAX_BYTES * 4) // 3 + 8:
+            raise ValueError(f"image copies are over {IMAGE_COPIES_MAX_BYTES // (1024 * 1024)} MB in all")
+        try:
+            raw = base64.b64decode(c["data"], validate=True)
+        except (ValueError, TypeError):
+            raise ValueError(f"image copy {name!r} isn't valid base64") from None
+        if not raw.startswith(IMAGE_TYPES[kind]) or (kind == "image/webp" and raw[8:12] != b"WEBP"):
+            raise ValueError(f"image copy {name!r} isn't a {kind.split('/')[1].upper()} image")
+        size += len(raw)
+        if size > IMAGE_COPIES_MAX_BYTES:
+            raise ValueError(f"image copies are over {IMAGE_COPIES_MAX_BYTES // (1024 * 1024)} MB in all: send fewer "
+                             "or smaller ones")
+        out.append((name, kind, raw))
+    return out
+
+
+HUB_IMAGES_PREFIX = "mr-hub-images-"
+
+
+def _sweep_hub_images(older_than=3600):
+    """Private image folders left by hub runs that were stopped by a signal (a cancel), which skips their clean-up:
+    removed before the next run makes its own. A run lasts well under an hour."""
+    base = tempfile.gettempdir()
+    with contextlib.suppress(OSError):
+        for n in os.listdir(base):
+            p = os.path.join(base, n)
+            with contextlib.suppress(OSError):
+                if n.startswith(HUB_IMAGES_PREFIX) and os.path.isdir(p) and not os.path.islink(p) \
+                        and os.stat(p).st_uid == os.getuid() and time.time() - os.path.getmtime(p) > older_than:
+                    shutil.rmtree(p, ignore_errors=True)
+
+
+def images_dir():
+    return os.path.join(jobs_dir(), "images")
+
+
+def _save_image_copies(job_id, copies, folder=None):
+    """Write checked image copies as private files (mode 600, in a folder of mode 700) and return their paths: from
+    then on the job's images are files like any other, so every rule for images (never the cloud) holds."""
+    folder = folder or images_dir()
+    os.makedirs(folder, mode=0o700, exist_ok=True)
+    paths = []
+    for i, (_name, kind, raw) in enumerate(copies):
+        path = os.path.join(folder, f"{job_id}-{i}.{_IMAGE_EXT[kind]}")
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "wb") as f:
+            f.write(raw)
+        paths.append(path)
+    return paths
+
+
 def submit(prompt, who, think=False, yesno=False, files=(), images=(), max_tokens=None, cloud_ok=False,
            description=None, continue_from=None, task=None, tools=None, model=None, difficulty=None, combine=False,
-           _check_of=None, copies=()):
+           _check_of=None, copies=(), image_copies=()):
     """combine: two models work on it. The job is submitted as a first draft, and a second job (the one returned)
     has a different model check the draft against the task and give the final answer. Both are ordinary jobs:
     each goes only where it would be allowed on its own, and each counts against the limits."""
-    if combine and (tools or yesno or model or images):
+    if combine and (tools or yesno or model or images or image_copies):
         raise ValueError("combine doesn't go with tools, yesno, images or a named model: it needs two models free to "
                          "choose, and the checking step gets text only")
     if combine:
@@ -1776,6 +1887,9 @@ def submit(prompt, who, think=False, yesno=False, files=(), images=(), max_token
         return update(check["id"], difficulty_by=draft.get("difficulty_by"), difficulty_why=draft.get("difficulty_why"))
     prompt = str(prompt or "").strip()
     copies = clean_copies(copies)
+    image_copies = clean_image_copies(image_copies)
+    if image_copies and images:
+        raise ValueError("send images as image_paths or as image_copies, not both")
     difficulty = (str(difficulty).strip().lower() or None) if difficulty else None
     if difficulty and difficulty not in mr.DIFFICULTIES:
         raise ValueError(f"difficulty must be one of {', '.join(mr.DIFFICULTIES)}, not {difficulty!r}")
@@ -1785,7 +1899,7 @@ def submit(prompt, who, think=False, yesno=False, files=(), images=(), max_token
             raise ValueError(f"tools must be one of {', '.join(tb.GROUPS)} (one group per job), not {tools!r}")
         if cloud_ok:
             raise ValueError("a tools job stays on this PC (Strata): submit it without cloud_ok")
-        if images:
+        if images or image_copies:
             raise ValueError("a tools job takes text files, not images")
     if not prompt:
         raise ValueError("prompt is required")
@@ -1833,6 +1947,9 @@ def submit(prompt, who, think=False, yesno=False, files=(), images=(), max_token
            "described_by": "submitter" if str(description or "").strip() else "prompt", "tools": tools}
     if copies:
         job["copies"] = copies
+    if image_copies:
+        job["images"] = images = _save_image_copies(job["id"], image_copies)
+        job["image_copies"] = [{"name": n, "type": k} for n, k, _raw in image_copies]
     job["order"] = job["created"]
     if parent:
         job.update(continue_from=parent["id"], chain=parent.get("chain") or parent["id"],
@@ -3622,9 +3739,19 @@ def retry(job_id):
         raise ValueError("this job hasn't finished")
     if old.get("status") == "refused":
         raise ValueError("a refused job would be refused again")
+    images, image_copies = old.get("images") or [], []
+    if old.get("image_copies"):            # sent as copies: again as copies, so it still runs anywhere (#158)
+        try:
+            for c, p in zip(old["image_copies"], images):
+                with open(p, "rb") as f:
+                    image_copies.append({"name": c["name"], "type": c["type"],
+                                         "data": base64.b64encode(f.read()).decode()})
+        except OSError:
+            raise ValueError("this job's images are gone, so it can't run again") from None
+        images = []
     return submit(old["prompt"], old["who"], think=old.get("think"), yesno=old.get("yesno"), files=old.get("files") or [],
-                  copies=old.get("copies") or [],
-                  images=old.get("images") or [], max_tokens=old.get("max_tokens"), cloud_ok=old.get("cloud_ok"),
+                  copies=old.get("copies") or [], image_copies=image_copies,
+                  images=images, max_tokens=old.get("max_tokens"), cloud_ok=old.get("cloud_ok"),
                   description=old.get("description") if old.get("described_by") == "submitter" else None,
                   continue_from=old.get("continue_from"), tools=old.get("tools"),
                   task=old.get("task") if "task named by the caller" in str(old.get("why") or "") else None)

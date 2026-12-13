@@ -305,6 +305,26 @@ class Hub(unittest.TestCase):
             srv.shutdown()
             srv.server_close()
 
+    def test_big_items_come_a_few_at_a_time(self):
+        """With image and file copies an item can be MBs: a reply stays under the PC's limit, and nothing is lost."""
+        link = hl.SpoolLink(MACHINE)
+        for n in range(3):
+            link.send(MACHINE, {"kind": "cancel", "attempt": f"{n:016d}", "pad": "x" * 600})
+        got, after, spool = [], 0, ""
+        with mock.patch.object(hub, "NEXT_MAX_BYTES", 1000):
+            for _ in range(5):
+                r = urllib.request.Request(f"{self.base}/machine/next?after={after}&spool={spool}",
+                                           headers={"Authorization": "Bearer " + TOKEN})
+                with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(r, timeout=10) as resp:
+                    reply = json.loads(resp.read())
+                items, spool = reply["items"], reply["spool"]
+                if not items:
+                    break
+                self.assertLessEqual(len(items), 1)                 # two would be over the limit
+                got += items
+                after = items[-1]["seq"]
+        self.assertEqual([x["item"]["attempt"] for x in got], [f"{n:016d}" for n in range(3)])
+
     def test_one_machine_cant_hold_many_calls_open(self):
         self.srv.next_wait = 3
         got = []

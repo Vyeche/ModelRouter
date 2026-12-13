@@ -54,6 +54,7 @@ MAX_UP = 16 << 20           # what its runs sent since the last call (answers ca
 MAX_UP_ITEMS = 500
 NEXT_WAIT_S = 25            # the long poll for items
 NEXT_MAX_ITEMS = 50
+NEXT_MAX_BYTES = 16 << 20   # one reply's items, about; at least one item always goes. The PC reads at most 32 MB
 KICK_EVERY_S = 10           # the dispatcher is checked at least this often
 MAX_SPOOL_IN = 64 << 20     # what a machine sent and the dispatcher hasn't taken in yet; past it, sends wait
 MACHINE_CALLS = 4           # calls one machine may have open at once (its client uses three)
@@ -214,6 +215,18 @@ def _restart_on_change():
             os._exit(0)
 
 
+def _fit(items):
+    """As many items as fit in NEXT_MAX_BYTES, in order, and always the first: jobs with image and file copies can be
+    several MB each, and a reply over the PC's limit would be asked for again and again, never getting through."""
+    out, size = [], 0
+    for x in items:
+        size += len(json.dumps(x))
+        if out and size > NEXT_MAX_BYTES:
+            break
+        out.append(x)
+    return out
+
+
 def _item_ok(x):
     return (isinstance(x, dict) and isinstance(x.get("seq"), int) and not isinstance(x.get("seq"), bool)
             and isinstance(x.get("attempt"), str) and 8 <= len(x["attempt"]) <= 64 and x["attempt"].isalnum()
@@ -317,7 +330,7 @@ class Handler(fd.Handler):
             time.sleep(0.25)
             sid, items = link.items_after(after if spool == sid else 0, sid)
         self._log(name, "machine/next", 200, t0)
-        self._send(200, {"spool": sid, "items": items[:NEXT_MAX_ITEMS]})
+        self._send(200, {"spool": sid, "items": _fit(items[:NEXT_MAX_ITEMS])})
 
     def do_POST(self):
         t0 = time.time()
