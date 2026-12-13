@@ -289,8 +289,9 @@ The GIF and both screenshots use demo data.
   `~/.config/model-router/dashboard-token` (made on first run, mode 600). The browser keeps an HttpOnly,
   SameSite=Strict cookie for 30 days. `--local-only` skips the tailnet address. If Tailscale comes up after the
   dashboard (common at login), the tailnet address is added within 30 s, with no restart.
-- **Shows:** a top bar with Strata, Lemonade, the Ollama box and the cloud (short model names; the full ones on
-  hover); jobs (waiting and running, finished, all) with what each waits for or where it ran, live progress for jobs
+- **Shows:** a top bar grouped by what each part does: **This PC** (Strata, Lemonade), **Spares** (the Spare
+  servers switch, the Ollama box, added servers) and **Cloud** (the Local only switch, the cloud and cloud providers),
+  with short model names (the full ones on hover); jobs (waiting and running, finished, all) with what each waits for or where it ran, live progress for jobs
   on Strata and in the cloud, its prompt, answer and handoff note, and its chain (step N, which job it continues and
   which jobs continue it). The side column starts with waiting jobs per model, with the loaded model marked, to
   judge a switch (shown only when jobs wait for another model), then Strata activity, then Limits with the cloud
