@@ -1,16 +1,31 @@
-# Model Router's front door on the home server (Portainer stack "model-router"). See docs/REMOTE.md.
-# It holds no jobs and touches no model: the worker on the GPU PC (remote_worker.py) dials in and runs every request.
-# The sync service reads main from Gitea's repository on the home server every 2 minutes and copies front_door.py out;
-# the front door restarts itself when that file changes.
+# Model Router on the home server (Portainer stack "model-router"). See docs/REMOTE.md and docs/HUB-SETUP.md.
+# The front door holds no jobs and touches no model: the worker on the GPU PC (remote_worker.py) dials in and runs
+# every request. The hub (hub.py) and its dashboard keep the hub's jobs; they run only with the "hub" profile on
+# (COMPOSE_PROFILES=hub). Compose checks every required setting below even while that profile is off, so set the
+# hub's settings with the first update to this file (docs/HUB-SETUP.md). To stop the hub: stop its two containers,
+# then remove COMPOSE_PROFILES (removing it alone leaves running containers as they are).
+# The sync service reads main from Gitea's repository on the home server every 2 minutes and copies the code (the top-level
+# .py and .json files) into code/, replacing only files that changed and removing ones main no longer has; each
+# service restarts itself when its code changes.
 #
 # Set these in Portainer (never in this file):
-#   MR_BIND         the home server's tailnet address: the only address the port is published on
-#   MR_PORT         the port on that address
+#   MR_BIND         the home server's tailnet address: the only address the ports are published on
+#   MR_PORT         the front door's port on that address
 #   MR_DIR          a folder on the home server for this stack: code/ is written by sync, secrets/ is yours
 #   GITEA_REPOS     Gitea's repositories folder on the home server (read-only)
+# and for the hub (only with COMPOSE_PROFILES=hub):
+#   MR_JOBS_DIR       the hub's encrypted dataset, owned by MR_HUB_USER, mode 700
+#   MR_HUB_SECRETS    the hub's secrets folder, owned by MR_HUB_USER (never the front door's secrets/)
+#   MR_HUB_USER       "<uid>:<gid>" the hub runs as: the dataset's owner
+#   MR_HUB_MACHINE    the home machine's name, as in the hub's machines file
+#   MR_HUB_PUB_PORT   the hub's port on MR_BIND (machines and chats call it)
+#   MR_DASH_PUB_PORT  the hub dashboard's port on MR_BIND
+#   MR_DASH_HOSTS     "<name>:<port>,..." the addresses browsers use for the hub's dashboard
 #
 # secrets/clients:  one line per client, "<name> <token> [cloud]" (tokens at least 24 characters)
 # secrets/worker:   the worker's token, one line
+# The hub's own secrets (MR_HUB_SECRETS): machines ("<name> <token>" per machine), hub-clients ("<name> <token>
+# [cloud]" per chat), dashboard-token (one line of at least 32 characters). Never one token in two files.
 services:
   sync:
     image: alpine/git:2.54.0
@@ -26,12 +41,34 @@ services:
           REPO=$$(ls -d /repos/*/modelrouter.git 2>/dev/null | head -1)
           if [ -z "$$REPO" ]; then echo "SYNC ERROR: no modelrouter.git under /repos"; sleep 120; continue; fi
           sha=$$(git -c safe.directory='*' --git-dir="$$REPO" rev-parse --verify main 2>/dev/null)
-          if [ -n "$$sha" ] && [ "$$sha" != "$$(cat /code/.deployed 2>/dev/null)" ]; then
-            if git -c safe.directory='*' --git-dir="$$REPO" show "main:front_door.py" > /code/front_door.py.new; then
-              chmod 644 /code/front_door.py.new && mv -f /code/front_door.py.new /code/front_door.py
-              printf '%s' "$$sha" > /code/.deployed; echo "deployed $$sha"
+          # .deployed-all, not the old one-file sync's .deployed: the first pass after the change copies everything.
+          if [ -n "$$sha" ] && [ "$$sha" != "$$(cat /code/.deployed-all 2>/dev/null)" ]; then
+            rm -rf /code/.new /code/.new.tar && mkdir /code/.new
+            ok=1
+            # The archive is written whole to a file first: a git that dies midway fails here, never half-deployed.
+            git -c safe.directory='*' --git-dir="$$REPO" archive -o /code/.new.tar "$$sha" \
+              && tar -x -f /code/.new.tar -C /code/.new \
+              && [ -s /code/.new/front_door.py ] && [ -s /code/.new/hub.py ] || ok=
+            if [ -n "$$ok" ]; then
+              for f in /code/.new/*.py /code/.new/*.json; do      # top level only; a file that didn't change stays
+                [ -e "$$f" ] || continue
+                n=$${f##*/}
+                cmp -s "$$f" "/code/$$n" || { chmod 644 "$$f" && mv -f "$$f" "/code/$$n"; } || ok=
+              done
+              # Gone from main: gone here too, only when main's file list was read (never on a failed read).
+              names=$$(git -c safe.directory='*' --git-dir="$$REPO" ls-tree --name-only "$$sha") || names=
+              if echo "$$names" | grep -qxF hub.py; then
+                for f in /code/*.py /code/*.json; do
+                  [ -e "$$f" ] || continue
+                  echo "$$names" | grep -qxF "$${f##*/}" || rm -f "$$f"
+                done
+              fi
+            fi
+            rm -rf /code/.new /code/.new.tar
+            if [ -n "$$ok" ]; then
+              printf '%s' "$$sha" > /code/.deployed-all; echo "deployed $$sha"
             else
-              rm -f /code/front_door.py.new; echo "sync FAILED for $$sha"
+              echo "sync FAILED for $$sha: tried again next time"
             fi
           fi
           sleep 120
@@ -66,5 +103,83 @@ services:
       interval: 60s
       timeout: 5s
     mem_limit: 128m
+    labels:
+      com.centurylinklabs.watchtower.enable: "false"
+
+  hub:
+    profiles: [hub]
+    image: python:3.13.18-alpine3.25
+    container_name: model-router-hub
+    restart: unless-stopped
+    user: "${MR_HUB_USER:?}"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: [/tmp]
+    environment:
+      MR_HUB: "${MR_HUB:-on}"                      # "off" in the stack's settings stops it serving
+      MR_HUB_PORT: "8181"
+      MODEL_ROUTER_HUB_MACHINE: "${MR_HUB_MACHINE:?}"
+      MODEL_ROUTER_BATCH_DIR: /jobs
+      MODEL_ROUTER_CONFIG: /jobs/config.json
+      MODEL_ROUTER_LAB: /jobs/lab.json             # the home machine's lab scores, for any dispatcher started here
+      MODEL_ROUTER_TOOLS: "off"
+      MR_HUB_MACHINES_FILE: /secrets/machines
+      MR_HUB_CLIENTS_FILE: /secrets/hub-clients
+      HOME: /tmp
+      PYTHONDONTWRITEBYTECODE: "1"
+    volumes:
+      - ${MR_DIR}/code:/code:ro
+      - ${MR_JOBS_DIR:?}:/jobs
+      - ${MR_HUB_SECRETS:?}:/secrets:ro
+    ports:
+      - "${MR_BIND:?}:${MR_HUB_PUB_PORT:?}:8181"
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        until [ -s /code/hub.py ]; do echo "waiting for the first sync"; sleep 2; done
+        exec python3 -I /code/hub.py
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8181/health', timeout=3)"]
+      interval: 60s
+      timeout: 5s
+    mem_limit: 512m
+    labels:
+      com.centurylinklabs.watchtower.enable: "false"
+
+  hub-dashboard:
+    profiles: [hub]
+    image: python:3.13.18-alpine3.25
+    container_name: model-router-hub-dashboard
+    restart: unless-stopped
+    user: "${MR_HUB_USER:?}"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: [/tmp]
+    environment:
+      MODEL_ROUTER_HUB: "on"
+      MODEL_ROUTER_HUB_MACHINE: "${MR_HUB_MACHINE:?}"
+      MODEL_ROUTER_BATCH_DIR: /jobs
+      MODEL_ROUTER_CONFIG: /jobs/config.json
+      MODEL_ROUTER_LAB: /jobs/lab.json             # the home machine's lab scores, for any dispatcher started here
+      MODEL_ROUTER_TOOLS: "off"
+      MR_DASH_TOKEN_FILE: /secrets/dashboard-token
+      MR_DASH_HOSTS: "${MR_DASH_HOSTS:?}"
+      MR_DASH_BIND: 0.0.0.0
+      HOME: /tmp
+      PYTHONDONTWRITEBYTECODE: "1"
+    volumes:
+      - ${MR_DIR}/code:/code:ro
+      - ${MR_JOBS_DIR:?}:/jobs
+      - ${MR_HUB_SECRETS:?}:/secrets:ro
+    ports:
+      - "${MR_BIND:?}:${MR_DASH_PUB_PORT:?}:8170"
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        until [ -s /code/dashboard.py ]; do echo "waiting for the first sync"; sleep 2; done
+        exec python3 -I /code/dashboard.py --port 8170
+    mem_limit: 256m
     labels:
       com.centurylinklabs.watchtower.enable: "false"
