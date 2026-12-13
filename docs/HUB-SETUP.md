@@ -149,5 +149,7 @@ The hub says this to the chat itself, at the start and in its `submit` descripti
 - The hub's cloud lane starts **off**. Turned on in the hub's settings, cloud-allowed jobs go to the PC, which runs
   them with its own cloud sign-in and its own limit. The home server holds no cloud key (#159).
 - Jobs with tools never run from the hub.
-- **Roll back:** remove `model-router-hub` from the chats, and set `MR_HUB=off` or stop the stack. The PC's own queue and dashboard work as before, and the hub's
-  jobs stay in the dataset.
+- **Roll back:** remove `model-router-hub` from the chats, stop the `model-router-hub` and
+  `model-router-hub-dashboard` containers, then remove `COMPOSE_PROFILES` from the stack's settings (removing it
+  alone leaves running containers as they are). Setting `MR_HUB=off` instead keeps the hub's container but stops it
+  serving. The PC's own queue and dashboard work as before, and the hub's jobs stay in the dataset.

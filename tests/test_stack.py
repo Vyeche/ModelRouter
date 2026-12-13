@@ -3,6 +3,9 @@
 standard library has no YAML reader, and the rules are simple lines."""
 import os
 import re
+import shutil
+import subprocess
+import tempfile
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -61,9 +64,69 @@ class TheStack(unittest.TestCase):
 
     def test_sync_copies_the_whole_code_and_only_changed_files(self):
         sync = services()["sync"]
-        self.assertIn("archive", sync)
+        self.assertIn("archive -o /code/.new.tar", sync)           # whole to a file first: a cut archive fails
         self.assertIn("cmp -s", sync)
         self.assertIn("[ -s /code/.new/hub.py ]", sync)            # a broken archive never replaces the code
+        self.assertIn("/code/.deployed-all", sync)                  # not the one-file sync's marker
+        self.assertNotIn("/code/.deployed)", sync)
+        self.assertIn('grep -qxF hub.py', sync)                     # files are removed only after main's list was read
+
+
+def git(*a):
+    return subprocess.run(["git", *a], capture_output=True, text=True, check=True).stdout.strip()
+
+
+@unittest.skipUnless(shutil.which("busybox") and shutil.which("git"), "needs busybox and git")
+class TheSyncScript(unittest.TestCase):
+    """The sync service's script, run for one pass under busybox sh (as in the alpine/git image) against a
+    throwaway copy of this repository and a throwaway code folder."""
+
+    def setUp(self):
+        self.t = tempfile.mkdtemp(prefix="mr-sync-")
+        self.repo, self.code = os.path.join(self.t, "repos", "x", "modelrouter.git"), os.path.join(self.t, "code")
+        os.makedirs(self.code)
+        git("clone", "-q", "--bare", "--no-local", os.path.join(HERE, ".."), self.repo)
+        git("--git-dir", self.repo, "branch", "-f", "main", git("--git-dir", self.repo, "rev-parse", "HEAD"))
+        block = open(STACK).read().split("      - |\n", 1)[1].split("    mem_limit: 64m", 1)[0]
+        script = "\n".join(line[8:] for line in block.splitlines()).replace("$$", "$").replace("sleep 120", "exit 0")
+        self.script = script.replace("/repos/*/modelrouter.git", self.repo).replace("/code", self.code)
+
+    def tearDown(self):
+        shutil.rmtree(self.t)
+
+    def sync(self):
+        r = subprocess.run(["busybox", "sh", "-c", self.script], capture_output=True, text=True, timeout=60)
+        return r.stdout + r.stderr
+
+    def test_one_pass_after_another(self):
+        with open(os.path.join(self.code, "front_door.py"), "w") as f:      # the old one-file sync's state
+            f.write("old\n")
+        with open(os.path.join(self.code, ".deployed"), "w") as f:
+            f.write(git("--git-dir", self.repo, "rev-parse", "main"))
+        self.assertIn("deployed", self.sync())                              # its marker isn't ours: all copied
+        names = os.listdir(self.code)
+        for n in ("hub.py", "front_door.py", "policy.json", ".deployed-all"):
+            self.assertIn(n, names)
+        self.assertNotIn(".new", names)
+        self.assertNotIn("README.md", names)                                # top-level .py and .json only
+        hub_time = os.stat(os.path.join(self.code, "hub.py")).st_mtime_ns
+        self.assertEqual(self.sync().strip(), "")                           # nothing new: nothing done
+
+        work = os.path.join(self.t, "work")                                 # main drops one file
+        git("clone", "-q", self.repo, work)
+        git("-C", work, "checkout", "-q", "main")
+        os.remove(os.path.join(work, "guided_run.py"))
+        git("-C", work, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qam", "drop one")
+        git("-C", work, "push", "-q", "origin", "main")
+        self.assertIn("deployed", self.sync())
+        self.assertFalse(os.path.exists(os.path.join(self.code, "guided_run.py")))
+        self.assertEqual(os.stat(os.path.join(self.code, "hub.py")).st_mtime_ns, hub_time)    # unchanged: kept
+
+        before = sorted(os.listdir(self.code))                              # a main with no archive
+        with open(os.path.join(self.repo, "refs", "heads", "main"), "w") as f:
+            f.write("0" * 39 + "1\n")
+        self.assertIn("sync FAILED", self.sync())
+        self.assertEqual(sorted(os.listdir(self.code)), before)
 
 
 if __name__ == "__main__":

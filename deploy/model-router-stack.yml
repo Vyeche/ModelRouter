@@ -1,10 +1,12 @@
 # Model Router on the home server (Portainer stack "model-router"). See docs/REMOTE.md and docs/HUB-SETUP.md.
 # The front door holds no jobs and touches no model: the worker on the GPU PC (remote_worker.py) dials in and runs
 # every request. The hub (hub.py) and its dashboard keep the hub's jobs; they run only with the "hub" profile on
-# (COMPOSE_PROFILES=hub), so this file changes nothing until the owner switches the hub on.
+# (COMPOSE_PROFILES=hub). Compose checks every required setting below even while that profile is off, so set the
+# hub's settings with the first update to this file (docs/HUB-SETUP.md). To stop the hub: stop its two containers,
+# then remove COMPOSE_PROFILES (removing it alone leaves running containers as they are).
 # The sync service reads main from Gitea's repository on the home server every 2 minutes and copies the code (the top-level
-# .py and .json files) into code/, replacing only files that changed; each service restarts itself when its code
-# changes.
+# .py and .json files) into code/, replacing only files that changed and removing ones main no longer has; each
+# service restarts itself when its code changes.
 #
 # Set these in Portainer (never in this file):
 #   MR_BIND         the home server's tailnet address: the only address the ports are published on
@@ -39,18 +41,34 @@ services:
           REPO=$$(ls -d /repos/*/modelrouter.git 2>/dev/null | head -1)
           if [ -z "$$REPO" ]; then echo "SYNC ERROR: no modelrouter.git under /repos"; sleep 120; continue; fi
           sha=$$(git -c safe.directory='*' --git-dir="$$REPO" rev-parse --verify main 2>/dev/null)
-          if [ -n "$$sha" ] && [ "$$sha" != "$$(cat /code/.deployed 2>/dev/null)" ]; then
-            rm -rf /code/.new && mkdir /code/.new
-            if git -c safe.directory='*' --git-dir="$$REPO" archive "$$sha" | tar -x -C /code/.new \
-                && [ -s /code/.new/front_door.py ] && [ -s /code/.new/hub.py ]; then
+          # .deployed-all, not the old one-file sync's .deployed: the first pass after the change copies everything.
+          if [ -n "$$sha" ] && [ "$$sha" != "$$(cat /code/.deployed-all 2>/dev/null)" ]; then
+            rm -rf /code/.new /code/.new.tar && mkdir /code/.new
+            ok=1
+            # The archive is written whole to a file first: a git that dies midway fails here, never half-deployed.
+            git -c safe.directory='*' --git-dir="$$REPO" archive -o /code/.new.tar "$$sha" \
+              && tar -x -f /code/.new.tar -C /code/.new \
+              && [ -s /code/.new/front_door.py ] && [ -s /code/.new/hub.py ] || ok=
+            if [ -n "$$ok" ]; then
               for f in /code/.new/*.py /code/.new/*.json; do      # top level only; a file that didn't change stays
+                [ -e "$$f" ] || continue
                 n=$${f##*/}
-                cmp -s "$$f" "/code/$$n" || { chmod 644 "$$f" && mv -f "$$f" "/code/$$n"; }
+                cmp -s "$$f" "/code/$$n" || { chmod 644 "$$f" && mv -f "$$f" "/code/$$n"; } || ok=
               done
-              rm -rf /code/.new
-              printf '%s' "$$sha" > /code/.deployed; echo "deployed $$sha"
+              # Gone from main: gone here too, only when main's file list was read (never on a failed read).
+              names=$$(git -c safe.directory='*' --git-dir="$$REPO" ls-tree --name-only "$$sha") || names=
+              if echo "$$names" | grep -qxF hub.py; then
+                for f in /code/*.py /code/*.json; do
+                  [ -e "$$f" ] || continue
+                  echo "$$names" | grep -qxF "$${f##*/}" || rm -f "$$f"
+                done
+              fi
+            fi
+            rm -rf /code/.new /code/.new.tar
+            if [ -n "$$ok" ]; then
+              printf '%s' "$$sha" > /code/.deployed-all; echo "deployed $$sha"
             else
-              rm -rf /code/.new; echo "sync FAILED for $$sha"
+              echo "sync FAILED for $$sha: tried again next time"
             fi
           fi
           sleep 120
@@ -99,7 +117,7 @@ services:
     security_opt: ["no-new-privileges:true"]
     tmpfs: [/tmp]
     environment:
-      MR_HUB: "on"
+      MR_HUB: "${MR_HUB:-on}"                      # "off" in the stack's settings stops it serving
       MR_HUB_PORT: "8181"
       MODEL_ROUTER_HUB_MACHINE: "${MR_HUB_MACHINE:?}"
       MODEL_ROUTER_BATCH_DIR: /jobs
