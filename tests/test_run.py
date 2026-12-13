@@ -183,8 +183,11 @@ class RunOutcomesForTheHub(RunOutcomes):
         payload = {"job_id": JID, "where": where, "model": model, "think": False, "jobs": bq.all_jobs(),
                    "settings": bq.queue_settings()}
         sent, msgs = [], []
-        machine = os.path.join(self.tmp, "machine")      # the other machine's own queue folder: empty
+        machine = os.path.join(self.tmp, "machine")      # the other machine's own queue folder: only its settings
         os.makedirs(machine, exist_ok=True)
+        with mock.patch.dict(os.environ, {"MODEL_ROUTER_BATCH_DIR": machine}):
+            self.settings(spare=True)                      # its own switches: everything a test job may use is on
+        own = sorted(os.listdir(machine))
 
         def model_call(job, *a, **k):
             sent.append(job.get("prompt"))
@@ -195,7 +198,7 @@ class RunOutcomesForTheHub(RunOutcomes):
             return (*answer, ["a cloud note"]) if where == "nvidia" else answer
 
         def send(msg):
-            self.assertEqual(os.listdir(machine), [])    # nothing written on the machine while it runs
+            self.assertEqual(sorted(os.listdir(machine)), own)   # nothing written on the machine while it runs
             msgs.append(msg)
 
         names = {"strata": "run_strata", "lemonade": "run_lemonade", "ollama": "run_ollama",
@@ -205,9 +208,9 @@ class RunOutcomesForTheHub(RunOutcomes):
                 mock.patch.object(bq, "look_over", lambda *a, **k: None), \
                 mock.patch.object(bq, "cloud_skips", lambda: {}), \
                 mock.patch.dict(os.environ, {"MODEL_ROUTER_BATCH_DIR": machine}):
-            bq.run_given(payload, send)
+            bq.run_given(payload, send, own_process=True)
         self.assertIsNone(bq._GIVEN)
-        self.assertEqual(os.listdir(machine), [])
+        self.assertEqual(sorted(os.listdir(machine)), own)
         for m in msgs:                              # the hub's side: apply what came back
             if "update" in m:
                 fields = dict(m["update"])
@@ -222,37 +225,67 @@ class RunOutcomesForTheHub(RunOutcomes):
 class TheMachineKeepsItsOwnRules(unittest.TestCase):
     setUp = td.DispatchRouting.setUp
     tearDown = td.DispatchRouting.tearDown
+    settings = td.DispatchRouting.settings
 
-    def refused(self, where, **kw):
+    def given(self, where, hub=None, **kw):
         job = dict(id=JID, status="running", prompt="x", files=[], images=[])
         job.update(kw)
         msgs = []
         self.bq.run_given({"job_id": JID, "where": where, "model": "m", "jobs": [job],
-                           "settings": dict(self.bq.queue_settings(), **kw.pop("settings", {}))}, msgs.append)
+                           "settings": dict(self.bq.queue_settings(), **(hub or {}))}, msgs.append, own_process=True)
         return msgs
 
     def test_refusals(self):
         cases = [("ollama", {}, "isn't one this machine runs"),            # the hub runs the Ollama box itself
                  ("nvidia", {}, "cloud_ok"),
                  ("strata", {"task": "review"}, "reviews never"),
-                 ("provider", {"tools": "web"}, "Strata only"),
-                 ("strata", {"files": ["/etc/hostname"]}, "files and images")]
+                 ("strata", {"tools": "web"}, "tools jobs"),               # what tools read would be kept on the hub
+                 ("strata", {"files": ["/etc/hostname"]}, "send file copies"),
+                 ("lemonade", {"images": ["/tmp/x.png"]}, "send file copies")]
         for where, kw, why in cases:
             with self.subTest(where=where, **{k: str(v) for k, v in kw.items()}):
-                msgs = self.refused(where, **kw)
+                msgs = self.given(where, **kw)
                 self.assertEqual(len(msgs), 1)
                 self.assertIn(why, msgs[0]["refused"])
 
     def test_local_only_on_the_hub_keeps_a_job_off_the_cloud(self):
+        self.assertEqual(self.given("nvidia", hub={"local_only": True}, cloud_ok=True), [{"refused": "Local only is on"}])
+
+    def test_this_machines_own_switches_win_over_the_hubs(self):
+        """Its own dashboard still runs (decision 5): what is off here stays off for hub jobs too."""
+        for own, where, kw, why in [({"local_only": True}, "nvidia", {"cloud_ok": True}, "Local only is on"),
+                                    ({"cloud_parallel": 0}, "nvidia", {"cloud_ok": True}, "cloud lane is off"),
+                                    ({"pc": False}, "strata", {}, "lane is off here"),
+                                    ({"pc": False}, "lemonade", {}, "lane is off here"),
+                                    ({"spare": False}, "provider", {"task": "chat"}, "Spare servers is off here")]:
+            with self.subTest(own=own, where=where):
+                self.settings(**dict({"local_only": False, "cloud_parallel": 2, "pc": True, "spare": True}, **own))
+                msgs = self.given(where, hub={"local_only": False, "pc": True, "spare": True, "cloud_parallel": 2}, **kw)
+                self.assertEqual(len(msgs), 1, msgs)
+                self.assertIn(why, msgs[0].get("refused", ""))
+
+    def test_local_only_here_holds_inside_the_run_too(self):
+        """Even on a lane it may take, a job run for the hub sees this machine's Local only: a cut-off answer
+        stays here instead of being handed to the cloud."""
+        self.settings(local_only=True)
+        job = dict(id=JID, status="running", prompt="x", files=[], images=[], cloud_ok=True)
         msgs = []
-        job = dict(id=JID, status="running", prompt="x", cloud_ok=True, files=[], images=[])
-        self.bq.run_given({"job_id": JID, "where": "nvidia", "jobs": [job],
-                           "settings": dict(self.bq.queue_settings(), local_only=True)}, msgs.append)
-        self.assertEqual(msgs, [{"refused": "Local only is on"}])
+        with mock.patch.object(self.bq, "run_strata", lambda *a, **k: (self.bq.Cut("half"), "m")), \
+                mock.patch.object(self.bq, "write_note", lambda *a, **k: {"note": "n"}):
+            self.bq.run_given({"job_id": JID, "where": "strata", "model": "m", "jobs": [job],
+                               "settings": dict(self.bq.queue_settings(), local_only=False)}, msgs.append,
+                              own_process=True)
+        self.assertEqual([m["update"]["status"] for m in msgs if "status" in m.get("update", {})], ["done"])
+
+    def test_it_never_runs_inside_another_process(self):
+        """The worker answers MCP calls on threads: run_given there would swap the store under them."""
+        with self.assertRaises(RuntimeError):
+            self.bq.run_given({"job_id": JID, "where": "strata", "jobs": [], "settings": {}}, lambda m: None)
+        self.assertIsNone(self.bq._GIVEN)
 
     def test_a_payload_without_its_job_runs_nothing(self):
         msgs = []
-        self.bq.run_given({"job_id": JID, "where": "strata", "jobs": [], "settings": {}}, msgs.append)
+        self.bq.run_given({"job_id": JID, "where": "strata", "jobs": [], "settings": {}}, msgs.append, own_process=True)
         self.assertIn("missing", msgs[0]["refused"])
 
     def test_the_child_process_speaks_json_lines(self):
@@ -331,7 +364,7 @@ class FileCopies(unittest.TestCase):
                 mock.patch.object(self.bq, "write_note", lambda *a, **k: {"note": "n"}):
             self.bq.run_given({"job_id": j["id"], "where": "lemonade", "model": "m",
                                "jobs": [dict(self.bq.load(j["id"]), status="running")],
-                               "settings": self.bq.queue_settings()}, msgs.append)
+                               "settings": self.bq.queue_settings()}, msgs.append, own_process=True)
         self.assertNotIn("refused", msgs[0])
         self.assertEqual(msgs[0]["update"].get("status") or msgs[-1]["update"].get("status"), "done")
 

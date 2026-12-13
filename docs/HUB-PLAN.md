@@ -48,15 +48,25 @@ Each step is its own pull request, tested, and can be rolled back alone.
 2. **The machine side.** The worker on the GPU PC grows from "relay MCP calls" to "report my lanes and run jobs for
    the hub": Strata's loaded model and free memory, whether a Lemonade turn may start, cloud on or off. It runs a job
    with the same code as today and streams back status and the answer.
-   - **2a (done):** a job can run with its store held in memory (`run_given` in `batch_queue.py`): the hub sends
-     the job, the jobs it reads and the settings; every change comes back as plain data, and the machine's own
-     queue files are never touched. The machine still applies its own rules (reviews never local, the cloud only
-     with `cloud_ok` and not under Local only, tools on Strata only) and refuses files for now. Tests run every
-     outcome both ways and expect the same saved job.
-   - **2b (next):** the wire, off by default until the security review: the machine reports its lanes; the hub
-     starts a job with an attempt id and accepts changes only for that attempt and only the fields a run may set;
-     a machine that stops reporting puts its jobs back to waiting, and a late answer is dropped; cancel becomes a
-     message; logs stay free of prompts and answers.
+   - **2a (done):** a job can run with its store held in memory (`run_given` in `batch_queue.py`, only ever in a
+     process of its own): the hub sends the job, the jobs it reads and the settings; every change comes back as
+     plain data, and the machine's job files are never touched (its own small state files for the cloud, such as
+     skipped models, stay its own). The machine still applies its own rules and its own switches, whatever the hub
+     sent: reviews never local; the cloud only with `cloud_ok`, never under Local only (here or on the hub) or with
+     its cloud lane at 0; its PC lane and Spare servers only while they are on here. Tests run every outcome both
+     ways and expect the same saved job.
+   - **2b (next):** the wire, off by default at both ends until the security review: the machine reports its lanes
+     and what its own queue is running on them; the hub starts a job with an attempt id and accepts changes only
+     for that job and attempt, and only the fields a run sets; an attempt ends on an explicit exit message (the
+     handoff note comes after "done"), and a machine that stops reporting puts its jobs back to waiting, with a
+     late answer dropped; cancel is a message that stops the job's process; other jobs travel only as the few
+     fields a run needs (never their prompts); logs stay free of prompts and answers.
+   - **Left out of the first cut:** the Lemonade turn (it picks and puts back jobs from the queue itself, so it
+     can't run on a store in memory yet: the machine reports "no turn") and tools jobs (what the tools read would be
+     stored on the home server: the owner's call). Both stay with the machine's own queue.
+   - **Shared machine:** a machine's own queue and the hub's jobs share its GPU and its cloud sign-in. strata-gate
+     already takes turns for Strata between them; the cloud limit must count both, so the machine reports its own
+     running cloud jobs.
 3. **The hub.** The home server stack runs the queue, the dispatcher and the dashboard from the repo (still Python standard
    library, still synced from Gitea's `main`). The PC's lanes become remote lanes fed by step 2. The Ollama box
    is one of the spare servers (the owner's ask: it is turned on and off with them, not by its own switch), and the
