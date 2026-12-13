@@ -268,5 +268,73 @@ class TheMachineKeepsItsOwnRules(unittest.TestCase):
         self.assertEqual(os.listdir(self.bq.jobs_dir()) if os.path.isdir(self.bq.jobs_dir()) else [], [])
 
 
+
+class FileCopies(unittest.TestCase):
+    """Copies of files sent with a job (file_copies): what a chat on another machine sends instead of paths. The
+    job carries the text, so it runs the same on any machine; paths still work on the queue's own machine."""
+    setUp = td.DispatchRouting.setUp
+    tearDown = td.DispatchRouting.tearDown
+
+    def submit(self, prompt="Summarise: see the file", **kw):
+        with mock.patch.object(self.bq, "ensure_dispatcher", lambda: None):
+            return self.bq.submit(prompt, "unit", description="d", **kw)
+
+    COPY = [{"name": "notes.txt", "text": "line one\nline two"}]
+
+    def test_copies_are_checked(self):
+        bad = [("not a list", "a list"), ([{"name": "x"}], "{name, text}"), ([{"name": "", "text": "t"}], "one line"),
+               ([{"name": "a\nb", "text": "t"}], "one line"), ([{"name": "n" * 201, "text": "t"}], "one line"),
+               ([{"name": "x", "text": "t"}] * 21, "at most 20"),
+               ([{"name": "big", "text": "x" * (2 * 1024 * 1024 + 1)}], "over 2 MB")]
+        for copies, why in bad:
+            with self.subTest(why=why):
+                with self.assertRaises(ValueError) as e:
+                    self.submit(copies=copies)
+                self.assertIn(why, str(e.exception))
+
+    def test_a_job_keeps_its_copies_and_every_lane_gets_their_text(self):
+        j = self.submit(copies=self.COPY)
+        self.assertEqual(self.bq.load(j["id"])["copies"], self.COPY)
+        body = self.bq.body_text(dict(j, copies=self.COPY), self.bq._Plain)     # Lemonade, Ollama, providers, cloud
+        self.assertTrue(body.startswith("Summarise: see the file"))
+        self.assertIn("--- notes.txt (a copy sent with the job) ---\nline one\nline two", body)
+        asked = []
+        gate = mock.Mock(server_state=lambda: ("m", None), ask=lambda prompt, **k: asked.append((prompt, k)) or "ok")
+        with mock.patch.object(self.bq, "gate", lambda: gate):
+            self.bq.run_strata(dict(j, copies=self.COPY), "m", False)        # Strata: the gate reads paths itself
+        self.assertIn("line two", asked[0][0])
+        self.assertEqual(asked[0][1]["files"], [])
+        self.assertEqual(self.bq.file_names(dict(j, files=["/w/a.py"])), ["/w/a.py", "notes.txt (copy)"])
+
+    def test_copies_count_toward_the_job_size(self):
+        small = self.submit()
+        big = self.submit(copies=[{"name": "log.txt", "text": "word " * 120000}])
+        self.assertGreater(big.get("context") or 0, small.get("context") or 0)
+
+    def test_a_follow_up_that_sends_none_gets_the_earlier_copies(self):
+        first = self.submit(copies=self.COPY)
+        self.bq.update(first["id"], status="done", answer="a", handoff={"note": "n"})
+        nxt = self.submit("Now part two", continue_from=first["id"])
+        self.assertEqual((nxt.get("copies"), nxt.get("files_inherited")), (self.COPY, True))
+        own = self.submit("Part three", continue_from=first["id"], copies=[{"name": "b.txt", "text": "b"}])
+        self.assertEqual(own["copies"], [{"name": "b.txt", "text": "b"}])
+
+    def test_the_handoff_note_lists_copies(self):
+        j = dict(self.submit(copies=self.COPY), files=[])
+        self.assertIn("notes.txt (copy)", self.bq.note_prompt(j, "answer"))
+        self.assertIn("notes.txt (copy)", self.bq.plain_note(j, "answer")["note"])
+
+    def test_a_job_with_copies_runs_for_the_hub(self):
+        j = self.submit(copies=self.COPY)
+        msgs = []
+        with mock.patch.object(self.bq, "run_lemonade", lambda job, *a, **k: ("ok", "m")), \
+                mock.patch.object(self.bq, "write_note", lambda *a, **k: {"note": "n"}):
+            self.bq.run_given({"job_id": j["id"], "where": "lemonade", "model": "m",
+                               "jobs": [dict(self.bq.load(j["id"]), status="running")],
+                               "settings": self.bq.queue_settings()}, msgs.append)
+        self.assertNotIn("refused", msgs[0])
+        self.assertEqual(msgs[0]["update"].get("status") or msgs[-1]["update"].get("status"), "done")
+
+
 if __name__ == "__main__":
     unittest.main()

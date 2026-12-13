@@ -564,7 +564,7 @@ def state():
             "error": j.get("error"), "last_retry": j.get("last_retry"), "cloud_ok": bool(j.get("cloud_ok")),
             "override": j.get("override"), "tools_job": bool(j.get("tools")), "has_images": bool(j.get("images")),
             "difficulty": j.get("difficulty"), "look": [ln.strip("[]") for ln in bq.look_lines(j)],
-            "files": [os.path.basename(p) for p in j.get("files") or []],
+            "files": [os.path.basename(p) for p in j.get("files") or []] + [f"{c['name']} (copy)" for c in j.get("copies") or []],
             "images": [os.path.basename(p) for p in j.get("images") or []],
             "think": bool(j.get("think")), "yesno": bool(j.get("yesno")),
             "description": j.get("description") or bq.short_description(None, j.get("prompt")),
