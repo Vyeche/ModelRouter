@@ -92,7 +92,9 @@ scores.
 Limits of this first cut:
 
 - If that machine's own queue also uses the server, a hub job and one of its own may run there at once.
-- The GPU PC's own added servers aren't offered to the hub yet.
+
+The GPU PC offers its own added servers the same way (with Spare servers on there). One on the PC itself shares the
+PC's lane: it waits while Strata or Lemonade runs a hub job, and they wait for it.
 
 ## 6. Connect a chat
 

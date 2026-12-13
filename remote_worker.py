@@ -76,14 +76,17 @@ class HubRunner:
             return
         if not hub_lanes_on():
             return self._refuse(attempt, HUB_LANES_OFF)
+        where = item["payload"].get("where")
+        if where == "provider" and _server_on_this_pc(item["payload"].get("model")):
+            where = "pc-provider"          # an added server on this PC itself shares its lane and GPU (decision 7)
         with self.lock:
             if attempt in self.procs:
                 return
-            full = self.full(item["payload"].get("where"))
+            full = self.full(where)
             if not full:
                 p = subprocess.Popen(self.argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                      start_new_session=True, text=True)
-                self.procs[attempt], self.lanes[attempt] = p, item["payload"].get("where")
+                self.procs[attempt], self.lanes[attempt] = p, where
         if full:                    # sent after the lock is let go: send_up takes the client's lock (busy() the other way)
             return self._refuse(attempt, full)
         threading.Thread(target=self._relay, args=(attempt, p, item["payload"]), daemon=True).start()
@@ -151,9 +154,10 @@ class HubRunner:
         if len(self.procs) >= HUB_RUNS_MAX:
             return f"this machine already runs {HUB_RUNS_MAX} jobs for the hub"
         on = lambda name: sum(1 for a in self.procs if self.lanes.get(a) == name)     # noqa: E731
-        if lane in ("strata", "lemonade", "turn") and on("strata") + on("lemonade") + on("turn"):
+        if lane in ("strata", "lemonade", "turn", "pc-provider") \
+                and on("strata") + on("lemonade") + on("turn") + on("pc-provider"):
             return "this PC's lane already runs a job for the hub"
-        if lane == "provider" and on("provider") >= HUB_PROVIDER_RUNS:
+        if lane in ("provider", "pc-provider") and on("provider") + on("pc-provider") >= HUB_PROVIDER_RUNS:
             return "this machine's added servers already run jobs for the hub"
         if lane == "nvidia":
             own = ms.bq.queue_settings()
@@ -209,6 +213,15 @@ class HubRunner:
             return sum(1 for a in self.procs if self.lanes.get(a) == lane)
 
 
+def _server_on_this_pc(model):
+    """Whether a provider job's server ("<id>/<model>") is one of this machine's on this PC itself."""
+    pid = str(model or "").partition("/")[0]
+    with contextlib.suppress(Exception):
+        p = next((x for x in ms.bq._providers() if x.get("id") == pid), None)
+        return bool(p) and ms.bq.prov.on_this_pc(p["base_url"])
+    return False
+
+
 def turn_refusal():
     """Why this PC takes no Lemonade turn for the hub now, or None: its lane off on its own dashboard, a turn that
     hasn't put Strata back yet, or a turn of its own running (its lock)."""
@@ -232,7 +245,8 @@ def offered_servers():
     for p in ms.bq._providers():
         if ms.bq.provider_ready(p):
             out.append({"id": p["id"], "name": str(p.get("name") or p["id"])[:40], "models": list(p["models"])[:50],
-                        "ctx": {m: c for m, c in (p.get("ctx") or {}).items() if m in p["models"]}})
+                        "ctx": {m: c for m, c in (p.get("ctx") or {}).items() if m in p["models"]},
+                        "pc_lane": ms.bq.prov.on_this_pc(p["base_url"])})
     return out[:16]
 
 

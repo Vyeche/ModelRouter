@@ -1457,6 +1457,12 @@ def provider_pick(job, provs):
     return (p, str(ov.get("model") or "").split("/", 1)[-1]) if p else (None, None)
 
 
+def on_pc_lane(p):
+    """Whether an added server shares this PC's lane and GPU: one on this PC itself, or on the hub one the GPU PC
+    reported as on itself (hub_lanes.server_entries)."""
+    return bool(p.get("pc_lane")) if p.get("machine") else prov.on_this_pc(p["base_url"])
+
+
 def provider_for(job, provs, running, now, pc_busy, spare=True, skip=None):
     """Which added server takes this waiting job now: (provider id, model) or None.
     provs: prov.providers(); running: ids of providers with a job running (one at a time each); pc_busy: this PC's
@@ -1472,7 +1478,7 @@ def provider_for(job, provs, running, now, pc_busy, spare=True, skip=None):
         return None
 
     def free(p):
-        return p["id"] not in running and not (pc_busy and prov.on_this_pc(p["base_url"]))
+        return p["id"] not in running and not (pc_busy and on_pc_lane(p))
     picked = provider_pick(job, provs)
     if picked is not None:
         p, model = picked
@@ -2242,7 +2248,7 @@ def hub_fleet(pc):
     if os.environ.get("MODEL_ROUTER_HUB", "").strip().lower() != "on":
         return None
     import hub_lanes
-    return hub_lanes.Fleet(getattr(pc, "machine", None))
+    return hub_lanes.Fleet(getattr(pc, "machine", None), home_pc=pc if hasattr(pc, "last") else None)
 
 
 def dispatch(pc=None):
@@ -2345,7 +2351,7 @@ def dispatch(pc=None):
                 if not pick:
                     return False
                 p = next(x for x in provs if x["id"] == pick[0])
-                on_pc = not p.get("machine") and prov.on_this_pc(p["base_url"])
+                on_pc = on_pc_lane(p)
                 ran_on = {"server": "provider", "provider": pick[0], "name": p["name"], "model": pick[1],
                           "pc_lane": on_pc or None}
                 if p.get("machine"):                # another machine's server: it runs there (#155)
