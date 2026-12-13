@@ -228,6 +228,7 @@ class HubLanes(unittest.TestCase):
         pc.link.seen = time.time() - 120                                   # no report for two minutes
         self.bq.update(jid, started=time.time() - 120)
         pc.started[a] -= 120
+        pc.born -= 120                                                     # and the hub has been up all along
         self.assertEqual(pc.report(True), hl.DOWN)
         j = self.bq.load(jid)
         self.assertEqual((j["status"], j["remote"]), ("waiting", None))

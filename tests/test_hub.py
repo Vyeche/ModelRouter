@@ -1,0 +1,282 @@
+"""Hub plan step 3a: the hub service (hub.py) and this PC's client (remote_worker.HubClient) over real HTTP on
+127.0.0.1, with the spool in a throwaway job folder. Nothing outside this machine is contacted; the job is run by a
+small stand-in script, not a model.
+    python3 -I -m unittest discover -s tests -p test_hub.py
+"""
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+import urllib.error
+import urllib.request
+from unittest import mock
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import test_dispatch as td  # noqa: E402  (a throwaway queue and lab, no strata-gate, no real servers)
+
+ROOT = td.tb.ROOT
+sys.path.insert(0, ROOT)
+import hub  # noqa: E402
+import hub_lanes as hl  # noqa: E402
+import remote_worker as rw  # noqa: E402
+
+MACHINE = "gpu-pc"
+TOKEN = "t" * 32
+# The stand-in run: answers the job it is given, as batch_queue's _run_given would, and ends.
+RUN = r'''
+import json, sys, time
+p = json.load(sys.stdin)
+print(json.dumps({"update": {"id": p["job_id"], "status": "done", "answer": "hi from the pc", "finished": time.time()}}))
+'''
+REPORT = {"state": {"server": "strata", "model_id": td.STRATA, "busy": False}, "gate_busy": False, "mem": None, "last_turn": {"ended": None},
+          "turns": False, "cloud_free": 0}
+
+
+class Hub(unittest.TestCase):
+    setUp_q = td.DispatchRouting.setUp
+    tearDown_q = td.DispatchRouting.tearDown
+
+    def setUp(self):
+        self.setUp_q()
+        self.dir = tempfile.mkdtemp(prefix="mr-hub-")
+        self.machines = os.path.join(self.dir, "machines")
+        with open(self.machines, "w") as f:
+            f.write(f"{MACHINE} {TOKEN}\nshort tooshort\nbad/name {'b' * 32}\n")
+        self.run_py = os.path.join(self.dir, "run.py")
+        with open(self.run_py, "w") as f:
+            f.write(RUN)
+        self.srv = hub.make_server("127.0.0.1", 0, self.machines, next_wait=1)
+        self.srv.quiet, self.kicks = True, []
+        self.srv.kick = lambda: self.kicks.append(1)      # never a real dispatcher in tests
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+        self.base = f"http://127.0.0.1:{self.srv.server_address[1]}"
+
+    def tearDown(self):
+        self.srv.shutdown()
+        self.srv.server_close()
+        self.tearDown_q()
+
+    def client(self, **kw):
+        return rw.HubClient(self.base, TOKEN, os.path.join(self.dir, "state.json"),
+                            report_fn=lambda runner: dict(REPORT, running=runner.running()),
+                            argv=[sys.executable, "-I", self.run_py], **kw)
+
+    def call(self, method, path, body=None, token=TOKEN):
+        data = json.dumps(body).encode() if body is not None else None
+        r = urllib.request.Request(self.base + path, data=data, method=method,
+                                   headers={"Authorization": "Bearer " + token} if token else {})
+        try:
+            with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(r, timeout=10) as resp:
+                return resp.status
+        except urllib.error.HTTPError as e:
+            return e.code
+
+    def job(self, n=1):
+        return td.DispatchRouting.waiting(self, n)
+
+    # --- it is off unless switched on ---
+    def test_it_is_off_by_default(self):
+        with mock.patch.dict(os.environ, {"MR_HUB": ""}), mock.patch.object(sys, "stderr"):
+            self.assertEqual(hub.main(), 2)
+
+    def test_a_hub_with_no_machine_never_reads_itself_as_the_pc(self):
+        with mock.patch.dict(os.environ, {"MODEL_ROUTER_HUB": ""}):
+            self.assertIsInstance(self.bq.hub_pc(), self.bq.LocalPC)
+        with mock.patch.dict(os.environ, {"MODEL_ROUTER_HUB": "on", "MODEL_ROUTER_HUB_MACHINE": ""}):
+            pc = self.bq.hub_pc()
+            self.assertEqual(pc.report(True), hl.DOWN)
+            with self.assertRaises(RuntimeError):
+                pc.start("0" * 12, "strata", td.STRATA)
+        with mock.patch.dict(os.environ, {"MODEL_ROUTER_HUB": "on", "MODEL_ROUTER_HUB_MACHINE": MACHINE}):
+            self.assertIsInstance(self.bq.hub_pc(), hl.RemotePC)
+
+    # --- who may call ---
+    def test_only_a_known_machine_token_gets_in(self):
+        self.assertEqual(self.call("POST", "/machine/report", REPORT, token=""), 401)
+        self.assertEqual(self.call("POST", "/machine/report", REPORT, token="x" * 32), 401)
+        self.assertEqual(self.call("POST", "/machine/report", REPORT, token="tooshort"), 401)   # short tokens never count
+        self.assertEqual(self.call("POST", "/machine/report", REPORT, token="b" * 32), 403)    # a name that isn't safe
+        self.assertEqual(self.call("GET", "/mcp"), 404)                                        # none of the door's routes
+        self.assertEqual(self.call("POST", "/mcp", {}), 404)
+        self.assertEqual(self.call("POST", "/worker/reply", {}), 404)
+        self.assertEqual(self.call("POST", "/machine/report", REPORT), 204)
+
+    def test_what_a_machine_sends_is_checked(self):
+        self.assertEqual(self.call("POST", "/machine/report", {"x": "y" * (hub.MAX_REPORT + 1)}), 400)
+        for bad in ([{"seq": 1, "attempt": "../etc", "end": 0}], [{"seq": "1", "attempt": "a" * 16, "end": 0}],
+                    [{"seq": 1, "attempt": "a" * 16}], [{"seq": True, "attempt": "a" * 16, "end": 0}],
+                    "items", [{"seq": 1, "attempt": "a" * 16, "end": 0}] * (hub.MAX_UP_ITEMS + 1)):
+            with self.subTest(bad=str(bad)[:60]):
+                self.assertEqual(self.call("POST", "/machine/up", {"items": bad}), 400)
+
+    # --- the whole way round, over HTTP ---
+    def test_a_job_goes_to_the_pc_and_its_answer_comes_back(self):
+        link = hl.SpoolLink(MACHINE)
+        pc = hl.RemotePC(MACHINE, link)
+        c = self.client()
+        c.report_once()
+        self.assertEqual(pc.report(True)["state"]["model_id"], td.STRATA)
+        jid = self.job(1)["id"]
+        pc.start(jid, "strata", td.STRATA)
+        with mock.patch.dict(os.environ, {"MR_HUB_LANES": "on"}):
+            c.next_once(timeout=10)
+        t = time.time() + 30
+        while time.time() < t and not any("end" in x for x in c.outbox):
+            time.sleep(0.05)
+        self.assertTrue(c.up_once())                                  # all acknowledged, the outbox is empty
+        self.assertTrue(self.kicks)                                   # the dispatcher is woken for the answer
+        c.report_once()
+        pc.report(True)
+        j = self.bq.load(jid)
+        self.assertEqual((j["status"], j["answer"]), ("done", "hi from the pc"))
+        self.assertFalse(pc.pending())
+
+    def test_the_pc_refuses_while_its_hub_lanes_are_off(self):
+        pc = hl.RemotePC(MACHINE, hl.SpoolLink(MACHINE))
+        c = self.client()
+        c.report_once()
+        pc.report(True)
+        jid = self.job(1)["id"]
+        pc.start(jid, "strata", td.STRATA)
+        with mock.patch.dict(os.environ, {"MR_HUB_LANES": ""}):
+            c.next_once(timeout=10)
+        c.up_once()
+        pc.report(True)
+        j = self.bq.load(jid)
+        self.assertEqual(j["status"], "waiting")
+        self.assertIn("doesn't run jobs for the hub", j["last_retry"])
+
+    # --- delivery: each item once, in order, nothing lost ---
+    def test_items_up_are_taken_once_and_in_order(self):
+        link = hl.SpoolLink(MACHINE)
+        a = "a" * 16
+        items = [{"seq": 5, "attempt": a, "end": 1}, {"seq": 4, "attempt": a, "msg": {"notice": {"kind": "x"}}}]
+        self.assertEqual(link.put_up(items), 5)
+        self.assertEqual(link.put_up(items + [{"seq": 3, "attempt": a, "end": 2}]), 5)   # resent and old: dropped
+        self.assertEqual(link.take(MACHINE), [{"attempt": a, "msg": {"notice": {"kind": "x"}}}, {"attempt": a, "end": 1}])
+        self.assertEqual(link.take(MACHINE), [])
+
+    def test_items_down_stay_until_acknowledged(self):
+        link = hl.SpoolLink(MACHINE)
+        for n in range(3):
+            link.send(MACHINE, {"kind": "cancel", "attempt": f"{n}" * 16})
+        sid, items = link.items_after(0)
+        self.assertEqual([x["seq"] for x in items], [1, 2, 3])
+        self.assertEqual([x["seq"] for x in link.items_after(2, sid)[1]], [3])
+        self.assertEqual([x["seq"] for x in link.items_after(0, sid)[1]], [3])  # 1 and 2 were acknowledged: gone
+        self.assertEqual([x["seq"] for x in link.items_after(9, "another-spool")[1]], [3])   # acknowledges nothing
+
+    def test_a_client_from_an_older_spool_starts_again(self):
+        """The hub's job folder is new (#152) but the PC kept its numbers: it must still get the new jobs."""
+        c = self.client()
+        c.after, c.spool = 500, "old-spool"
+        hl.SpoolLink(MACHINE).send(MACHINE, {"kind": "job", "attempt": "e" * 16, "payload": {"job_id": "0" * 12}})
+        with mock.patch.object(c.runner, "handle") as handle:
+            c.next_once(timeout=2)
+        handle.assert_called_once()
+        self.assertEqual(c.after, 1)
+        self.assertNotEqual(c.spool, "old-spool")
+
+    def test_numbers_up_never_go_back(self):
+        c = self.client()
+        c.seq = int(time.time() * 1000) + 10 ** 9            # as if the clock had been far ahead
+        c.send_up({"attempt": "a" * 16, "end": 0})
+        self.assertGreater(self.client().seq, c.seq - 1)       # a restarted client with the clock back goes on from there
+
+    def test_a_restart_for_new_code_waits_for_hub_runs(self):
+        c = self.client()
+        self.assertFalse(c.busy())
+        c.send_up({"attempt": "a" * 16, "end": 0})
+        self.assertTrue(c.busy())
+        c.up_once()
+        self.assertFalse(c.busy())
+
+    def test_a_restarted_hub_doesnt_drop_running_jobs_while_the_pc_reconnects(self):
+        link = hl.SpoolLink(MACHINE)
+        pc = hl.RemotePC(MACHINE, link)
+        jid = self.job(1)["id"]
+        pc.start(jid, "strata", td.STRATA)
+        with mock.patch.object(hl.time, "time", return_value=time.time() + 40):
+            fresh = hl.RemotePC(MACHINE, link)                 # the hub came back 40 s later; no report yet
+            fresh.report(True)
+        self.assertEqual(self.bq.load(jid)["status"], "running")
+        fresh.born -= 31
+        with mock.patch.object(hl.time, "time", return_value=time.time() + 40):
+            fresh.report(True)                                 # a whole lease after it started: the PC is gone
+        self.assertEqual(self.bq.load(jid)["status"], "waiting")
+
+    def test_the_real_dispatcher_runs_a_job_on_the_pc(self):
+        """batch_queue.py _dispatch as its own process, in hub mode, with this PC's client over HTTP."""
+        self.bq._change_settings({"cloud_parallel": 0, "spare": False})
+        jid = self.job(1)["id"]
+        c = self.client()
+        c.report_once()
+        env = dict(os.environ, MODEL_ROUTER_HUB="on", MODEL_ROUTER_HUB_MACHINE=MACHINE)
+        d = subprocess.Popen([sys.executable, "-I", os.path.join(ROOT, "batch_queue.py"), "_dispatch"], env=env,
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        try:
+            t = time.time() + 90
+            with mock.patch.dict(os.environ, {"MR_HUB_LANES": "on"}):
+                while time.time() < t and self.bq.load(jid).get("status") != "done":
+                    c.report_once()
+                    c.next_once(timeout=2)
+                    c.up_once()
+            j = self.bq.load(jid)
+            self.assertEqual((j["status"], j.get("answer"), (j.get("ran_on") or {}).get("server")),
+                             ("done", "hi from the pc", "strata"))
+            self.assertEqual(d.wait(timeout=60), 0)            # nothing left: the dispatcher ends by itself
+        finally:
+            if d.poll() is None:
+                d.kill()
+                d.wait()
+            d.stderr.close()
+
+    def test_a_dropped_call_up_is_sent_again(self):
+        c = self.client()
+        c.send_up({"attempt": "a" * 16, "end": 0})
+        with mock.patch.object(c, "_req", side_effect=OSError("network down")):
+            with self.assertRaises(OSError):
+                c.up_once()
+        self.assertEqual(len(c.outbox), 1)                                  # kept for the next try
+        self.assertTrue(c.up_once())
+        self.assertEqual(hl.SpoolLink(MACHINE).take(MACHINE), [{"attempt": "a" * 16, "end": 0}])
+
+    def test_a_restarted_client_doesnt_run_jobs_again(self):
+        hl.SpoolLink(MACHINE).send(MACHINE, {"kind": "job", "attempt": "c" * 16, "payload": {"job_id": "0" * 12}})
+        c = self.client()
+        with mock.patch.dict(os.environ, {"MR_HUB_LANES": ""}):
+            c.next_once(timeout=10)
+        again = self.client()
+        self.assertEqual(again.after, c.after)
+        self.assertGreater(again.seq, 0)
+        with mock.patch.object(again.runner, "handle") as handle:
+            again.next_once(timeout=2)
+        handle.assert_not_called()
+
+    def test_a_lost_attempt_is_taken_back_from_the_machine(self):
+        link = hl.SpoolLink(MACHINE)
+        pc = hl.RemotePC(MACHINE, link)
+        jid = self.job(1)["id"]
+        pc.start(jid, "strata", td.STRATA)
+        attempt = link.items_after(0)[1][0]["item"]["attempt"]
+        pc._end(attempt, -1, lost=True)
+        self.assertEqual([x["item"] for x in link.items_after(0)[1]], [{"kind": "cancel", "attempt": attempt}])
+        self.assertEqual(self.bq.load(jid)["status"], "waiting")
+
+    def test_the_spool_is_private(self):
+        link = hl.SpoolLink(MACHINE)
+        link.send(MACHINE, {"kind": "cancel", "attempt": "d" * 16})
+        link.put_up([{"seq": 1, "attempt": "d" * 16, "end": 0}])
+        link.put_report(REPORT)
+        for suffix in (".out.jsonl", ".in.jsonl", ".state.json", ".report.json"):
+            self.assertEqual(os.stat(link.path + suffix).st_mode & 0o077, 0, suffix)
+        with self.assertRaises(ValueError):
+            hl.SpoolLink("../escape")
+
+
+if __name__ == "__main__":
+    unittest.main()
