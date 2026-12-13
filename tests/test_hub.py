@@ -641,6 +641,80 @@ class TheHubsDashboard(unittest.TestCase):
             self.assertIsNone(dashboard.hub_machine())
 
 
+class TheServersPage(unittest.TestCase):
+    """#173: the Servers page shows each node (machine): whether it is connected, when it was last seen, what it is
+    doing, and the servers it hosts. Never a key."""
+    setUp = td.DispatchRouting.setUp
+    tearDown = td.DispatchRouting.tearDown
+    SERVER = {"id": "lm", "name": "Box LM", "models": ["qwen-small"], "ctx": {}}
+    UP = {"id": "a", "name": "LM Studio", "base_url": "http://192.168.1.50:1234/v1", "kind": "local", "on": True,
+          "models": ["llama-3.2-3b"], "status": True, "api_key": "never-shown"}
+
+    def page(self, hub=None, providers=(), nas=None, st=None, jobs=(), stats=None, now=None):
+        import dashboard
+        return dashboard.servers_page(st or {}, hub, list(providers), nas, list(jobs), stats=stats, now=now)
+
+    def test_this_pc_groups_servers_by_machine(self):
+        second = dict(self.UP, id="b", name="Second", base_url="http://192.168.1.50:8080/v1", status=False)
+        phone = dict(self.UP, id="c", name="Phone", base_url="http://192.168.1.51:8080/v1", status=False, on=False)
+        here = dict(self.UP, id="d", name="Local LM", base_url="http://127.0.0.1:1234/v1")
+        cloud = dict(self.UP, id="e", name="Cloudy", base_url="https://api.example.com/v1", kind="cloud")
+        jobs = [{"status": "running", "ran_on": {"server": "strata"}},
+                {"status": "running", "ran_on": {"server": "provider", "provider": "a"}},
+                {"status": "done", "ran_on": {"server": "provider", "provider": "a"}}]
+        nodes = self.page(providers=[self.UP, second, phone, here, cloud], jobs=jobs,
+                          nas={"loaded": ["qwen3:8b"], "paused": False, "off": False},
+                          st={"server": "strata", "model_id": td.STRATA, "lemonade": "not checked"},
+                          stats={"cpu": 12.0, "mem_total": 32 << 30, "mem_avail": 8 << 30,
+                                 "gpus": [{"used": 1 << 30, "total": 16 << 30, "busy": 40}]})
+        by = {n["name"]: n for n in nodes}
+        self.assertEqual(list(by), ["This PC", "Ollama box", "192.168.1.50", "192.168.1.51"])     # no cloud node
+        pc = by["This PC"]
+        self.assertEqual([h["what"] for h in pc["hosts"]], ["Strata", "Lemonade", "Local LM"])
+        self.assertEqual((pc["running"], pc["readings"]["mem_used"], pc["hosts"][1]["state"]), (1, 24 << 30, "off"))
+        lan = by["192.168.1.50"]
+        self.assertEqual(([h["what"] for h in lan["hosts"]], lan["connected"], lan["running"]),
+                         (["LM Studio", "Second"], True, 1))                 # one server answering: connected
+        self.assertEqual((by["192.168.1.51"]["connected"], by["192.168.1.51"]["hosts"][0]["state"]),
+                         (False, "switched off"))
+        self.assertEqual((by["192.168.1.51"]["off"], lan["off"]), (True, False))
+        self.assertEqual(by["Ollama box"]["hosts"][0]["models"], ["qwen3:8b"])
+        self.assertNotIn("never-shown", json.dumps(nodes))
+
+    def test_the_hub_shows_each_machine_from_its_report(self):
+        hl.SpoolLink(MACHINE).put_report(dict(REPORT, servers=[dict(self.SERVER, pc_lane=True)]))
+        hl.SpoolLink("box").put_report(dict(REPORT, servers=[self.SERVER]))
+        jobs = [{"status": "running", "ran_on": {"server": "provider", "provider": "lm@box", "machine": "box"}}]
+        nodes = self.page(hub={"machine": MACHINE}, jobs=jobs)
+        self.assertEqual([n["name"] for n in nodes], ["The hub", MACHINE, "box"])
+        pc, box = nodes[1], nodes[2]
+        self.assertTrue(pc["connected"] and box["connected"])
+        self.assertEqual((pc["running"], box["running"]), (0, 1))
+        self.assertEqual((pc["strata_busy"], box["strata_busy"]), (False, False))
+        hl.SpoolLink(MACHINE).put_report(dict(REPORT, gate_busy=True))           # someone else uses Strata there
+        self.assertTrue(self.page(hub={"machine": MACHINE})[1]["strata_busy"])
+        self.assertEqual([(h["what"], h["models"]) for h in pc["hosts"]],
+                         [("Strata", [td.STRATA]), ("Lemonade", []), ("Box LM", ["qwen-small"])])
+        self.assertEqual([h["what"] for h in box["hosts"]], ["Box LM"])           # another machine: its servers only
+        self.assertNotIn("lane", json.dumps(box))
+
+    def test_a_machine_that_stopped_reporting_shows_when_it_was_last_seen(self):
+        hl.SpoolLink("box").put_report(dict(REPORT, servers=[self.SERVER]))
+        seen = hl.SpoolLink("box").report("box")[0]
+        nodes = self.page(hub={"machine": MACHINE}, now=seen + self.bq.MACHINE_LEASE_S + 5)
+        pc, box = nodes[1], nodes[2]
+        self.assertEqual((pc["name"], pc["connected"], pc["seen"], pc["hosts"]), (MACHINE, False, None, []))
+        self.assertEqual((box["connected"], box["seen"]), (False, seen))
+
+    def test_the_state_carries_the_page(self):
+        import dashboard
+        with mock.patch.dict(os.environ, {"MODEL_ROUTER_HUB": "on", "MODEL_ROUTER_HUB_MACHINE": MACHINE}), \
+                mock.patch.object(dashboard, "nas_state", return_value=None):
+            d = dashboard.state()
+        self.assertEqual([n["name"] for n in d["servers_page"]][:2], ["The hub", MACHINE])
+        self.assertIsNone(d["pc"])
+
+
 class ChatsOnTheHub(unittest.TestCase):
     """Hub plan step 3b: chats call the hub's own queue at /mcp, under the rules the GPU PC's worker uses."""
     setUp_q, tearDown_q, setUp, tearDown, call = Hub.setUp_q, Hub.tearDown_q, Hub.setUp, Hub.tearDown, Hub.call
