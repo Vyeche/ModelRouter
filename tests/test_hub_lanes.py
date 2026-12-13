@@ -358,9 +358,11 @@ class MoreMachines(unittest.TestCase):
         fleet.start(server, j["id"], "qwen-small", {"server": "provider", "provider": server["id"], "model": "qwen-small"})
         attempt = box.sent[0]["attempt"]
         box.inbox.append({"attempt": attempt, "msg": {"update": {"id": j["id"], "ran_on": {
-            "server": "provider", "provider": "lm", "model": "qwen-small"}}}})
+            "server": "strata", "provider": "lm", "pc_lane": True, "model": "qwen-big"}}}})
         fleet.servers()
-        self.assertEqual(bq.load(j["id"])["ran_on"]["provider"], "lm@box")
+        ran_on = bq.load(j["id"])["ran_on"]          # where it ran stays the hub's own record; only the model is taken
+        self.assertEqual((ran_on["server"], ran_on["provider"], ran_on.get("pc_lane"), ran_on["model"]),
+                         ("provider", "lm@box", None, "qwen-big"))
 
     def test_one_machine_cant_touch_anothers_jobs(self):
         bq = self.bq
@@ -389,6 +391,16 @@ class MoreMachines(unittest.TestCase):
         self.assertEqual(fleet.servers(), [])
         self.assertEqual(bq.load(j["id"])["status"], "waiting")
         self.assertFalse(fleet.pending())
+
+    def test_a_job_only_another_machines_server_can_take_is_taken_in(self):
+        bq = self.bq
+        self.settings(spare=True)
+        hl.SpoolLink("box").put_report({"running": [], "servers": [self.SERVER]})
+        hl.SpoolLink("gpu-pc").put_report({"running": [], "servers": [dict(self.SERVER, id="pc-lm")]})
+        with mock.patch.dict(os.environ, {"MODEL_ROUTER_HUB": "on", "MODEL_ROUTER_HUB_MACHINE": "gpu-pc"}):
+            self.assertEqual([p["id"] for p in bq._all_providers()], ["lm@box"])   # the home machine's aren't used
+            self.assertTrue(bq.provider_could_take(dict(self.job(1, task="chat"), fits={}), bq._all_providers()))
+        self.assertEqual(bq._all_providers(), [])                                  # off the hub: none
 
     def test_machines_are_known_only_from_reports_the_hub_wrote(self):
         for name in ("box-a", "box-b", "box-c"):
@@ -679,6 +691,34 @@ class TheMachineEnd(unittest.TestCase):
                                            {"server": "strata", "model_id": td.STRATA}, bq._policy()))   # Strata now
 
     # ------------------------------------------------------------------ more machines (#155)
+
+    def test_a_server_this_machine_doesnt_have_is_put_off_not_a_crash(self):
+        bq = self.bq
+        self.settings(spare=True)
+        job = {"id": "a" * 12, "status": "running", "prompt": "x", "task": "chat", "files": [], "images": [],
+               "max_tokens": None, "yesno": False}
+        msgs = []
+        with mock.patch.object(bq, "_providers", lambda: []):
+            bq.run_given({"job_id": job["id"], "where": "provider", "model": "nope/x", "jobs": [job],
+                          "settings": bq.queue_settings()}, msgs.append, own_process=True)
+        last = [m["update"] for m in msgs if "status" in m.get("update", {})][-1]
+        self.assertEqual(last["status"], "waiting")
+        self.assertIn("provider_not_before", last)
+
+    def test_a_worker_for_the_hub_alone_needs_no_front_door(self):
+        tok = os.path.join(self.bq.jobs_dir(), "hub-token")
+        os.makedirs(os.path.dirname(tok), exist_ok=True)
+        with open(tok, "w") as f:
+            f.write("z" * 32)
+        ran = []
+        env = {"MR_HUB_URL": "http://192.168.1.50:8181", "MR_HUB_TOKEN_FILE": tok, "MR_FRONT_DOOR_URL": ""}
+        with mock.patch.dict(os.environ, env), mock.patch.object(rw, "_restart_on_change", lambda: None), \
+                mock.patch.object(rw.HubClient, "loop", lambda self, stop=None: ran.append(self.base)), \
+                mock.patch.object(sys, "stderr"):
+            self.assertEqual(rw.main(), 0)
+            self.assertEqual(ran, ["http://192.168.1.50:8181"])
+            os.environ["MR_HUB_URL"] = ""
+            self.assertEqual(rw.main(), 2)                      # neither: said plainly
 
     def test_this_machine_offers_its_servers_without_addresses(self):
         server = {"id": "lm", "name": "Box LM", "base_url": "http://192.168.1.50:8080", "key": "k", "on": True,

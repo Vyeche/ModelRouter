@@ -242,6 +242,52 @@ class Hub(unittest.TestCase):
                 d.wait()
             d.stderr.close()
 
+    def test_another_machine_runs_a_job_on_its_server(self):
+        """Step 5 (#155) end to end: a second machine reports a server through the hub, the real dispatcher (hub
+        mode, its own process) sends it a job on the provider lane, and the answer comes back with the hub's name
+        for the server. What the machine says about where it ran is not taken: only the model."""
+        box_key = "x" * 32
+        with open(self.machines, "a") as f:
+            f.write(f"box {box_key}\n")
+        srv = hub.make_server("127.0.0.1", 0, self.machines, next_wait=1, clients_path=self.clients, home=MACHINE)
+        srv.quiet, srv.kick = True, lambda: None
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        box_run = os.path.join(self.dir, "box_run.py")
+        with open(box_run, "w") as f:
+            f.write("import json, sys, time\np = json.load(sys.stdin)\n"
+                    "print(json.dumps({'update': {'id': p['job_id'], 'ran_on': {'server': 'strata', 'pc_lane': True, "
+                    "'provider': 'lm', 'model': 'qwen-small'}}}))\n"
+                    "print(json.dumps({'update': {'id': p['job_id'], 'status': 'done', 'finished': time.time(), "
+                    "'answer': 'hi from the box: ' + p['where'] + ' ' + p['model']}}))\n")
+        server = {"id": "lm", "name": "Box LM", "models": ["qwen-small"], "ctx": {}}
+        box = rw.HubClient(f"http://127.0.0.1:{srv.server_address[1]}", box_key, os.path.join(self.dir, "box.json"),
+                           report_fn=lambda runner: dict(REPORT, running=runner.running(), servers=[server]),
+                           argv=[sys.executable, "-I", box_run])
+        self.bq._change_settings({"cloud_parallel": 0, "spare": True, "pc": False})
+        box.report_once()
+        jid = self.job(1, task="chat", fits={})["id"]
+        env = dict(os.environ, MODEL_ROUTER_HUB="on", MODEL_ROUTER_HUB_MACHINE=MACHINE)
+        d = subprocess.Popen([sys.executable, "-I", os.path.join(ROOT, "batch_queue.py"), "_dispatch"], env=env,
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        try:
+            t = time.time() + 90
+            with mock.patch.dict(os.environ, {"MR_HUB_LANES": "on"}):
+                while time.time() < t and self.bq.load(jid).get("status") != "done":
+                    box.report_once()
+                    box.next_once(timeout=2)
+                    box.up_once()
+            j = self.bq.load(jid)
+            self.assertEqual((j["status"], j.get("answer")), ("done", "hi from the box: provider lm/qwen-small"))
+            self.assertEqual((j["ran_on"]["server"], j["ran_on"]["provider"], j["ran_on"]["machine"],
+                              j["ran_on"].get("pc_lane")), ("provider", "lm@box", "box", None))
+        finally:
+            if d.poll() is None:
+                d.kill()
+                d.wait()
+            d.stderr.close()
+
     def test_a_dropped_call_up_is_sent_again(self):
         self.job(1, status="running", remote={"machine": MACHINE, "attempt": "a" * 16})
         c = self.client()

@@ -945,7 +945,7 @@ def local_models(policy, lab=None):
 def provider_models(provs=None):
     """The models of added servers on this PC or the home network, as local-chain keys: {"prov-<id>/<model>": provider}.
     Listed whether or not the server is ticked for queue jobs (that tick stays its main switch)."""
-    provs = _providers() if provs is None else provs
+    provs = _all_providers() if provs is None else provs
     return {f"{PROVIDER_PREFIX}{p['id']}/{m}": p for p in provs if p.get("kind") == "local" and p.get("id")
             for m in (p.get("models") or [])}
 
@@ -1556,6 +1556,16 @@ def _providers():
     return ps
 
 
+def _all_providers():
+    """_providers(), and on the hub the added servers other machines offer now (#155)."""
+    ps = _providers()
+    if os.environ.get("MODEL_ROUTER_HUB", "").strip().lower() == "on":
+        with contextlib.suppress(Exception):
+            import hub_lanes
+            ps += hub_lanes.offered_now(os.environ.get("MODEL_ROUTER_HUB_MACHINE", "").strip())
+    return ps
+
+
 PROVIDER_CTX_S = 60          # how often an added server is asked what context its models are loaded with
 PROVIDER_CTX_LEARNED_S = 600     # a size learned from a refusal is trusted this long (the owner may reload it bigger)
 
@@ -1796,7 +1806,7 @@ def cloud_wait_for(model, task, policy, qs):
 
 def waiting_for(job, policy, qs=None, short=False, provs=None):
     qs = qs or queue_settings()
-    provs = _providers() if provs is None else provs
+    provs = _all_providers() if provs is None else provs
     picked = provider_pick(job, provs)
     if picked is not None:
         p, model = picked
@@ -2096,7 +2106,7 @@ def submit(prompt, who, think=False, yesno=False, files=(), images=(), max_token
         # The sender asked for a model: the same rules as the dashboard's override, but a sender can't add cloud_ok.
         job.update(_model_change(job, str(model).strip(), False, policy, "its sender"))
         fits = job["fits"]
-    provs = _providers()
+    provs = _all_providers()
     if fits == {} and not (cloud_ok and not images) and not provider_could_take(job, provs, queue_settings()["spare"]):
         job.update(status="failed", finished=time.time(),
                    error=f"no lab-tested local model fits this {task} job" + (f" ({ctx} tokens)" if ctx else "")

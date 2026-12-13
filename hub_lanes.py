@@ -166,6 +166,25 @@ def _clean_report(r):
             "servers": _clean_servers(r.get("servers"))}
 
 
+def server_entries(machine, servers):
+    """A machine's offered servers (already cleaned) as provider entries on the hub. The id is "<server>@<machine>":
+    two machines may use the same id."""
+    return [{"id": f"{s['id']}@{machine}", "name": f"{s['name']} ({machine})", "models": s["models"],
+             "ctx": dict(s["ctx"]), "on": True, "kind": "local", "base_url": "", "machine": machine,
+             "remote_id": s["id"]} for s in servers or []]
+
+
+def offered_now(home):
+    """The servers other machines offer now, read from their last reports (any process may call it: submit and the
+    waiting text use it, so a job only such a server can take isn't turned away)."""
+    out = []
+    for name in [n for n in Fleet.known() if n != home][:MACHINES_MAX]:
+        got = SpoolLink(name).report(name)
+        if got and isinstance(got[1], dict) and time.time() - got[0] < bq.MACHINE_LEASE_S:
+            out += server_entries(name, _clean_servers(got[1].get("servers")))
+    return out
+
+
 class Fleet:
     """The machines besides the home one (hub step 5, #155). Each offers the hub only its added servers, on the
     provider lane; whatever else it reports (Strata, Lemonade, turns, the cloud) is not used. A machine is known
@@ -196,7 +215,7 @@ class Fleet:
 
     def servers(self):
         """One pass: each machine's cancels and changes taken in, its report read; the added servers the live ones
-        offer, as provider entries on the hub. The id is "<server>@<machine>": two machines may use the same id."""
+        offer, as provider entries on the hub (server_entries)."""
         for name in self._names():
             if name != self.home and name not in self.pcs and len(self.pcs) < MACHINES_MAX:
                 self.pcs[name] = RemotePC(name, self._link(name), other=True)
@@ -204,10 +223,7 @@ class Fleet:
         for name, pc in self.pcs.items():
             pc.tidy()
             pc.report(True)
-            for s in (pc.last or {}).get("servers") or []:
-                out.append({"id": f"{s['id']}@{name}", "name": f"{s['name']} ({name})", "models": s["models"],
-                            "ctx": dict(s["ctx"]), "on": True, "kind": "local", "base_url": "", "machine": name,
-                            "remote_id": s["id"]})
+            out += server_entries(name, (pc.last or {}).get("servers"))
         return out
 
     def start(self, server, job_id, model, ran_on):
@@ -557,11 +573,15 @@ class RemotePC:
                 return "dropped"
             if not all(field_ok(k, v) for k, v in clean.items()):
                 return "dropped"           # a value of the wrong kind: none of the update is applied
-            ro = clean.get("ran_on")
-            if self.other and isinstance(ro, dict) and isinstance(ro.get("provider"), str):
-                # another machine's server, by the hub's name for it: "busy" is counted per server (#155)
-                clean["ran_on"] = dict(ro, provider=ro["provider"].partition("@")[0] + "@" + self.machine,
-                                       machine=self.machine)
+            if self.other and isinstance(clean.get("ran_on"), dict):
+                # Another machine says only which model ran: where it ran (the server by the hub's name for it, never
+                # the GPU PC's lane or the Ollama box) stays the hub's own record, so it can't mark other lanes busy.
+                mine = job.get("ran_on") if isinstance(job.get("ran_on"), dict) else None
+                model = clean["ran_on"].get("model")
+                if mine is None:
+                    del clean["ran_on"]
+                else:
+                    clean["ran_on"] = dict(mine, **({"model": model} if isinstance(model, str) else {}))
             if clean:
                 bq.update(jid, **clean)
             return "applied"

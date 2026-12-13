@@ -80,12 +80,19 @@ Any other machine on the tailnet can offer its added servers (for example a llam
 1. Put its name and a token of its own in `machines`.
 2. On that machine, install the repo, add its servers on its own Settings page ("Give it queue jobs") and turn on
    Spare servers there.
-3. Run its worker with the same three settings as above (`MR_HUB_URL`, `MR_HUB_TOKEN_FILE`, `MR_HUB_LANES=on`).
+3. Run its worker (`remote_worker.py`) with the same three settings as above (`MR_HUB_URL`, `MR_HUB_TOKEN_FILE`,
+   `MR_HUB_LANES=on`). It needs no front door settings.
+4. Turn on Spare servers on the hub's dashboard too: the hub sends jobs to added servers only while it is on there.
 
 The hub uses only those servers from it: never its Strata, Lemonade or cloud. They show up as
 `<server>@<machine>`, after the ones on the hub's own Settings page. A machine that is off simply has its servers
 missing, and its running jobs go back to waiting. Only the GPU PC (`MODEL_ROUTER_HUB_MACHINE`) sends the model
 scores.
+
+Limits of this first cut:
+
+- If that machine's own queue also uses the server, a hub job and one of its own may run there at once.
+- The GPU PC's own added servers aren't offered to the hub yet.
 
 ## 6. Connect a chat
 

@@ -491,11 +491,35 @@ def _restart_on_change():
             pass
 
 
-def main():
-    base = os.environ.get("MR_FRONT_DOOR_URL")
-    if not base:
-        sys.stderr.write("set MR_FRONT_DOOR_URL to the front door's address\n")
+def _hub_client(hub):
+    hpath = os.path.expanduser(os.environ.get("MR_HUB_TOKEN_FILE", "~/.config/model-router/hub-token"))
+    with open(hpath) as f:
+        htoken = f.read().strip()
+    return HubClient(hub, htoken, os.path.expanduser("~/.config/model-router/hub-state.json"))
+
+
+def _hub_only(hub):
+    try:
+        client = _hub_client(hub)
+    except (OSError, ValueError) as e:
+        sys.stderr.write(f"worker: hub not started ({type(e).__name__})\n")
         return 2
+    _HOLDS.append(client.busy)                 # a code change waits for the hub's jobs to end
+    sys.stderr.write(f"worker: hub at {hub}, no front door\n")
+    client.loop()
+    return 0
+
+
+def main():
+    """The front door's worker (MR_FRONT_DOOR_URL), the hub's client (MR_HUB_URL), or both. A machine that only
+    offers its servers to the hub (step 5, #155) needs only the hub's settings."""
+    base, hub = os.environ.get("MR_FRONT_DOOR_URL"), os.environ.get("MR_HUB_URL")
+    if not base and not hub:
+        sys.stderr.write("set MR_FRONT_DOOR_URL to the front door's address, or MR_HUB_URL to the hub's\n")
+        return 2
+    threading.Thread(target=_restart_on_change, daemon=True).start()
+    if not base:
+        return _hub_only(hub)
     path = os.path.expanduser(os.environ.get("MR_WORKER_TOKEN_FILE", "~/.config/model-router/worker-token"))
     try:
         with open(path) as f:
@@ -503,14 +527,9 @@ def main():
     except OSError:
         sys.stderr.write(f"no worker token in {path}\n")
         return 2
-    threading.Thread(target=_restart_on_change, daemon=True).start()
-    hub = os.environ.get("MR_HUB_URL")
     if hub:                    # the hub (step 3): off unless set; jobs run only with MR_HUB_LANES=on too
-        hpath = os.path.expanduser(os.environ.get("MR_HUB_TOKEN_FILE", "~/.config/model-router/hub-token"))
         try:
-            with open(hpath) as f:
-                htoken = f.read().strip()
-            client = HubClient(hub, htoken, os.path.expanduser("~/.config/model-router/hub-state.json"))
+            client = _hub_client(hub)
             _HOLDS.append(client.busy)
             threading.Thread(target=client.loop, daemon=True).start()
             sys.stderr.write(f"worker: hub at {hub}\n")
