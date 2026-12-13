@@ -315,6 +315,7 @@ class RemotePC:
         self.started = {}                      # attempt -> when
         self.ended = {}                        # attempt -> exit code (None never: lost ones end with -1)
         self.cancel_sent = set()
+        self.in_turn = set()                   # attempts sent in a Lemonade turn
         self.last = None                       # the last clean report
         self.seen = 0
         self.born = time.time()                # no attempt is lost in the first lease after a (re)start
@@ -397,6 +398,7 @@ class RemotePC:
             bq.update(jid, status="running", pid=None, started=now, ran_on={"server": "lemonade", "model": load_name},
                       remote={"machine": self.machine, "attempt": a})
             self.attempts[a], self.started[a], self.lanes[a] = jid, now, "lemonade"
+            self.in_turn.add(a)
             attempts[jid], size = a, size + more
             for j in part:
                 if j["id"] not in ids:
@@ -493,7 +495,8 @@ class RemotePC:
         if isinstance(msg.get("refused"), str):
             if job.get("status") == "running":
                 lane = self.lanes.get(attempt) or "strata"
-                bq.update(jid, status="waiting", pid=None, ran_on=None, remote=None,
+                skip = {"lemonade_skipped": True} if attempt in self.in_turn else {}   # never planned into a turn again
+                bq.update(jid, status="waiting", pid=None, ran_on=None, remote=None, **skip,
                           **{PAUSE_FIELD.get(lane, "pc_not_before"): time.time() + REFUSED_PAUSE_S},
                           last_retry=f"{self.machine} turned it down: {msg['refused'][:200]}")
             return "refused"

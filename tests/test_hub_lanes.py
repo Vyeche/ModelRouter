@@ -514,6 +514,38 @@ class TheMachineEnd(unittest.TestCase):
         self.assertTrue(all(m["msg"].get("refused") == "iq3s isn't a Lemonade model on this machine"
                             for m in self.given_turn([ok], model="iq3s")))
 
+    def test_a_turn_runs_only_the_jobs_it_vetted(self):
+        """#175 review: the store also holds the jobs a listed one reads and running cloud jobs' few fields; a hub
+        (even a bad one) can't slip in a waiting job the machine never checked."""
+        ok = self.job(1, status="running", task="chat")
+        unlisted = self.job(2, status="waiting", task="review", prompt="never checked")
+        stub = {"id": f"{3:012x}", "status": "running", "created": 1, "cloud_live": {"model": "nvidia/x"}}
+        seen = []
+
+        def turn(key, wait=True):
+            seen.extend(j["id"] for j in self.bq.all_jobs())
+            return {"outcome": "done"}
+        attempts = {ok["id"]: "1" * 16}
+        with mock.patch.object(self.bq, "lemonade_turn", turn):
+            self.bq.run_given_turn({"model": "lemonade-gemma4-e4b-it-nothink", "attempts": attempts,
+                                    "jobs": [ok, unlisted, stub], "settings": self.bq.queue_settings()},
+                                   lambda m: None, own_process=True)
+        self.assertEqual(seen, [ok["id"]])
+
+    def test_a_turned_down_turn_isnt_planned_again(self):
+        bq = self.bq
+        a = self.job(1, task="chat", fits={"lemonade-gemma4-e4b-it-nothink": False}, created=time.time() - 7200)
+        link = Link(lambda: {"running": []})
+        pc = hl.RemotePC(MACHINE, link)
+        pc.start_turn({"model": "lemonade-gemma4-e4b-it-nothink", "jobs": [a["id"]]})
+        att = link.sent[0]["payload"]["attempts"][a["id"]]
+        link.inbox += [{"attempt": att, "msg": {"refused": "the job's images didn't come with it (missing)"}},
+                       {"attempt": att, "end": 0}]
+        pc.report(True)
+        a = bq.load(a["id"])
+        self.assertEqual((a["status"], a["lemonade_skipped"]), ("waiting", True))
+        self.assertIsNone(bq.lemonade_plan([a], {"server": "strata", "model_id": td.STRATA}, bq._policy()))
+
     def test_jobs_a_turn_doesnt_reach_are_left_not_failed(self):
         ok = self.job(1, status="running", task="chat")
         msgs = self.given_turn([ok], turn=lambda key, wait=True: {"outcome": "time limit"})

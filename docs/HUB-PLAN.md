@@ -96,7 +96,7 @@ Each step is its own pull request, tested, and can be rolled back alone.
      report carries nothing extra; the hub answers with a fingerprint of the scores it has, and the PC sends its
      scores only when they differ (after a lab run, or to a new hub). Only the machine whose lanes count as "this PC"
      may set them. The policy is the repo's `policy.json`. The hub starts with its cloud lane off (Cloud jobs at once
-     0), since the home server isn't signed in to the cloud (#159); its owner can still turn it on.
+     0); turned on, cloud jobs go to the PC's cloud. The home server gets no cloud sign-in of its own (#159, decided).
    - **3d, the dashboard on the hub (done, off):** the PC group is named after the machine and filled from its last
      report ("not connected" when it hasn't reported within the lease, "in use" while its Strata is busy). It never
      reads the home server as if it were the PC: the Strata activity and the PC's readings are hidden there.
@@ -153,7 +153,8 @@ the hub off leaves the local queues as they are. Jobs that were sent to the hub 
    machines is out of scope.
 2. **First machines:** the GPU PC and the home server's own Ollama. The llama.cpp boxes and other PCs come in step 5.
 3. **The cloud goes out from wherever it is signed in** (updated the same day): the GPU PC's queue uses its own
-   keys as today; the hub could too, once signed in on the home server. Nothing copies keys between machines.
+   keys as today. The hub sends cloud jobs to the PC and has no sign-in of its own (decided 2026-12-13, #159).
+   Nothing copies keys between machines.
 4. **Private prompts stored on the home server: yes,** in a dataset of their own, encrypted, readable only by the stack's user.
 5. **Two kinds of queue, side by side.** A machine keeps its own queue and dashboard: jobs sent there may name its
    local files (`file_paths`) and use the cloud signed in there, as today. Jobs sent to the hub can't: the home server can't
