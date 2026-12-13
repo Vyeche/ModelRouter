@@ -113,8 +113,11 @@ Each step is its own pull request, tested, and can be rolled back alone.
      - on the hub, each chat sees and changes only its own jobs (the front door is unchanged).
    - **For the stack change:** publish the hub's port only on the tailnet address, written `${MR_BIND:?}` so a
      missing address stops the deploy instead of opening every interface.
-   - Next: the encrypted dataset (#152) and the dashboard's sign-in on the hub (#153); only then the stack change,
-     with the owner's yes.
+   - **The dashboard's sign-in on the hub (#153, done, off):** with `MODEL_ROUTER_HUB=on` the dashboard has one
+     listener, and everyone signs in. It needs `MR_DASH_TOKEN_FILE` (a token the maintainer made, default
+     `/secrets/dashboard-token`), `MR_DASH_HOSTS` (the `name:port` addresses browsers use) and `MR_DASH_BIND`, or it
+     doesn't start. The cookie, Host and Origin checks are the PC's own.
+   - Next: the encrypted dataset (#152); only then the stack change, with the owner's yes.
 4. **The hub next to the local queues** (decision 5). Start the hub with its own empty job folder, settings and lab
    scores, and give each chat both: its machine's own queue (local files, the cloud signed in there) and the hub
    (any machine's models, file copies). Nothing is moved; the GPU PC's queue keeps working as it does now.

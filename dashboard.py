@@ -8,8 +8,9 @@ It listens on 127.0.0.1 and, unless --local-only, on this PC's Tailscale address
 open it from the tailnet: http://<this-pc>:8170. Prompts and answers can hold private
 text, so a tailnet visitor signs in once with the token in ~/.config/model-router/dashboard-token (made on first
 run, mode 600); the browser then keeps an HttpOnly, SameSite=Strict cookie for 30 days. On 127.0.0.1 no sign-in
-is needed. Every request's Host header must be one of this PC's own names (no DNS rebinding); cancel also needs
-a matching Origin and a custom request header (no cross-site requests).
+is needed. On the hub (MODEL_ROUTER_HUB=on) everyone signs in: see hub_signin(). Every request's Host header
+must be one of this PC's own names, or the hub's given addresses (no DNS rebinding); cancel also needs a matching
+Origin and a custom request header (no cross-site requests).
 
 Shows: Strata's and Lemonade's loaded model and state; waiting jobs per model (to judge whether a switch is
 worth it); every job with what it waits for or where it ran, its prompt and answer; the cloud skip list.
@@ -22,6 +23,7 @@ import hmac
 import datetime
 import json
 import os
+import re
 import secrets
 import subprocess
 import sys
@@ -40,6 +42,8 @@ import providers as prov  # noqa: E402
 PORT = 8170
 COOKIE = "mr_dash"
 TOKEN_FILE = os.path.expanduser("~/.config/model-router/dashboard-token")
+HUB_TOKEN_FILE = "/secrets/dashboard-token"     # on the hub: made by the maintainer, never by the dashboard
+_HOST = re.compile(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?::[0-9]{1,5})?")
 
 
 def token():
@@ -536,10 +540,45 @@ def marks():
     return _marks[1]
 
 
+def hub_on():
+    return os.environ.get("MODEL_ROUTER_HUB", "").strip().lower() == "on"
+
+
+def hub_signin(env=None):
+    """How the hub's dashboard signs people in, from its settings: (token, addresses, bind address). Raises
+    SystemExit with the reason when one is missing, so it never starts without a sign-in (#153):
+    - MR_DASH_TOKEN_FILE (default /secrets/dashboard-token): the token, at least 32 characters, made by the
+      maintainer and kept out of git and logs. The hub never makes one: it would sit beside the jobs it guards.
+    - MR_DASH_HOSTS: the addresses browsers use for it, as the address bar shows them (name:port), comma-separated.
+      Any other Host is refused, so a page elsewhere can't reach it through DNS tricks.
+    - MR_DASH_BIND: where it listens inside its container (0.0.0.0 there). No default: on a bare machine a wrong
+      guess would open it to the LAN. The stack publishes the port on the tailnet address only."""
+    env = os.environ if env is None else env
+    path = env.get("MR_DASH_TOKEN_FILE", "").strip() or HUB_TOKEN_FILE
+    try:
+        with open(path) as f:
+            tok = f.read().strip()
+    except OSError:
+        tok = ""
+    if len(tok) < 32 or any(c.isspace() for c in tok):
+        raise SystemExit(f"The hub's dashboard needs a sign-in token: one line of at least 32 characters in {path} "
+                         "(MR_DASH_TOKEN_FILE). Make one with: python3 -c \"import secrets; "
+                         "print(secrets.token_urlsafe(32))\"")
+    hosts = [h.strip().lower() for h in env.get("MR_DASH_HOSTS", "").split(",") if h.strip()]
+    bad = [h for h in hosts if not _HOST.fullmatch(h)]
+    if not hosts or bad:
+        raise SystemExit("The hub's dashboard needs MR_DASH_HOSTS: the addresses browsers use for it, as name:port, "
+                         "comma-separated" + (f" (not understood: {', '.join(bad)})" if bad else ""))
+    bind = env.get("MR_DASH_BIND", "").strip()
+    if not bind:
+        raise SystemExit("The hub's dashboard needs MR_DASH_BIND: where it listens (0.0.0.0 inside its container)")
+    return tok, hosts, bind
+
+
 def hub_machine():
     """On the hub (MODEL_ROUTER_HUB=on), the machine whose lanes are "this PC", from its last report: {"machine",
     "connected", "busy", "state"}. None on a PC's own dashboard, which reads its servers itself."""
-    if os.environ.get("MODEL_ROUTER_HUB", "").strip().lower() != "on":
+    if not hub_on():
         return None
     name = os.environ.get("MODEL_ROUTER_HUB_MACHINE", "").strip()
     rep = None
@@ -649,13 +688,11 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     def _host_ok(self):
-        port = self.server.server_address[1]
-        return (self.headers.get("Host") or "").lower() in {f"{h}:{port}".lower() for h in self.server.hosts}
+        return (self.headers.get("Host") or "").lower() in self.server.allowed
 
     def _origin_ok(self):
         origin = self.headers.get("Origin")
-        port = self.server.server_address[1]
-        return origin is None or origin.lower() in {f"http://{h}:{port}".lower() for h in self.server.hosts}
+        return origin is None or origin.lower() in {f"{s}://{a}" for a in self.server.allowed for s in ("http", "https")}
 
     def _authed(self):
         if self.server.local:
@@ -769,10 +806,29 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(400, json.dumps({"error": str(e)}))
 
 
-def make_server(addr, port, hosts, local, tok):
+def make_server(addr, port, hosts, local, tok, public=None):
+    """hosts: this machine's names, served on its own port. public (the hub): the exact name:port addresses browsers
+    use instead, for a port published under another number."""
     srv = ThreadingHTTPServer((addr, port), Handler)
     srv.hosts, srv.local, srv.token = hosts, local, tok
+    port = srv.server_address[1]
+    srv.allowed = {a.lower() for a in public} if public else {f"{h}:{port}".lower() for h in hosts}
     return srv
+
+
+def serve_hub(port):
+    """The hub's dashboard: one listener, and everyone signs in; there is no "this PC" on the home server (#153)."""
+    tok, hosts, bind = hub_signin()
+    srv = make_server(bind, port, [], False, tok, public=hosts)
+    print(f"Hub dashboard on {bind}:{port} for {', '.join(hosts)} (sign in with the token in its token file)",
+          flush=True)
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        srv.server_close()
+    return 0
 
 
 def wait_for_tailnet(port, tok, interval=30, find=None, sleep=time.sleep):
@@ -807,6 +863,8 @@ def _serve_tailnet_later(port, tok, servers, lock):
 
 
 def serve(port=PORT, local_only=False):
+    if hub_on():
+        return serve_hub(port)
     tok = token()
     servers = [make_server("127.0.0.1", port, ["127.0.0.1", "localhost"], True, tok)]
     lock = threading.Lock()                          # the late tailnet listener joins the list from its thread

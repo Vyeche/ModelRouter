@@ -436,6 +436,94 @@ class LabScoresOnTheHub(unittest.TestCase):
         self.assertEqual(hub.lab_fingerprint(), before)
 
 
+class TheHubsDashboardSignIn(unittest.TestCase):
+    """#151 / #153: on the home server the dashboard always asks for a sign-in, with a token the maintainer made, and answers
+    only to the addresses it was given."""
+    setUp = td.DispatchRouting.setUp
+    tearDown = td.DispatchRouting.tearDown
+    PUBLIC = "nas.example.com:30170"
+
+    def settings(self, **over):
+        import secrets as sec
+        tok = sec.token_urlsafe(32)
+        path = os.path.join(self.bq.jobs_dir(), "dash-token")
+        with open(path, "w") as f:
+            f.write(tok + "\n")
+        env = {"MR_DASH_TOKEN_FILE": path, "MR_DASH_HOSTS": f"{self.PUBLIC}, 100.64.0.1:30170",
+               "MR_DASH_BIND": "0.0.0.0"}
+        env.update(over)
+        return tok, env
+
+    def test_it_never_starts_without_a_token_addresses_and_a_bind(self):
+        import dashboard
+        tok, env = self.settings()
+        self.assertEqual(dashboard.hub_signin(env), (tok, [self.PUBLIC, "100.64.0.1:30170"], "0.0.0.0"))
+        missing = os.path.join(self.bq.jobs_dir(), "no-such-token")
+        short = os.path.join(self.bq.jobs_dir(), "short-token")
+        with open(short, "w") as f:
+            f.write("x" * 20)
+        for name, change in (("no token file", {"MR_DASH_TOKEN_FILE": missing}),
+                             ("a short token", {"MR_DASH_TOKEN_FILE": short}),
+                             ("no addresses", {"MR_DASH_HOSTS": " , "}),
+                             ("any address", {"MR_DASH_HOSTS": "*"}),
+                             ("an odd address", {"MR_DASH_HOSTS": "nas.example.com:30170/evil"}),
+                             ("no bind", {"MR_DASH_BIND": ""})):
+            with self.subTest(name):
+                with self.assertRaises(SystemExit):
+                    dashboard.hub_signin(dict(env, **change))
+        self.assertFalse(os.path.exists(missing))           # never made by the dashboard itself
+
+    def test_the_hub_has_no_listener_without_a_sign_in(self):
+        import dashboard
+        with mock.patch.dict(os.environ, {"MODEL_ROUTER_HUB": "on"}), \
+                mock.patch.object(dashboard, "serve_hub", return_value=0) as hub_serve, \
+                mock.patch.object(dashboard, "token", side_effect=AssertionError("made a PC token on the hub")), \
+                mock.patch.object(dashboard, "make_server", side_effect=AssertionError("a PC listener")):
+            self.assertEqual(dashboard.serve(8170), 0)
+        hub_serve.assert_called_once_with(8170)
+
+    def test_signing_in_on_the_hub(self):
+        import dashboard
+        import http.client
+        tok, env = self.settings()
+        with mock.patch.dict(os.environ, env):
+            tok, hosts, _ = dashboard.hub_signin()
+        srv = dashboard.make_server("127.0.0.1", 0, [], False, tok, public=hosts)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        port = srv.server_address[1]
+
+        def req(method, path, body=None, headers=None, host=self.PUBLIC):
+            c = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+            c.request(method, path, body=body, headers=dict({"Host": host}, **(headers or {})))
+            r = c.getresponse()
+            out = (r.status, r.getheader("Set-Cookie"))
+            r.read()
+            c.close()
+            return out
+        try:
+            self.assertEqual(req("GET", "/api/state", host=f"127.0.0.1:{port}")[0], 421)   # no "this PC" on the home server
+            self.assertEqual(req("GET", "/api/state", host="evil.example:30170")[0], 421)
+            self.assertEqual(req("GET", "/api/state")[0], 401)                              # no token
+            form = {"Content-Type": "application/x-www-form-urlencoded"}
+            self.assertEqual(req("POST", "/login", "token=wrong", form)[0], 401)           # a wrong token
+            status, cookie = req("POST", "/login", "token=" + tok, form)
+            self.assertEqual(status, 303)
+            self.assertIn("HttpOnly", cookie)
+            jar = {"Cookie": cookie.split(";")[0]}
+            with mock.patch.object(dashboard, "state", return_value={}):
+                self.assertEqual(req("GET", "/api/state", headers=jar)[0], 200)
+                self.assertEqual(req("GET", "/api/state", headers=jar, host="100.64.0.1:30170")[0], 200)
+            body = '{"id": "aaaaaaaaaaaa"}'
+            self.assertEqual(req("POST", "/api/cancel", body, jar)[0], 403)                 # no custom header
+            evil = dict(jar, **{"X-Batch-Dashboard": "1", "Origin": "http://evil.example"})
+            self.assertEqual(req("POST", "/api/cancel", body, evil)[0], 403)                # another site
+            ok = dict(jar, **{"X-Batch-Dashboard": "1", "Origin": f"http://{self.PUBLIC}"})
+            self.assertEqual(req("POST", "/api/cancel", body, ok)[0], 400)                  # checks pass; no such job
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+
 class TheHubsDashboard(unittest.TestCase):
     """Hub plan step 3d: on the hub, the dashboard's PC group is the machine, from its last report."""
     setUp = td.DispatchRouting.setUp
