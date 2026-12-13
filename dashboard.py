@@ -1452,7 +1452,7 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
   <button class="lonly" id="local-only" type="button" aria-pressed="false" hidden
     data-tip="Privacy switch. While it's on, nothing new goes to the cloud, whatever a job allows. Jobs run on this PC and the home network only; jobs that need the cloud (code reviews, jobs no local model fits) wait. A cloud call already sent finishes, then the job stops."><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3" y="7" width="10" height="7" rx="1.5"/><path class="shackle" d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/></svg><span id="local-only-t">Local only</span></button>
   <button class="lonly spare" id="spare" type="button" aria-pressed="false" hidden
-    data-tip="Spare servers. While it's on, servers you added in Settings that are on this PC or your network (LM Studio, a phone running a local model) take jobs while idle: one chat or code job at a time, with the model you listed. They never get code reviews, tools jobs or images. Off, no job goes to them."><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="2.5" width="11" height="4.5" rx="1"/><rect x="2.5" y="9" width="11" height="4.5" rx="1"/><path d="M5 4.75h.01M5 11.25h.01"/></svg><span id="spare-t">Spare servers</span></button>
+    data-tip="Spare servers. While it's on, the Ollama box and servers you added in Settings that are on this PC or your network (LM Studio, a phone running a local model) take jobs while idle: one chat or code job at a time, with the model you listed. They never get code reviews, tools jobs or images. Off, no job goes to them."><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="2.5" width="11" height="4.5" rx="1"/><rect x="2.5" y="9" width="11" height="4.5" rx="1"/><path d="M5 4.75h.01M5 11.25h.01"/></svg><span id="spare-t">Spare servers</span></button>
   <div class="fresh loading" id="fresh">Loading…</div>
   <div class="servers" id="servers"></div>
   <div id="sr" class="sr-only" aria-live="polite"></div>
@@ -1492,8 +1492,6 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
         <label for="lim-cloud">Cloud</label><select id="lim-cloud" data-k="cloud_parallel"></select>
         <label for="lim-pc">This PC <span class="faint-note">Strata, Lemonade</span></label>
         <select id="lim-pc" data-k="pc"><option value="1">1 at a time</option><option value="0">Off</option></select>
-        <label for="lim-ollama" id="lim-ollama-l" hidden>Ollama box</label>
-        <select id="lim-ollama" data-k="ollama" hidden><option value="1">1 at a time</option><option value="0">Off</option></select>
         <label for="lim-spare" id="lim-spare-l" hidden>Spare servers <span class="faint-note" id="lim-spare-n"></span></label>
         <select id="lim-spare" data-k="spare" hidden><option value="1">1 each</option><option value="0">Off</option></select>
         <label for="lim-learn">Learn from <span class="nw">marks <button class="info" type="button" data-tip="Chats mark answers from 1 to 10. While this is on, a helper model (the Ollama box or a spare server) whose marks for one kind of job average under 4 of 10, over at least 5 jobs, stops getting that kind of job when another model can take it. A notice says when that happens." aria-label="About Learn from marks: Chats mark answers from 1 to 10. While this is on, a helper model (the Ollama box or a spare server) whose marks for one kind of job average under 4 of 10, over at least 5 jobs, stops getting that kind of job when another model can take it. A notice says when that happens."><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M8 7.2v4M8 4.9v.1"/></svg></button></span></label>
@@ -1765,16 +1763,16 @@ $("local-only").addEventListener("click", () => {
 const spareServers = () => (data.providers || []).filter(p => p.on && p.kind === "local" && (p.models || []).length);
 function renderSpare() {
   const b = $("spare"), on = !!(data.settings && data.settings.spare);
-  b.hidden = !data.settings || !spareServers().length;     // nothing to switch until a server on this PC or the network is added
+  b.hidden = !data.settings || (!spareServers().length && !data.nas);     // nothing to switch until there is a spare
   b.setAttribute("aria-pressed", on ? "true" : "false");
   $("spare-t").textContent = on ? "Spare servers: on" : "Spare servers: off";
-  b.setAttribute("aria-label", on ? "Spare servers is on: your added servers take idle chat and code jobs. Press to stop."
-    : "Spare servers: press to let your added servers take chat and code jobs while they're idle");
+  b.setAttribute("aria-label", on ? "Spare servers is on: the Ollama box and your added servers take idle chat and code jobs. Press to stop."
+    : "Spare servers: press to let the Ollama box and your added servers take chat and code jobs while they're idle");
 }
 $("spare").addEventListener("click", () => {
   const on = !(data.settings && data.settings.spare);
   data.settings.spare = on; renderSpare(); renderServers();
-  saveSettings({spare: on}, on ? "Spare servers on: added servers take idle chat and code jobs" : "Spare servers off: no jobs go to added servers");
+  saveSettings({spare: on}, on ? "Spare servers on: the Ollama box and added servers take idle chat and code jobs" : "Spare servers off: no jobs go to the Ollama box or added servers");
 });
 function renderServers() {
   renderLocalOnly(); renderSpare();
@@ -1818,7 +1816,7 @@ function renderServers() {
         title: "The Ollama box (its own GPU), beside Strata. The queue sends it jobs that the model it already has loaded " +
           "does well (AI Model Lab's scores), one at a time, and never asks it for another model." +
           (nas.paused ? " Paused: ollama-paused is set, so no jobs go there." : "") +
-          (nas.off ? " Turned off under Limits, so no jobs go there." : "") +
+          (nas.off ? " Spare servers (top bar) is off, so no jobs go there." : "") +
           (name && !(nas.fits || []).length ? " The loaded model has no lab scores, so only jobs with an unclear task go there." : "")},
       el("span", {class: "dot"}), "Ollama",
       el("span", {class: "state", text:
@@ -2468,7 +2466,7 @@ function renderLimits() {
     for (let n = 0; n <= data.cloud_max; n++)
       cloud.append(el("option", {value: String(n), text: n === 0 ? "Off" : n === 1 ? "1 at a time" : n + " at once"}));
   }
-  const want = {cloud_parallel: String(s.cloud_parallel), pc: s.pc ? "1" : "0", ollama: s.ollama ? "1" : "0", spare: s.spare ? "1" : "0",
+  const want = {cloud_parallel: String(s.cloud_parallel), pc: s.pc ? "1" : "0", spare: s.spare ? "1" : "0",
     cloud_wait: String(s.cloud_wait), codex: s.codex ? "1" : "0", opencode: s.opencode ? "1" : "0", learn: s.learn === false ? "0" : "1",
     second_look: s.second_look === false ? "0" : "1", redo: s.redo ? "1" : "0", learn_pc: s.learn_pc ? "1" : "0"};
   for (const sel of document.querySelectorAll(".limits select")) {
@@ -2480,16 +2478,14 @@ function renderLimits() {
     }
     sel.classList.toggle("off", sel.value === "0");
   }
-  $("lim-ollama").hidden = $("lim-ollama-l").hidden = !data.nas;
-  const spares = spareServers();          // the row appears once a server on this PC or the home network is added
-  $("lim-spare").hidden = $("lim-spare-l").hidden = !spares.length;
-  const spareNames = spares.map(p => p.name), spareN = $("lim-spare-n");
+  const spares = spareServers();          // the row appears once there is a spare: the Ollama box, or a server added on this PC or the network
+  $("lim-spare").hidden = $("lim-spare-l").hidden = !spares.length && !data.nas;
+  const spareNames = (data.nas ? ["Ollama box"] : []).concat(spares.map(p => p.name)), spareN = $("lim-spare-n");
   spareN.textContent = spareNames.slice(0, 2).join(", ") + (spareNames.length > 2 ? " …" : "");
   if (spareNames.length > 2) spareN.dataset.tip = spareNames.join(", ");   // the full list, since the label stops after two
   else delete spareN.dataset.tip;
-  const ollamaOn = !!data.nas && s.ollama;
-  const spareOn = spares.length > 0 && !!s.spare;   // spare servers take jobs on their own
-  const dests = [ollamaOn && "the Ollama box", spareOn && "the spare servers",
+  const spareOn = (spares.length > 0 || !!data.nas) && !!s.spare;   // spare servers (the Ollama box among them) take jobs on their own
+  const dests = [spareOn && "the spare servers",
     s.cloud_parallel && "the cloud (only jobs that allow it)"].filter(Boolean);
   const joinOr = (a) => a.length > 1 ? a.slice(0, -1).join(", ") + " or " + a[a.length - 1] : a[0];
   let note = "";
