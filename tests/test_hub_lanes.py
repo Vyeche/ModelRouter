@@ -354,6 +354,17 @@ class TheMachineEnd(unittest.TestCase):
             for a in ("1", "3", "4", "6"):
                 self.wait_end(got, a * 16)
 
+    def test_the_runner_never_sends_while_holding_its_lock(self):
+        """send_up takes HubClient's lock, and HubClient.busy() takes the runner's inside its own: sending while
+        holding the runner's lock could lock both up, and then the worker never restarts for new code."""
+        held = []
+        runner = rw.HubRunner(lambda m: held.append(runner.lock.locked()), argv=[sys.executable, "-I", "-c", ""])
+        with mock.patch.dict(os.environ, {"MR_HUB_LANES": "on"}), mock.patch.object(rw, "HUB_RUNS_MAX", 0):
+            runner.handle({"kind": "job", "attempt": "f" * 16, "payload": {"where": "strata"}})     # refused: full
+        with mock.patch.dict(os.environ, {"MR_HUB_LANES": ""}):
+            runner.handle({"kind": "job", "attempt": "e" * 16, "payload": {"where": "strata"}})     # refused: off
+        self.assertEqual(held, [False] * 4)
+
     def test_the_cloud_limit_counts_this_pcs_own_cloud_jobs(self):
         got = []
         runner = rw.HubRunner(got.append, argv=[sys.executable, "-I", "-c", ""])

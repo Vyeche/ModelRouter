@@ -105,7 +105,8 @@ Each step is its own pull request, tested, and can be rolled back alone.
        the hub closes connections past 64 at once;
      - items are kept only for the machine's live runs, and the incoming spool is capped;
      - a token in both the machines file and the chats file works as neither;
-     - lab scores are tried for every task before they are kept;
+     - lab scores are checked row by row (names as text, scores as finite numbers) and tried for every task before
+       they are kept; the PC doesn't send refused ones again until they change;
      - the hub restarts when any of its code changes;
      - the PC takes at most one hub job on its lane, stays within its own cloud limit (its own jobs counted) and
        runs at most 4 hub jobs at once;

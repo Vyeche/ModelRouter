@@ -92,14 +92,54 @@ def lab_ok(lab):
     """Lab scores the hub can route with: rows with a model id, and every task's candidates worked out without an
     error (a bad row would otherwise stop routing on every pass). Bad scores are refused; the old ones stay."""
     rows = lab.get("rows") if isinstance(lab, dict) else None
-    if not isinstance(rows, list) or not all(isinstance(r, dict) and isinstance(r.get("id"), str) for r in rows):
+    if not isinstance(rows, list) or len(rows) > 5000 or not all(_lab_row_ok(r) for r in rows):
         return False
     try:
         policy = bq._policy()
         for task in bq.mr.TASKS:
             bq.mr.candidates(lab, policy, task, 1000)
+        for r in rows:
+            bq.mr.thinking_on(r)
     except Exception:
         return False
+    return True
+
+
+_LAB_TEXT = ("id", "prefix", "model", "runtime", "thinking")
+
+
+def _lab_plain(v, depth=0):
+    """Plain JSON with finite numbers, roomier than a run's fields (the whole lab is at most MAX_LAB)."""
+    if v is None or isinstance(v, (bool, str)) or hl._num(v):
+        return True
+    if depth >= 8:
+        return False
+    if isinstance(v, list):
+        return all(_lab_plain(x, depth + 1) for x in v)
+    if isinstance(v, dict):
+        return all(isinstance(k, str) and _lab_plain(x, depth + 1) for k, x in v.items())
+    return False
+_LAB_NOTES = ("invalid", "slow")
+
+
+def _lab_row_ok(r):
+    """One lab row's shape: names as text, the notes as objects, every score a finite number (a count of tests
+    above 0), and nothing but plain values."""
+    if not isinstance(r, dict) or not all(isinstance(r.get(k), str) for k in _LAB_TEXT):
+        return False
+    for k, v in r.items():
+        if not isinstance(k, str) or len(k) > 80:
+            return False
+        if k in _LAB_TEXT:
+            continue
+        if k in _LAB_NOTES:
+            if v is not None and not (isinstance(v, dict) and _lab_plain(v)):
+                return False
+        elif k.endswith("_of"):
+            if v is not None and not (hl._num(v) and v > 0):
+                return False
+        elif not _lab_plain(v):
+            return False
     return True
 
 

@@ -75,11 +75,12 @@ class HubRunner:
             if attempt in self.procs:
                 return
             full = self.full(item["payload"].get("where"))
-            if full:
-                return self._refuse(attempt, full)
-            p = subprocess.Popen(self.argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                                 start_new_session=True, text=True)
-            self.procs[attempt], self.lanes[attempt] = p, item["payload"].get("where")
+            if not full:
+                p = subprocess.Popen(self.argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                     start_new_session=True, text=True)
+                self.procs[attempt], self.lanes[attempt] = p, item["payload"].get("where")
+        if full:                    # sent after the lock is let go: send_up takes the client's lock (busy() the other way)
+            return self._refuse(attempt, full)
         threading.Thread(target=self._relay, args=(attempt, p, item["payload"]), daemon=True).start()
 
     def _refuse(self, attempt, why):
@@ -174,6 +175,7 @@ class HubClient:
         self.runner = HubRunner(self.send_up, argv)
         self.report_fn = report_fn or machine_report
         self.lab_path = lab_path or ms.bq.mr.LAB          # this PC's AI Model Lab scores, sent when the hub's differ
+        self.lab_refused = None
         self.lock, self.wake = threading.Lock(), threading.Event()
         st = self._load()
         num = lambda v: v if isinstance(v, int) and not isinstance(v, bool) else 0      # noqa: E731
@@ -234,8 +236,15 @@ class HubClient:
                 raw = f.read()
         except OSError:
             return                                       # no scores here: nothing to send
-        if hashlib.sha256(json.dumps(json.loads(raw), sort_keys=True).encode()).hexdigest()[:32] != theirs:
-            self._req("POST", "/machine/lab", json.loads(raw), timeout=60)
+        mine = hashlib.sha256(json.dumps(json.loads(raw), sort_keys=True).encode()).hexdigest()[:32]
+        if mine != theirs and mine != self.lab_refused:
+            try:
+                self._req("POST", "/machine/lab", json.loads(raw), timeout=60)
+            except urllib.error.HTTPError as e:
+                if e.code != 400:
+                    raise
+                self.lab_refused = mine           # the hub can't route with these: not again until they change
+                sys.stderr.write("the hub refused this PC's lab scores (it keeps its old ones)\n")
 
     def up_once(self):
         """Send what waits in the outbox; drop what the hub acknowledged. True if the outbox is now empty."""

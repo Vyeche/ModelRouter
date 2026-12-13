@@ -407,6 +407,26 @@ class LabScoresOnTheHub(unittest.TestCase):
                 self.assertEqual(self.call("POST", "/machine/lab", bad), 400)
         self.assertFalse(os.path.exists(hub.lab_path()))
 
+    def test_real_rows_with_a_broken_value_are_refused(self):
+        import copy
+        self.assertTrue(hub.lab_ok({"rows": self.rows}))
+        for k, v in (("humaneval", "x"), ("invalid", "x"), ("humaneval_of", 0), ("thinking", 5), ("prefix", None),
+                     ("humaneval", float("nan")), ("slow", {"a": float("inf")})):
+            with self.subTest(key=k, value=repr(v)):
+                rows = copy.deepcopy(self.rows)
+                rows[0][k] = v
+                self.assertFalse(hub.lab_ok({"rows": rows}))
+
+    def test_refused_scores_arent_sent_again_until_they_change(self):
+        with open(self.lab, "w") as f:
+            json.dump({"rows": [{"id": "broken"}]}, f)
+        c = self.client()
+        with mock.patch.object(c, "_req", wraps=c._req) as req:
+            c.report_once()
+            c.report_once()
+        self.assertEqual([a[1] for a, _ in req.call_args_list],
+                         ["/machine/report", "/machine/lab", "/machine/report"])
+
     def test_scores_routing_cant_use_are_refused_and_the_old_ones_kept(self):
         self.client().report_once()                                  # the good scores are in
         before = hub.lab_fingerprint()
