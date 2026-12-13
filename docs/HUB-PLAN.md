@@ -1,6 +1,6 @@
 # Plan: the home server as the hub, every machine adds its models
 
-**Status:** asked for by the owner on 2026-12-12. Nothing here is built yet. This replaces "Option B, only if needed"
+**Status:** asked for and approved by the owner on 2026-12-12, decisions below included. Being built in the steps below. This replaces "Option B, only if needed"
 in [REMOTE-PLAN.md](REMOTE-PLAN.md): it is needed.
 
 ## What changes, in plain words
@@ -74,12 +74,10 @@ Each step is its own pull request, tested, and can be rolled back alone.
 Each client keeps its local `model-router` (stdio) server until the hub has proven itself. Switching back means
 pointing a client at its local server again; after step 4, also copying new jobs back from the home server.
 
-## Decisions for the owner
-
-Defaults the plan uses until you say otherwise:
+## Decisions (owner, 2026-12-12)
 
 1. **"Sum total" means pooled capacity:** each job runs on one model on one machine. Splitting a single job across
    machines is out of scope.
 2. **First machines:** the GPU PC and the home server's own Ollama. The llama.cpp boxes and other PCs come in step 5.
 3. **Cloud keys stay on the GPU PC:** cloud jobs run only while it's on. Moving the keys to the home server is a later choice.
-4. **Private prompts stored on the home server:** needed for the hub. Yes or no?
+4. **Private prompts stored on the home server: yes,** in a dataset of their own, encrypted, readable only by the stack's user.
