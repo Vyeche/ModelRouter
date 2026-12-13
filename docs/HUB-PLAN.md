@@ -64,9 +64,10 @@ Each step is its own pull request, tested, and can be rolled back alone.
      late answer dropped; cancel is a message that stops the job's process; other jobs travel only as the few
      fields a run needs (never their prompts); logs stay free of prompts and answers. A job the machine turns down
      waits 2 minutes before that machine is asked again.
-   - **Left out of the first cut:** the Lemonade turn (it picks and puts back jobs from the queue itself, so it
-     can't run on a store in memory yet: the machine reports "no turn") and tools jobs (what the tools read would be
-     stored on the home server: the owner's call). Both stay with the machine's own queue.
+   - **Left out of the first cut:** the Lemonade turn, added later (#156): the hub plans it and sends the jobs in
+     one item, each under its own attempt; the machine runs them as its own turn would and sends back `left` for
+     any it didn't reach. Tools jobs (what the tools read would be stored on the home server: the owner's call) stay with
+     the machine's own queue.
    - **Shared machine:** a machine's own queue and the hub's jobs share its GPU and its cloud sign-in. strata-gate
      already takes turns for Strata between them; the cloud limit must count both, so the machine reports its own
      running cloud jobs.
