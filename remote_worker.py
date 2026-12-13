@@ -76,14 +76,20 @@ class HubRunner:
             return
         if not hub_lanes_on():
             return self._refuse(attempt, HUB_LANES_OFF)
+        where = item["payload"].get("where")
+        if where == "provider" and _server_on_this_pc(item["payload"].get("model")):
+            where = "pc-provider"          # an added server on this PC itself shares its lane and GPU (decision 7)
+            why = pc_lane_refusal()
+            if why:
+                return self._refuse(attempt, why)
         with self.lock:
             if attempt in self.procs:
                 return
-            full = self.full(item["payload"].get("where"))
+            full = self.full(where)
             if not full:
                 p = subprocess.Popen(self.argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                      start_new_session=True, text=True)
-                self.procs[attempt], self.lanes[attempt] = p, item["payload"].get("where")
+                self.procs[attempt], self.lanes[attempt] = p, where
         if full:                    # sent after the lock is let go: send_up takes the client's lock (busy() the other way)
             return self._refuse(attempt, full)
         threading.Thread(target=self._relay, args=(attempt, p, item["payload"]), daemon=True).start()
@@ -151,9 +157,10 @@ class HubRunner:
         if len(self.procs) >= HUB_RUNS_MAX:
             return f"this machine already runs {HUB_RUNS_MAX} jobs for the hub"
         on = lambda name: sum(1 for a in self.procs if self.lanes.get(a) == name)     # noqa: E731
-        if lane in ("strata", "lemonade", "turn") and on("strata") + on("lemonade") + on("turn"):
+        if lane in ("strata", "lemonade", "turn", "pc-provider") \
+                and on("strata") + on("lemonade") + on("turn") + on("pc-provider"):
             return "this PC's lane already runs a job for the hub"
-        if lane == "provider" and on("provider") >= HUB_PROVIDER_RUNS:
+        if lane in ("provider", "pc-provider") and on("provider") + on("pc-provider") >= HUB_PROVIDER_RUNS:
             return "this machine's added servers already run jobs for the hub"
         if lane == "nvidia":
             own = ms.bq.queue_settings()
@@ -209,6 +216,15 @@ class HubRunner:
             return sum(1 for a in self.procs if self.lanes.get(a) == lane)
 
 
+def _server_on_this_pc(model):
+    """Whether a provider job's server ("<id>/<model>") is one of this machine's on this PC itself."""
+    pid = str(model or "").partition("/")[0]
+    with contextlib.suppress(Exception):
+        p = next((x for x in ms.bq._providers() if x.get("id") == pid), None)
+        return bool(p) and ms.bq.prov.on_this_pc(p["base_url"])
+    return False
+
+
 def turn_refusal():
     """Why this PC takes no Lemonade turn for the hub now, or None: its lane off on its own dashboard, a turn that
     hasn't put Strata back yet, or a turn of its own running (its lock)."""
@@ -223,16 +239,36 @@ def turn_refusal():
     return None
 
 
+def pc_lane_refusal():
+    """Why a hub job on an added server on this PC itself can't start now, or None. It shares the PC's lane and GPU,
+    so this PC's own rules for its lane hold too: the lane off on its own dashboard, a Lemonade turn of its own, or
+    Strata in use here (strata-gate; a PC without strata-gate has nothing to share it with)."""
+    why = turn_refusal()
+    if why:
+        return why
+    try:
+        busy = bool(ms.bq.gate().status().get("gate"))
+    except ms.bq.NoGate:
+        busy = False
+    except Exception:
+        busy = True
+    return "Strata is in use on this PC" if busy else None
+
+
 def offered_servers():
     """The added servers this machine offers the hub (#155): those that take queue jobs here, while Spare servers is
     on here. Id, name, models and context sizes only: never an address or a key."""
-    if not ms.bq.queue_settings().get("spare"):
+    own = ms.bq.queue_settings()
+    if not own.get("spare"):
         return []
     out = []
     for p in ms.bq._providers():
+        if not own.get("pc") and ms.bq.prov.on_this_pc(p["base_url"]):
+            continue                      # this PC's lane is off here: its servers on the PC itself rest with it
         if ms.bq.provider_ready(p):
             out.append({"id": p["id"], "name": str(p.get("name") or p["id"])[:40], "models": list(p["models"])[:50],
-                        "ctx": {m: c for m, c in (p.get("ctx") or {}).items() if m in p["models"]}})
+                        "ctx": {m: c for m, c in (p.get("ctx") or {}).items() if m in p["models"]},
+                        "pc_lane": ms.bq.prov.on_this_pc(p["base_url"])})
     return out[:16]
 
 
@@ -249,7 +285,8 @@ def machine_report(runner):
     return {"state": rep.get("state") or {}, "gate_busy": bool(rep.get("gate_busy")),
             "mem": list(rep["mem"]) if rep.get("mem") else None,
             "last_turn": {"ended": (rep.get("last_turn") or {}).get("ended")},
-            "turns": hub_lanes_on() and not runner.turn_running() and turn_refusal() is None,
+            "turns": hub_lanes_on() and not runner.turn_running() and not runner.running_on("pc-provider")
+            and turn_refusal() is None,
             "cloud_free": max(0, ms.bq.cloud_cap(own) - busy), "running": runner.running(),
             "servers": offered_servers() if hub_lanes_on() else []}
 

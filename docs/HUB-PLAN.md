@@ -134,7 +134,8 @@ Each step is its own pull request, tested, and can be rolled back alone.
    `<server>@<machine>`, so two machines' servers never mix, and counts each busy on its own. The report carries a
    server's id, name, models and context sizes, never its address or key. The hub serves every machine in the
    machines file, each only its own jobs; only the GPU PC sets the scores. A machine is known once it has reported,
-   at most 16 besides the GPU PC. Later: moving the home server's saved added servers over, and the dashboard's list of
+   at most 16 besides the GPU PC. The GPU PC offers its added servers too (decision 7); one on the PC itself shares
+   its lane, counted on both sides. Later: moving the home server's saved added servers over, and the dashboard's list of
    machines (#173).
 
 ## Safety and privacy
