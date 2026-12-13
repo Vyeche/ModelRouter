@@ -26,6 +26,7 @@ import sys
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 HERE = os.path.dirname(os.path.realpath(__file__))
@@ -210,25 +211,33 @@ class HubClient:
         self.runner = HubRunner(self.send_up, argv)
         self.report_fn = report_fn or machine_report
         self.lock, self.wake = threading.Lock(), threading.Event()
-        self.outbox, self.seq = [], int(time.time() * 1000)
-        self.after = self._load_after()
+        st = self._load()
+        num = lambda v: v if isinstance(v, int) and not isinstance(v, bool) else 0      # noqa: E731
+        self.after, self.spool = num(st.get("after")), st.get("spool") if isinstance(st.get("spool"), str) else None
+        # Numbers up never go back, even if the clock does: the hub would drop them and still acknowledge them.
+        self.outbox, self.seq = [], max(int(time.time() * 1000), num(st.get("seq")))
 
-    def _load_after(self):
+    def _load(self):
         try:
             with open(self.state_path) as f:
-                v = json.load(f).get("after")
-            return v if isinstance(v, int) and not isinstance(v, bool) else 0
-        except (OSError, ValueError, AttributeError):
-            return 0
+                st = json.load(f)
+            return st if isinstance(st, dict) else {}
+        except (OSError, ValueError):
+            return {}
 
-    def _save_after(self):
-        tmp = self.state_path + ".tmp"
+    def _save(self):
+        tmp = f"{self.state_path}.{threading.get_ident()}.tmp"
         try:
             with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
-                json.dump({"after": self.after}, f)
+                json.dump({"after": self.after, "spool": self.spool, "seq": self.seq}, f)
             os.replace(tmp, self.state_path)
         except OSError:
             pass
+
+    def busy(self):
+        """Runs going, or what they sent not yet acknowledged: a restart now would lose it."""
+        with self.lock:
+            return bool(self.outbox or self.runner.running())
 
     def _req(self, method, path, body=None, timeout=40):
         data = json.dumps(body).encode() if body is not None else None
@@ -243,6 +252,7 @@ class HubClient:
         with self.lock:
             self.seq += 1
             self.outbox.append(dict(item, seq=self.seq))
+            self._save()
         self.wake.set()
 
     def report_once(self):
@@ -264,16 +274,24 @@ class HubClient:
 
     def next_once(self, timeout=40):
         """Take what the hub has for this PC and start it; the next call acknowledges it."""
-        status, got = self._req("GET", f"/machine/next?after={self.after}", timeout=timeout)
-        items = got.get("items") if status == 200 and isinstance(got, dict) else None
+        q = urllib.parse.urlencode({"after": self.after, **({"spool": self.spool} if self.spool else {})})
+        status, got = self._req("GET", f"/machine/next?{q}", timeout=timeout)
+        if status != 200 or not isinstance(got, dict):
+            return
+        if isinstance(got.get("spool"), str) and got["spool"] != self.spool:
+            with self.lock:                       # a new spool on the hub (a new job folder): its numbers start again
+                self.spool, self.after = got["spool"], 0
+                self._save()
+        items = got.get("items")
         for x in items if isinstance(items, list) else []:
             if isinstance(x, dict) and isinstance(x.get("seq"), int) and x["seq"] > self.after \
                     and isinstance(x.get("item"), dict):
                 self.runner.handle(x["item"])
-                self.after = x["seq"]
-                self._save_after()
+                with self.lock:
+                    self.after = x["seq"]
+                    self._save()
 
-    def _forever(self, step, stop, pause):
+    def _forever(self, step, stop, pause, max_wait=60):
         wait = 1
         while not stop.is_set():
             try:
@@ -283,16 +301,16 @@ class HubClient:
                     pause(done)
             except urllib.error.HTTPError as e:
                 sys.stderr.write(f"hub said {e.code}" + (": check this PC's hub token\n" if e.code == 401 else "\n"))
-                stop.wait(min(wait, 60))
+                stop.wait(min(wait, max_wait))
                 wait *= 2
             except (OSError, urllib.error.URLError, ValueError):
-                stop.wait(min(wait, 60))          # hub unreachable: back off, up to a minute
+                stop.wait(min(wait, max_wait))    # hub unreachable: back off, up to a minute
                 wait *= 2
 
     def loop(self, stop=None):
         stop = stop or threading.Event()
-        threading.Thread(target=self._forever, args=(self.report_once, stop,
-                         lambda _: stop.wait(self.REPORT_EVERY_S)), daemon=True).start()
+        threading.Thread(target=self._forever, args=(self.report_once, stop, lambda _: stop.wait(self.REPORT_EVERY_S),
+                         5), daemon=True).start()     # reports retry within 5 s: well inside the hub's 30 s lease
 
         def up_pause(empty):
             if empty:
@@ -364,13 +382,20 @@ class Worker:
                 wait *= 2
 
 
+HOLD_RESTART_MAX_S = 2 * 3600   # hub runs hold a restart for new code at most this long
+_HOLDS = []                     # callables: true while a restart now would lose work (HubClient.busy)
+
+
 def _restart_on_change():
     first = ms._code_times()
     mine = os.stat(os.path.realpath(__file__)).st_mtime_ns
+    changed = None
     while True:
         time.sleep(30)
         try:
-            if ms._code_times() != first or os.stat(os.path.realpath(__file__)).st_mtime_ns != mine:
+            if changed is None and (ms._code_times() != first or os.stat(os.path.realpath(__file__)).st_mtime_ns != mine):
+                changed = time.time()
+            if changed is not None and (not any(h() for h in _HOLDS) or time.time() - changed > HOLD_RESTART_MAX_S):
                 sys.stderr.write("code changed: restarting\n")
                 os._exit(0)
         except OSError:
@@ -397,6 +422,7 @@ def main():
             with open(hpath) as f:
                 htoken = f.read().strip()
             client = HubClient(hub, htoken, os.path.expanduser("~/.config/model-router/hub-state.json"))
+            _HOLDS.append(client.busy)
             threading.Thread(target=client.loop, daemon=True).start()
             sys.stderr.write(f"worker: hub at {hub}\n")
         except (OSError, ValueError) as e:

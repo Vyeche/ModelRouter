@@ -144,17 +144,30 @@ class SpoolLink:
             self._write_lines(".out.jsonl", keep)
 
     # --- hub.py's side (the machine over HTTP) ---
+    def _spool_id(self):
+        """This spool's id, made on first use: a client that kept numbers from another spool (a new job folder)
+        starts again from 0 instead of acknowledging items it never saw."""
+        st = self._read_json(".state.json", {})
+        if not isinstance(st.get("id"), str):
+            st = dict(st, id=secrets.token_hex(8))
+            self._write_json(".state.json", st)
+        return st["id"]
+
     def put_report(self, report):
         self._write_json(".report.json", {"seen": time.time(), "report": report})
 
-    def items_after(self, after):
-        """Items numbered above `after`; those at or below it are acknowledged, so dropped."""
+    def items_after(self, after, spool=None):
+        """(this spool's id, items numbered above `after`); those at or below it are acknowledged, so dropped. A
+        client naming another spool (or none) acknowledges nothing and gets everything."""
         with self._locked():
+            sid = self._spool_id()
+            if spool != sid:
+                after = 0
             items = self._lines(".out.jsonl")
             keep = [x for x in items if isinstance(x.get("seq"), int) and x["seq"] > after]
             if len(keep) != len(items):
                 self._write_lines(".out.jsonl", keep)
-            return keep
+            return sid, keep
 
     def put_up(self, items):
         """What the machine sent, numbered by it: each number is taken once, in order. Returns the last taken."""
@@ -207,6 +220,7 @@ class RemotePC:
         self.cancel_sent = set()
         self.last = None                       # the last clean report
         self.seen = 0
+        self.born = time.time()                # no attempt is lost in the first lease after a (re)start
         # The hub restarts (every sync of main does): take back the attempts still running on this machine from the
         # job files, so their answers are applied and their leases kept, and they are never started twice.
         for j in bq.all_jobs():
@@ -244,7 +258,8 @@ class RemotePC:
         for attempt in list(self.attempts):            # leases: the machine lost these
             if attempt in self.ended:
                 continue
-            if self.last is None or (attempt not in running and now - self.started[attempt] >= 30):
+            if (self.last is None and now - self.born >= bq.MACHINE_LEASE_S) or \
+                    (self.last is not None and attempt not in running and now - self.started[attempt] >= 30):
                 self._end(attempt, -1, lost=True)
         if self.last is None:
             return dict(DOWN)

@@ -78,8 +78,11 @@ Each step is its own pull request, tested, and can be rolled back alone.
      change. It runs only with `MR_HUB=on`. Each machine has its own token, and the hub takes the machine's name from
      the token, never from what it sends. The machine dials out: it sends its report every 10 seconds, waits for jobs
      and cancels, and sends back what its runs report. Every item either way is numbered and kept until the other
-     end acknowledges it, and each number is taken once, so a dropped call or a restart on either end loses nothing
-     and runs nothing twice. Between `hub.py` and the hub's dispatcher (a process of its own), items wait in the job
+     end acknowledges it, and each number is taken once, so a dropped call loses nothing and runs nothing twice. A
+     restarted hub waits one 30-second lease for the PC before it gives up on the jobs running there; the PC retries
+     its report within 5 seconds. The worker waits for its hub runs to finish before it restarts for new code (at
+     most 2 hours). If it stops anyway (a crash, a reboot), the hub runs those jobs again once the lease runs out.
+     If the hub's job folder is new, the PC starts its numbers again instead of skipping new jobs. Between `hub.py` and the hub's dispatcher (a process of its own), items wait in the job
      folder, so prompts stay in the encrypted dataset (#152). A hub with no machine named never reads the home server as if
      it were the PC: its PC lanes are simply down. On the PC, the worker starts the client only with `MR_HUB_URL`
      set, and runs jobs only with `MR_HUB_LANES=on`.

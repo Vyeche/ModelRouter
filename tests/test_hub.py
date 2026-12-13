@@ -5,6 +5,7 @@ small stand-in script, not a model.
 """
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import threading
@@ -163,9 +164,76 @@ class Hub(unittest.TestCase):
         link = hl.SpoolLink(MACHINE)
         for n in range(3):
             link.send(MACHINE, {"kind": "cancel", "attempt": f"{n}" * 16})
-        self.assertEqual([x["seq"] for x in link.items_after(0)], [1, 2, 3])
-        self.assertEqual([x["seq"] for x in link.items_after(2)], [3])
-        self.assertEqual([x["seq"] for x in link.items_after(0)], [3])       # 1 and 2 were acknowledged: gone
+        sid, items = link.items_after(0)
+        self.assertEqual([x["seq"] for x in items], [1, 2, 3])
+        self.assertEqual([x["seq"] for x in link.items_after(2, sid)[1]], [3])
+        self.assertEqual([x["seq"] for x in link.items_after(0, sid)[1]], [3])  # 1 and 2 were acknowledged: gone
+        self.assertEqual([x["seq"] for x in link.items_after(9, "another-spool")[1]], [3])   # acknowledges nothing
+
+    def test_a_client_from_an_older_spool_starts_again(self):
+        """The hub's job folder is new (#152) but the PC kept its numbers: it must still get the new jobs."""
+        c = self.client()
+        c.after, c.spool = 500, "old-spool"
+        hl.SpoolLink(MACHINE).send(MACHINE, {"kind": "job", "attempt": "e" * 16, "payload": {"job_id": "0" * 12}})
+        with mock.patch.object(c.runner, "handle") as handle:
+            c.next_once(timeout=2)
+        handle.assert_called_once()
+        self.assertEqual(c.after, 1)
+        self.assertNotEqual(c.spool, "old-spool")
+
+    def test_numbers_up_never_go_back(self):
+        c = self.client()
+        c.seq = int(time.time() * 1000) + 10 ** 9            # as if the clock had been far ahead
+        c.send_up({"attempt": "a" * 16, "end": 0})
+        self.assertGreater(self.client().seq, c.seq - 1)       # a restarted client with the clock back goes on from there
+
+    def test_a_restart_for_new_code_waits_for_hub_runs(self):
+        c = self.client()
+        self.assertFalse(c.busy())
+        c.send_up({"attempt": "a" * 16, "end": 0})
+        self.assertTrue(c.busy())
+        c.up_once()
+        self.assertFalse(c.busy())
+
+    def test_a_restarted_hub_doesnt_drop_running_jobs_while_the_pc_reconnects(self):
+        link = hl.SpoolLink(MACHINE)
+        pc = hl.RemotePC(MACHINE, link)
+        jid = self.job(1)["id"]
+        pc.start(jid, "strata", td.STRATA)
+        with mock.patch.object(hl.time, "time", return_value=time.time() + 40):
+            fresh = hl.RemotePC(MACHINE, link)                 # the hub came back 40 s later; no report yet
+            fresh.report(True)
+        self.assertEqual(self.bq.load(jid)["status"], "running")
+        fresh.born -= 31
+        with mock.patch.object(hl.time, "time", return_value=time.time() + 40):
+            fresh.report(True)                                 # a whole lease after it started: the PC is gone
+        self.assertEqual(self.bq.load(jid)["status"], "waiting")
+
+    def test_the_real_dispatcher_runs_a_job_on_the_pc(self):
+        """batch_queue.py _dispatch as its own process, in hub mode, with this PC's client over HTTP."""
+        self.bq._change_settings({"cloud_parallel": 0, "spare": False})
+        jid = self.job(1)["id"]
+        c = self.client()
+        c.report_once()
+        env = dict(os.environ, MODEL_ROUTER_HUB="on", MODEL_ROUTER_HUB_MACHINE=MACHINE)
+        d = subprocess.Popen([sys.executable, "-I", os.path.join(ROOT, "batch_queue.py"), "_dispatch"], env=env,
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        try:
+            t = time.time() + 90
+            with mock.patch.dict(os.environ, {"MR_HUB_LANES": "on"}):
+                while time.time() < t and self.bq.load(jid).get("status") != "done":
+                    c.report_once()
+                    c.next_once(timeout=2)
+                    c.up_once()
+            j = self.bq.load(jid)
+            self.assertEqual((j["status"], j.get("answer"), (j.get("ran_on") or {}).get("server")),
+                             ("done", "hi from the pc", "strata"))
+            self.assertEqual(d.wait(timeout=60), 0)            # nothing left: the dispatcher ends by itself
+        finally:
+            if d.poll() is None:
+                d.kill()
+                d.wait()
+            d.stderr.close()
 
     def test_a_dropped_call_up_is_sent_again(self):
         c = self.client()
@@ -194,9 +262,9 @@ class Hub(unittest.TestCase):
         pc = hl.RemotePC(MACHINE, link)
         jid = self.job(1)["id"]
         pc.start(jid, "strata", td.STRATA)
-        attempt = link.items_after(0)[0]["item"]["attempt"]
+        attempt = link.items_after(0)[1][0]["item"]["attempt"]
         pc._end(attempt, -1, lost=True)
-        self.assertEqual([x["item"] for x in link.items_after(0)], [{"kind": "cancel", "attempt": attempt}])
+        self.assertEqual([x["item"] for x in link.items_after(0)[1]], [{"kind": "cancel", "attempt": attempt}])
         self.assertEqual(self.bq.load(jid)["status"], "waiting")
 
     def test_the_spool_is_private(self):

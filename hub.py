@@ -82,17 +82,19 @@ class Handler(fd.Handler):
         name = self._machine(t0, "machine/next")
         if not name:
             return
+        q = urllib.parse.parse_qs(query)
         try:
-            after = int(urllib.parse.parse_qs(query).get("after", ["0"])[0])
+            after = int(q.get("after", ["0"])[0])
         except ValueError:
             return self._send(400)
+        spool = q.get("spool", [None])[0]
         link, end = hl.SpoolLink(name), time.time() + self.server.next_wait
-        items = link.items_after(after)
+        sid, items = link.items_after(after, spool)
         while not items and time.time() < end:
             time.sleep(0.25)
-            items = link.items_after(after)
+            sid, items = link.items_after(after if spool == sid else 0, sid)
         self._log(name, "machine/next", 200, t0)
-        self._send(200, {"items": items[:NEXT_MAX_ITEMS]})
+        self._send(200, {"spool": sid, "items": items[:NEXT_MAX_ITEMS]})
 
     def do_POST(self):
         t0 = time.time()
