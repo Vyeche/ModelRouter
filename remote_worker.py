@@ -34,6 +34,8 @@ ms.who = lambda: getattr(_local, "who", None) or "remote"    # tool functions lo
 
 FILES_REFUSED = ("file_paths and image_paths can't be used from another machine: they name files on the GPU PC. "
                  "Put the text in the prompt instead (images aren't supported remotely yet).")
+PARENT_UNKNOWN = ("continue_from must name a job on the queue (12 hex characters, finished jobs are kept 1 to 7 days); "
+                  "this one can't be found, so it can't be checked for files.")
 METHODS = {"initialize", "ping", "tools/list", "tools/call"}
 TOOLS = {"advise", "submit", "result", "queue", "cancel", "rate"}
 MAX_RUNNING = 16            # requests running here at once; more are answered "busy" at once
@@ -51,6 +53,8 @@ def run(item):
     msg = item.get("msg")
     if not isinstance(msg, dict):
         return {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "invalid request"}}
+    if "params" in msg and not isinstance(msg["params"], dict):
+        return {"jsonrpc": "2.0", "id": msg.get("id"), "error": {"code": -32602, "message": "params must be an object"}}
     if msg.get("method") not in METHODS:                # only what the MCP tools need, whatever handle() grows
         return {"jsonrpc": "2.0", "id": msg.get("id"),
                 "error": {"code": -32601, "message": "method not available remotely"}}
@@ -64,10 +68,13 @@ def run(item):
             return _refusal(msg.get("id"), CLOUD_REFUSED)
         parent = args.get("continue_from")
         if parent:                          # a follow-up gets its parent's files again: not one with files here
+            pid = str(parent).strip()       # exactly as submit() reads it, so a padded id can't slip past
             try:
-                pj = ms.bq.load(str(parent))
+                pj = ms.bq.load(pid) if ms.bq.ID.fullmatch(pid) else None
             except (ValueError, OSError):
-                pj = {}
+                pj = None
+            if not isinstance(pj, dict):
+                return _refusal(msg.get("id"), PARENT_UNKNOWN)
             if pj.get("files") or pj.get("images"):
                 return _refusal(msg.get("id"), FILES_REFUSED)
     if msg.get("method") == "tools/list":                # don't offer what a remote caller can't use

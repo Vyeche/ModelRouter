@@ -24,6 +24,7 @@ os.environ["MODEL_ROUTER_BATCH_DIR"] = tempfile.mkdtemp(prefix="mr-test-queue-")
 os.environ["MODEL_ROUTER_OLLAMA"] = "off"     # never send test jobs to the real Ollama box (the policy enables it)
 os.environ["MODEL_ROUTER_SECOND_LOOK"] = "off"   # helper-lane tests never ask Strata for a second look (one test does)
 os.environ["MODEL_ROUTER_TOOLS"] = "off"      # never start the real MCP servers (tools tests use tests/fake_mcp.py)
+os.environ["MODEL_ROUTER_NUDGES"] = os.path.join(os.environ["MODEL_ROUTER_BATCH_DIR"], "no-nudges.jsonl")  # never the real reminder history
 FAKE_MCP = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fake_mcp.py")
 
 STATE = {"ollama": None, "strata": None, "lemonade": None, "lemonade_503": False, "lemonade_up": False, "load_fails": False}

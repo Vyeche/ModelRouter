@@ -9,7 +9,7 @@ import tempfile
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-os.environ.setdefault("MODEL_ROUTER_CONFIG", os.devnull)
+os.environ["MODEL_ROUTER_CONFIG"] = os.devnull         # never the machine's own config, even run alone
 os.environ.setdefault("MODEL_ROUTER_BATCH_DIR", tempfile.mkdtemp(prefix="mr-test-queue-"))
 os.environ["MODEL_ROUTER_OLLAMA"] = "off"
 os.environ["MODEL_ROUTER_TOOLS"] = "off"
@@ -60,8 +60,21 @@ class Nudge(unittest.TestCase):
         code = "*** Begin Patch\n*** Add File: src/app.py\n+x\n*** End Patch"
         self.assertEqual(self.kind("apply_patch", {"command": add}), "doc")
         self.assertIsNone(self.kind("apply_patch", {"command": upd}))
-        self.assertEqual(self.kind("apply_patch", {"command": upd + DOC}), "doc")
+        big = "*** Begin Patch\n*** Update File: docs/OLD.md\n@@\n-a\n+" + DOC + "\n*** End Patch"
+        self.assertEqual(self.kind("apply_patch", {"command": big}), "doc")
         self.assertIsNone(self.kind("apply_patch", {"command": code}))
+        # only what the patch adds to a doc counts: not a big code change beside it, not context lines
+        mixed = ("*** Begin Patch\n*** Update File: README.md\n@@\n-a\n+b\n*** Update File: src/app.py\n@@\n+"
+                 + DOC + "\n*** End Patch")
+        self.assertIsNone(self.kind("apply_patch", {"command": mixed}))
+        context = "*** Begin Patch\n*** Update File: docs/OLD.md\n@@\n " + DOC + "\n-a\n+b\n*** End Patch"
+        self.assertIsNone(self.kind("apply_patch", {"command": context}))
+
+    def test_notes_are_left_alone_relative_or_not(self):
+        for path in ("memory/notes.md", "/p/memory/notes.md", ".claude/plan.md", "/home/x/.claude/a.md"):
+            self.assertIsNone(self.kind("Write", {"file_path": path, "content": "hi"}), path)
+        for path in ("docs/notes.md", "memory.md", "docs/memory.md"):
+            self.assertEqual(self.kind("Write", {"file_path": path, "content": "hi"}), "doc", path)
 
     def test_once_per_session_every_few_minutes_and_recorded_without_content(self):
         ev = {"tool_name": "Agent", "tool_input": {"prompt": "secret plan"}, "session_id": "s1",
@@ -95,6 +108,20 @@ class Nudge(unittest.TestCase):
         out = json.loads(mr.nudge_output(step, "agy", now=11, state_dir=self.dir))
         self.assertEqual(out["injectSteps"][0]["systemMessage"]["systemMessage"], mr.NUDGE_TEXT)
         self.assertIsNone(mr.nudge_output(step, "agy", now=12, state_dir=self.dir))     # only once
+        with open(os.path.join(self.dir, "nudges.jsonl")) as f:
+            self.assertEqual([json.loads(x)["t"] for x in f], [11])                      # recorded when shown
+        # the spacing counts from when it was shown: a call soon after a long tool doesn't bring another
+        self.assertIsNone(mr.nudge_output(tool, "agy", now=200, state_dir=self.dir))
+        self.assertIsNone(mr.nudge_output(step, "agy", now=201, state_dir=self.dir))
+        # one that is never shown (the session ended) is never counted
+        mr.nudge_output(dict(tool, conversationId="gone"), "agy", now=500, state_dir=self.dir)
+        with open(os.path.join(self.dir, "nudges.jsonl")) as f:
+            self.assertEqual(len(f.readlines()), 1)
+
+    def test_a_record_that_fails_still_reminds(self):
+        os.mkdir(os.path.join(self.dir, "nudges.jsonl"))                   # can't be written as a file
+        ev = {"tool_name": "Agent", "tool_input": {}, "session_id": "r1"}
+        self.assertEqual(mr.nudge(ev, now=1000, state_dir=self.dir), mr.NUDGE_TEXT)
 
     def test_the_command_never_fails(self):
         import io

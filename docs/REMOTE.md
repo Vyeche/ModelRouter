@@ -48,7 +48,7 @@ GPU PC: remote_worker.py --dials out, takes requests, answers----+   (the GPU PC
 4. **On the GPU PC:** put the worker token in `~/.config/model-router/worker-token` (mode 600), and
    `MR_FRONT_DOOR_URL=http://<server tailnet address>:<port>` in `~/.config/model-router/worker.env`. Then:
    ```
-   cp systemd/model-router-worker.service ~/.config/systemd/user/
+   sed "s|%h/ModelRouter|$PWD|" systemd/model-router-worker.service > ~/.config/systemd/user/model-router-worker.service
    systemctl --user daemon-reload && systemctl --user enable --now model-router-worker
    ```
 5. **Check:** `curl http://<server tailnet address>:<port>/health` says `{"ok": true, "worker": true}`.

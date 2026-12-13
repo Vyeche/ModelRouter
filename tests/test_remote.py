@@ -13,7 +13,7 @@ import urllib.error
 import urllib.request
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-os.environ.setdefault("MODEL_ROUTER_CONFIG", os.devnull)
+os.environ["MODEL_ROUTER_CONFIG"] = os.devnull         # never the machine's own config, even run alone
 os.environ["MODEL_ROUTER_BATCH_DIR"] = tempfile.mkdtemp(prefix="mr-test-queue-")
 os.environ["MODEL_ROUTER_SECOND_LOOK"] = "off"
 os.environ["MODEL_ROUTER_OLLAMA"] = "off"
@@ -96,6 +96,12 @@ class FrontDoor(unittest.TestCase):
                     "msg": {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "_dispatch"}}})
         self.assertTrue(r["result"]["isError"])
         self.assertEqual(rw.TOOLS, {t["name"] for t in ms.TOOLS})        # the allow list keeps up with the tools
+        # params that aren't an object get a plain error, from the front door and from the worker
+        r = rw.run({"rid": 1, "caller": "x", "cloud": False,
+                    "msg": {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": [1]}})
+        self.assertEqual(r["error"]["code"], -32602)
+        st, _, body = self.post({"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": [1]})
+        self.assertEqual(st, 400)
 
     def test_limits_framing_and_one_answer_per_request(self):
         hub = fd.Hub()
@@ -106,6 +112,16 @@ class FrontDoor(unittest.TestCase):
             hub.leave("a")
         hub.leave("b")
         self.assertEqual(hub.busy, {})
+        # request ids are random, so an answer to a request from before a restart can't reach a new one
+        ids = set()
+        for _ in range(3):
+            h = fd.Hub()
+            h.last_seen = time.time()
+            threading.Thread(target=h.ask, args=("a", False, {"id": 1}), daemon=True).start()
+            item = h.next_item(timeout=2)
+            ids.add(item["rid"])
+            h.reply(item["rid"], {})
+        self.assertEqual(len(ids), 3)
         hub.open.add(5)
         hub.reply(5, {"first": 1})
         hub.reply(5, {"second": 2})
@@ -159,6 +175,20 @@ class FrontDoor(unittest.TestCase):
             ms.bq.load = orig
         self.assertTrue(r["result"]["isError"])
         self.assertIn("file_paths and image_paths", r["result"]["content"][0]["text"])
+        # padded the way submit() would still accept it: checked all the same
+        seen = []
+        ms.bq.load = lambda jid: seen.append(jid) or {"id": jid, "files": ["/etc/hostname"]}
+        try:
+            r = self.call("submit", {"prompt": "go on", "description": "d", "continue_from": " 0123456789ab "})
+        finally:
+            ms.bq.load = orig
+        self.assertEqual(seen, ["0123456789ab"])
+        self.assertIn("file_paths and image_paths", r["result"]["content"][0]["text"])
+        # a parent that can't be found or isn't a job id is refused, never taken as having no files
+        for bad in ("fedcba987654", "../../etc/x"):
+            r = self.call("submit", {"prompt": "go on", "description": "d", "continue_from": bad})
+            self.assertTrue(r["result"]["isError"], bad)
+            self.assertIn("can't be checked for files", r["result"]["content"][0]["text"])
 
     def test_the_caller_is_the_client_name_not_what_it_claims(self):
         seen = []
