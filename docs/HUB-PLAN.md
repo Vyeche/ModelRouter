@@ -55,12 +55,15 @@ Each step is its own pull request, tested, and can be rolled back alone.
      sent: reviews never local; the cloud only with `cloud_ok`, never under Local only (here or on the hub) or with
      its cloud lane at 0; its PC lane and Spare servers only while they are on here. Tests run every outcome both
      ways and expect the same saved job.
-   - **2b (next):** the wire, off by default at both ends until the security review: the machine reports its lanes
-     and what its own queue is running on them; the hub starts a job with an attempt id and accepts changes only
+   - **2b (done, both ends off):** `hub_lanes.RemotePC` (the hub's side, the same four calls as this PC's) and
+     `remote_worker.HubRunner` with `machine_report` (the machine's side, only with `MR_HUB_LANES=on`), joined
+     in tests through a link object; the link over the network comes with step 3, behind the security review.
+     What it does: the machine reports its lanes and what its own queue is running on them; the hub starts a job with an attempt id and accepts changes only
      for that job and attempt, and only the fields a run sets; an attempt ends on an explicit exit message (the
      handoff note comes after "done"), and a machine that stops reporting puts its jobs back to waiting, with a
      late answer dropped; cancel is a message that stops the job's process; other jobs travel only as the few
-     fields a run needs (never their prompts); logs stay free of prompts and answers.
+     fields a run needs (never their prompts); logs stay free of prompts and answers. A job the machine turns down
+     waits 2 minutes before that machine is asked again.
    - **Left out of the first cut:** the Lemonade turn (it picks and puts back jobs from the queue itself, so it
      can't run on a store in memory yet: the machine reports "no turn") and tools jobs (what the tools read would be
      stored on the home server: the owner's call). Both stay with the machine's own queue.

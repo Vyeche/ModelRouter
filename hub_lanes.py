@@ -1,0 +1,221 @@
+"""Hub plan step 2b (docs/HUB-PLAN.md): a PC's lanes on another machine, as the hub's dispatcher sees them.
+
+RemotePC has the same four calls as batch_queue.LocalPC (tidy, report, start, start_turn), so dispatch() places
+jobs on it exactly as it does on this PC. Underneath, it talks to that machine through a link:
+
+    link.report(machine) -> (seen, report) or None   the machine's last report and when it came
+    link.send(machine, item)                          {"kind": "job", "attempt", "payload"} or {"kind": "cancel", "attempt"}
+    link.take(machine) -> [item, ...]                 what the machine sent since: {"attempt", "msg"} or {"attempt", "end"}
+
+The machine (remote_worker.HubRunner) runs each job with batch_queue.run_given in a process of its own and sends
+every change back. Here, a change is accepted only for the job and attempt it was started as, and only the fields
+a run writes (RUN_FIELDS); an attempt ends on the machine's exit message, or when the machine stops reporting
+(MACHINE_LEASE_S), and then the job goes back to waiting and a late answer is dropped. Cancel is a message.
+
+Off by default: nothing in the queue uses RemotePC until the hub runs (step 3), behind its own switch. The link
+there is the front door; tests join the two ends in-process. Standard library only.
+"""
+import os
+import secrets
+import sys
+import time
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, HERE)
+import batch_queue as bq  # noqa: E402
+
+# Every field a run writes back (batch_queue._run and what it calls; tests/test_hub_lanes.py checks the list
+# against what runs really send). Anything else from a machine is dropped: the prompt, the sender, the job's
+# options and its history are the hub's alone. pid is left out too: a pid on another machine means nothing here.
+RUN_FIELDS = frozenset({
+    "answer", "cloud_given_up", "cloud_live", "cloud_not_before", "cloud_rounds", "combine_unchecked", "difficulty",
+    "difficulty_by", "difficulty_why", "draft", "error", "finished", "fits", "handed_back_at", "handoff",
+    "handoff_pending", "helpers_off", "last_retry", "not_before", "override", "partial_answer", "prov_live",
+    "provider_skipped", "ran_on", "retries", "second_look", "status", "tool_calls"})
+STATUSES = frozenset({"waiting", "running", "done", "failed", "cancelled"})
+NOTICE_KINDS = frozenset({"failed", "limit", "login", "timeout"})   # the kinds a run raises (batch_queue.notify calls)
+REFUSED_PAUSE_S = 120      # a job the machine turned down waits this long before that machine is asked again
+DOWN = {"state": {}, "gate_busy": True, "mem": None, "last_turn": {}, "turns": False, "cloud_free": 0}
+
+
+def _clean_report(r):
+    """A machine's report, kept to plain values of the expected kinds (it comes over the network)."""
+    st = r.get("state") if isinstance(r.get("state"), dict) else {}
+    state = {k: st[k] for k in ("server", "model_id", "busy", "detail", "lemonade")
+             if k in st and isinstance(st[k], (str, bool, type(None)))}
+    if state.get("server") not in ("strata", "lemonade", None):
+        state = {}
+    mem = r.get("mem")
+    mem = tuple(float(x) for x in mem[:2]) if isinstance(mem, (list, tuple)) and len(mem) >= 2 \
+        and all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in mem[:2]) else None
+    lt = r.get("last_turn") if isinstance(r.get("last_turn"), dict) else {}
+    ended = lt.get("ended")
+    cf = r.get("cloud_free")
+    return {"state": state, "gate_busy": r.get("gate_busy") is not False, "mem": mem,
+            "last_turn": {"ended": ended} if isinstance(ended, (int, float)) and not isinstance(ended, bool) else {},
+            "turns": False,          # first cut: a turn picks jobs from the queue itself (docs/HUB-PLAN.md)
+            "cloud_free": max(0, cf) if isinstance(cf, int) and not isinstance(cf, bool) else 0,
+            "running": [a for a in r.get("running") or [] if isinstance(a, str)][:64]}
+
+
+class RemoteRun:
+    """What start() returns: .poll() is None while the attempt runs, then its exit code."""
+
+    def __init__(self, pc, attempt):
+        self.pc, self.attempt = pc, attempt
+
+    def poll(self):
+        return self.pc.ended.get(self.attempt)
+
+
+class RemotePC:
+    def __init__(self, machine, link):
+        bq._machine_path(machine)              # checks the name
+        self.machine, self.link = machine, link
+        self.attempts = {}                     # attempt -> job id, for attempts started by this dispatcher
+        self.started = {}                      # attempt -> when
+        self.ended = {}                        # attempt -> exit code (None never: lost ones end with -1)
+        self.cancel_sent = set()
+        self.last = None                       # the last clean report
+        self.seen = 0
+
+    # ------------------------------------------------------------- the four calls
+
+    def tidy(self):
+        self._take()
+        for attempt, jid in self.attempts.items():
+            if attempt in self.ended or attempt in self.cancel_sent:
+                continue
+            try:
+                job = bq.load(jid)
+            except ValueError:
+                job = {"status": "cancelled"}  # removed meanwhile: stop it there too
+            if job.get("status") == "cancelled":
+                self.link.send(self.machine, {"kind": "cancel", "attempt": attempt})
+                self.cancel_sent.add(attempt)
+
+    def report(self, waiting):
+        self._take()
+        got = self.link.report(self.machine)
+        now = time.time()
+        if got and isinstance(got[1], dict) and now - got[0] < bq.MACHINE_LEASE_S:
+            self.last, self.seen = _clean_report(got[1]), got[0]
+        elif self.last is not None and now - self.seen >= bq.MACHINE_LEASE_S:
+            self.last = None
+        running = set(self.last["running"]) if self.last else set()
+        bq.save_machine_seen(self.machine, self.seen if self.last else 0, running)
+        for attempt in list(self.attempts):            # leases: the machine lost these
+            if attempt in self.ended:
+                continue
+            if self.last is None or (attempt not in running and now - self.started[attempt] >= 30):
+                self._end(attempt, -1, lost=True)
+        if self.last is None:
+            return dict(DOWN)
+        out = {k: v for k, v in self.last.items() if k != "running"}
+        if not waiting:
+            out["state"], out["mem"] = {}, None
+        return out
+
+    def start(self, job_id, where, model_id="", think=False, ran_on=None):
+        attempt = secrets.token_hex(8)
+        job = bq.update(job_id, status="running", pid=None, started=time.time(),
+                        ran_on=ran_on or {"server": where, "model": model_id},
+                        remote={"machine": self.machine, "attempt": attempt})
+        self.attempts[attempt], self.started[attempt] = job_id, time.time()
+        self.link.send(self.machine, {"kind": "job", "attempt": attempt, "payload": self._payload(job, where, model_id, think)})
+        return RemoteRun(self, attempt)
+
+    def start_turn(self, plan):
+        raise RuntimeError("a PC on another machine takes no Lemonade turns yet (its report says so)")
+
+    # ------------------------------------------------------------- underneath
+
+    def _payload(self, job, where, model_id, think):
+        """The job, the jobs a run reads (a follow-up's earlier job, a two-model job's draft) and, for spreading
+        cloud jobs, only id, status, start and cloud_live of the others running: never their prompts."""
+        jobs, ids = [job], {job["id"]}
+        for k in ("continue_from", "other_than"):
+            jid = job.get(k)
+            if isinstance(jid, str) and bq.ID.fullmatch(jid) and jid not in ids:
+                try:
+                    jobs.append(bq.load(jid))
+                    ids.add(jid)
+                except ValueError:
+                    pass
+        for j in bq.all_jobs():
+            if j.get("id") not in ids and j.get("status") == "running" and j.get("cloud_live"):
+                jobs.append({k: j.get(k) for k in ("id", "status", "created", "cloud_live")})
+        return {"job_id": job["id"], "where": where, "model": model_id, "think": bool(think), "jobs": jobs,
+                "settings": bq.queue_settings()}
+
+    def _take(self):
+        for item in self.link.take(self.machine) or []:
+            if isinstance(item, dict):
+                self.receive(item)
+
+    def receive(self, item):
+        """One message from the machine. Anything not for a live attempt of this dispatcher is dropped."""
+        attempt = item.get("attempt")
+        jid = self.attempts.get(attempt) if isinstance(attempt, str) else None
+        if jid is None or attempt in self.ended:
+            return "dropped"
+        if "end" in item:
+            code = item["end"]
+            self._end(attempt, code if isinstance(code, int) and not isinstance(code, bool) else -1)
+            return "ended"
+        msg = item.get("msg")
+        if not isinstance(msg, dict):
+            return "dropped"
+        try:
+            job = bq.load(jid)
+        except ValueError:
+            return "dropped"
+        if (job.get("remote") or {}).get("attempt") != attempt:
+            return "dropped"
+        if isinstance(msg.get("update"), dict):
+            fields = dict(msg["update"])
+            if fields.pop("id", None) != jid:
+                return "dropped"
+            clean = {k: v for k, v in fields.items() if k in RUN_FIELDS}
+            if "status" in clean and clean["status"] not in STATUSES:
+                return "dropped"
+            if clean:
+                bq.update(jid, **clean)
+            return "applied"
+        if isinstance(msg.get("notice"), dict):
+            n = msg["notice"]
+            if n.get("kind") in NOTICE_KINDS:
+                bq.notify(n["kind"], str(n.get("model") or "")[:120], str(n.get("detail") or "")[:300],
+                          n.get("until") if isinstance(n.get("until"), (int, float)) else None)
+                return "applied"
+            return "dropped"
+        if isinstance(msg.get("refused"), str):
+            if job.get("status") == "running":
+                bq.update(jid, status="waiting", pid=None, ran_on=None, remote=None,
+                          not_before=time.time() + REFUSED_PAUSE_S,
+                          last_retry=f"{self.machine} turned it down: {msg['refused'][:200]}")
+            return "refused"
+        return "dropped"
+
+    def _end(self, attempt, code, lost=False):
+        """The attempt is over. A job it left running goes back to waiting (or fails after MAX_TRIES, as a dead
+        worker's does); a finished job still waiting for its note gets a plain one."""
+        self.ended[attempt] = code
+        jid = self.attempts.get(attempt)
+        try:
+            job = bq.load(jid)
+        except ValueError:
+            return
+        if (job.get("remote") or {}).get("attempt") != attempt:
+            return
+        why = f"{self.machine} stopped reporting" if lost else f"the run on {self.machine} ended without an answer"
+        if job.get("status") == "running":
+            tries = job.get("tries", 0) + 1
+            bq.update(jid, status="waiting" if tries < bq.MAX_TRIES else "failed", tries=tries, pid=None, remote=None,
+                      ran_on=None, last_retry=why,
+                      **({} if tries < bq.MAX_TRIES else {"finished": time.time(), "error": why}))
+        elif job.get("status") == "done" and job.get("handoff_pending"):
+            bq.update(jid, handoff=bq.plain_note(job, job.get("answer") or "", why=why), handoff_pending=False,
+                      remote=None)
+        else:
+            bq.update(jid, remote=None)

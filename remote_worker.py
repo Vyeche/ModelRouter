@@ -20,6 +20,8 @@ code (systemd/model-router-worker.service).
 """
 import json
 import os
+import signal
+import subprocess
 import sys
 import threading
 import time
@@ -90,6 +92,101 @@ def run(item):
     finally:
         _local.who = None
     return reply or {"jsonrpc": "2.0", "id": msg.get("id"), "result": {}}
+
+
+# ------------------------------------------------------------ jobs for the hub ----
+# Hub plan step 2b (docs/HUB-PLAN.md). Off unless MR_HUB_LANES=on: the hub (hub_lanes.RemotePC) sends a job to run
+# on one of this PC's lanes; HubRunner runs it with batch_queue.run_given in a process of its own (never on the
+# worker's threads: the job's store is swapped for the whole process while it runs) and sends every change up,
+# then one exit message. machine_report says what this PC can take now. The network side joins them in step 3.
+
+HUB_LANES_OFF = "this machine doesn't run jobs for the hub (MR_HUB_LANES is off)"
+
+
+def hub_lanes_on():
+    return os.environ.get("MR_HUB_LANES", "off").strip().lower() == "on"
+
+
+class HubRunner:
+    """Jobs the hub sent, each in its own process and session. send_up(item) gets {"attempt", "msg"} for each
+    change and {"attempt", "end": exit code} once it is over (also when it was stopped or died)."""
+
+    def __init__(self, send_up, argv=None):
+        self.send_up = send_up
+        self.argv = argv or [sys.executable, "-I", os.path.join(HERE, "batch_queue.py"), "_run_given"]
+        self.procs, self.lanes = {}, {}
+        self.lock = threading.Lock()
+
+    def handle(self, item):
+        """One item from the hub: {"kind": "job", "attempt", "payload"} or {"kind": "cancel", "attempt"}."""
+        attempt = item.get("attempt")
+        if not isinstance(attempt, str) or not 8 <= len(attempt) <= 64 or not attempt.isalnum():
+            return
+        if item.get("kind") == "cancel":
+            return self.cancel(attempt)
+        if item.get("kind") != "job" or not isinstance(item.get("payload"), dict):
+            return
+        if not hub_lanes_on():
+            self.send_up({"attempt": attempt, "msg": {"refused": HUB_LANES_OFF}})
+            self.send_up({"attempt": attempt, "end": 0})
+            return
+        with self.lock:
+            if attempt in self.procs:
+                return
+            p = subprocess.Popen(self.argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                 start_new_session=True, text=True)
+            self.procs[attempt], self.lanes[attempt] = p, item["payload"].get("where")
+        threading.Thread(target=self._relay, args=(attempt, p, item["payload"]), daemon=True).start()
+
+    def _relay(self, attempt, p, payload):
+        try:
+            p.stdin.write(json.dumps(payload))
+            p.stdin.close()
+        except OSError:
+            pass
+        for line in p.stdout:
+            try:
+                msg = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(msg, dict):
+                self.send_up({"attempt": attempt, "msg": msg})
+        code = p.wait()
+        with self.lock:
+            self.procs.pop(attempt, None)
+            self.lanes.pop(attempt, None)
+        self.send_up({"attempt": attempt, "end": code})
+
+    def cancel(self, attempt):
+        with self.lock:
+            p = self.procs.get(attempt)
+        if p is not None and p.poll() is None:
+            try:
+                os.killpg(p.pid, signal.SIGTERM)       # the run leads its own session: it and its children only
+            except OSError:
+                pass
+
+    def running(self):
+        with self.lock:
+            return sorted(self.procs)
+
+    def running_on(self, lane):
+        with self.lock:
+            return sum(1 for a in self.procs if self.lanes.get(a) == lane)
+
+
+def machine_report(runner):
+    """What this PC can take for the hub now, as plain data: batch_queue.LocalPC's readings (Strata/Lemonade,
+    strata-gate, memory, the last Lemonade turn), no Lemonade turns yet, the cloud jobs it takes on top of what
+    its own queue and the hub already run here (its keys, its own limit and Local only), and the hub's attempts
+    running here."""
+    rep = ms.bq.LocalPC().report(True)
+    own = ms.bq.queue_settings()
+    busy = ms.bq.cloud_slots_used(ms.bq.all_jobs()) + runner.running_on("nvidia")
+    return {"state": rep.get("state") or {}, "gate_busy": bool(rep.get("gate_busy")),
+            "mem": list(rep["mem"]) if rep.get("mem") else None,
+            "last_turn": {"ended": (rep.get("last_turn") or {}).get("ended")},
+            "turns": False, "cloud_free": max(0, ms.bq.cloud_cap(own) - busy), "running": runner.running()}
 
 
 class Worker:
