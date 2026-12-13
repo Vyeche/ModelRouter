@@ -18,8 +18,8 @@ its own process with MODEL_ROUTER_HUB=on, so it places this PC's lanes on that m
 Chats call the hub's queue at POST /mcp, as they call the front door: the same MCP handling (front_door.Handler),
 the same per-client limits, with a client token from MR_HUB_CLIENTS_FILE ("name token [cloud]" per line). The call is
 answered here, on the hub's own queue, under the rules in remote_calls.py (the GPU PC's worker uses the same ones).
-The dashboard comes in a later part of step 3. Nothing here runs until the owner adds this
-service to the home server stack and sets MR_HUB=on, after the security review (#151).
+The hub's dashboard is dashboard.py with MODEL_ROUTER_HUB=on, a service of its own (docs/HUB-SETUP.md). Nothing here
+runs until the owner adds this service to the home server stack and sets MR_HUB=on.
 
     MR_HUB=on                   required, or it exits at once
     MR_HUB_HOST, MR_HUB_PORT    where it listens (inside the container; the stack publishes the tailnet address)

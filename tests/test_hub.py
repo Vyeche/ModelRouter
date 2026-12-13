@@ -482,6 +482,21 @@ class TheHubsDashboardSignIn(unittest.TestCase):
             self.assertEqual(dashboard.serve(8170), 0)
         hub_serve.assert_called_once_with(8170)
 
+    def test_the_hubs_dashboard_restarts_when_its_code_changes(self):
+        import dashboard
+        watch = mock.Mock()
+        fake = mock.Mock()
+        with mock.patch.object(dashboard, "hub_signin", return_value=("t" * 32, [self.PUBLIC], "127.0.0.1")), \
+                mock.patch.object(dashboard, "make_server", return_value=fake), \
+                mock.patch.object(hub, "_restart_on_change", watch):
+            self.assertEqual(dashboard.serve_hub(0), 0)
+            for _ in range(50):
+                if watch.called:
+                    break
+                time.sleep(0.02)
+        watch.assert_called_once_with()
+        fake.serve_forever.assert_called_once_with()
+
     def test_signing_in_on_the_hub(self):
         import dashboard
         import http.client

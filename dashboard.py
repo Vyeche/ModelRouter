@@ -820,6 +820,8 @@ def serve_hub(port):
     """The hub's dashboard: one listener, and everyone signs in; there is no "this PC" on the home server (#153)."""
     tok, hosts, bind = hub_signin()
     srv = make_server(bind, port, [], False, tok, public=hosts)
+    import hub                              # its watcher: exit when any code changes, and the container restarts
+    threading.Thread(target=hub._restart_on_change, daemon=True).start()
     print(f"Hub dashboard on {bind}:{port} for {', '.join(hosts)} (sign in with the token in its token file)",
           flush=True)
     try:
