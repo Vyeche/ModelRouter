@@ -133,6 +133,7 @@ def _path(job_id):
 # update, save, all_jobs, notify and queue_settings use it, and this machine's own queue files are never touched.
 # Unset (always, outside run_given), everything works on the job files here, exactly as before.
 _GIVEN = None
+_IN_OWN_PROCESS = False   # set by the `_run_given` subcommand: run_given only ever runs in a process of its own
 GIVEN_LANES = ("strata", "lemonade", "nvidia", "provider")    # what a machine may be asked to run for the hub
 
 
@@ -163,30 +164,46 @@ class GivenJob:
             self.send({"notice": {"kind": str(kind), "model": str(model), "detail": str(detail)[:300], "until": until}})
 
 
-def given_refusal(job, where):
-    """Why this machine won't run a job the hub sent on lane `where`, or None. The machine applies its own rules,
-    whatever the hub decided: a review never runs on a local model; the cloud only with cloud_ok and not under
-    Local only; tools only on Strata; and no files or images yet (they would be read from this machine)."""
+def given_refusal(job, where, own, hub):
+    """Why this machine won't run a job the hub sent on lane `where`, or None. The machine applies its own rules
+    and its own switches (own: this machine's queue settings, from its own dashboard), whatever the hub decided
+    (hub: the settings the hub sent): a review never runs on a local model; the cloud only with cloud_ok, not under
+    Local only (here or on the hub) and not with this machine's cloud lane at 0; this PC's lane (Strata, Lemonade)
+    only while it is on here, and added servers only while Spare servers is on here; no tools jobs yet (what the
+    tools read would be stored on the hub: the owner's call); no file paths or images (they would be read from
+    this machine; file copies travel with the job)."""
     if where not in GIVEN_LANES:
         return f"lane {where!r} isn't one this machine runs for the hub"
     if job.get("files") or job.get("images"):
-        return "files and images can't be run for the hub yet"
-    if where == "nvidia" and not job.get("cloud_ok"):
-        return "the cloud needs cloud_ok"
-    if where == "nvidia" and (_GIVEN.settings if _GIVEN else queue_settings()).get("local_only"):
-        return "Local only is on"
-    if where != "nvidia" and job.get("task") == "review":
+        return "file paths and images can't be run for the hub: send file copies"
+    if job.get("tools") or job.get("tool_groups"):
+        return "tools jobs aren't run for the hub yet"
+    if where == "nvidia":
+        if not job.get("cloud_ok"):
+            return "the cloud needs cloud_ok"
+        if own.get("local_only") or hub.get("local_only"):
+            return "Local only is on"
+        if not own.get("cloud_parallel"):
+            return "this machine's cloud lane is off"
+    elif job.get("task") == "review":
         return "reviews never run on a local model"
-    if job.get("tools") and where != "strata":
-        return "a tools job runs on Strata only"
+    if where in ("strata", "lemonade") and not own.get("pc"):
+        return "this PC's lane is off here"
+    if where == "provider" and not own.get("spare"):
+        return "Spare servers is off here"
     return None
 
 
-def run_given(payload, send):
+def run_given(payload, send, own_process=False):
     """Run one job the hub sent, as _run runs one here, with its store in memory (GivenJob). payload: {"job_id",
-    "where", "model", "think", "jobs": [the job and the jobs it reads], "settings": the queue settings}. Every
-    change goes to send(); a refusal is sent as {"refused": why} and nothing runs. Returns 0."""
+    "where", "model", "think", "jobs": [the job and the jobs it reads], "settings": the hub's queue settings}.
+    Every change goes to send(); a refusal is sent as {"refused": why} and nothing runs. Returns 0.
+    Only in a process of its own (`batch_queue.py _run_given`; own_process=True says the caller is one, as a
+    test is): while it runs, load, update and the rest use the job in memory, so any other thread of the same
+    process (the worker answering MCP calls) would read and write the wrong store."""
     global _GIVEN
+    if not (own_process or _IN_OWN_PROCESS):
+        raise RuntimeError("run_given runs only in a process of its own: batch_queue.py _run_given")
     jid, where = str(payload.get("job_id") or ""), payload.get("where")
     jobs = [j for j in (payload.get("jobs") or []) if isinstance(j, dict) and ID.fullmatch(str(j.get("id") or ""))]
     job = next((j for j in jobs if j["id"] == jid), None)
@@ -194,10 +211,12 @@ def run_given(payload, send):
     if job is None or not isinstance(settings, dict):
         send({"refused": "the job or the settings are missing"})
         return 0
-    store = GivenJob(jobs, _settings_from(settings), send)
+    own, hub = queue_settings(), _settings_from(settings)       # own: read from this machine before the swap
+    hub["local_only"] = bool(hub.get("local_only") or own.get("local_only"))    # either side's Local only holds
+    store = GivenJob(jobs, hub, send)
     _GIVEN, before = store, _GIVEN
     try:
-        why = given_refusal(job, where)
+        why = given_refusal(job, where, own, hub)
         if why:
             send({"refused": why})
             return 0
@@ -4193,6 +4212,8 @@ def main(argv=None):
             lemonade_turn(a.model)
             return 0
         if a.cmd == "_run_given":
+            global _IN_OWN_PROCESS
+            _IN_OWN_PROCESS = True
             out = sys.stdout
 
             def send(msg):
