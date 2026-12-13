@@ -1,0 +1,278 @@
+"""Where the dispatcher sends each waiting job: one real pass of dispatch(), with this machine's readings (Strata's
+state, strata-gate, the Ollama box, memory) stood in and every start recorded instead of run. Nothing real is
+contacted. These pin today's routing so the hub work (docs/HUB-PLAN.md) can move code without changing it.
+    python3 -I -m unittest discover -s tests -p test_dispatch.py
+"""
+import os
+import sys
+import time
+import unittest
+from types import SimpleNamespace
+from unittest import mock
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import test_batch as tb  # noqa: E402  (sets the test environment: throwaway queue, no real servers or config)
+
+STRATA = "qwen3.8-flash-next-iq3_s"
+OLLAMA = "gemma4:e4b"
+
+
+class _EndOfPass(Exception):
+    pass
+
+
+class _Proc:
+    def poll(self):
+        return None                 # still running: the lane stays taken for the rest of the pass
+
+
+class DispatchRouting(unittest.TestCase):
+    tearDown = tb.BatchUnits.tearDown
+
+    def setUp(self):
+        """BatchUnits' setup without strata-gate: these tests stand in for the gate, so they run where it isn't
+        installed (CI, a GitHub user's PC)."""
+        saved = tb.GATE
+        tb.GATE = saved or os.devnull
+        try:
+            tb.BatchUnits.setUp(self)
+        finally:
+            tb.GATE = saved
+        if not saved:
+            os.environ.pop("STRATA_GATE", None)
+
+    def waiting(self, n, **kw):
+        j = dict(id=f"{n:012x}", status="waiting", created=time.time() - 5 + n * 0.01, order=1000 + n,
+                 description=f"job {n}")
+        j.update(kw)
+        return tb.BatchUnits.job(self, **j)
+
+    def settings(self, **kw):
+        self.bq._change_settings(kw)
+
+    def one_pass(self, strata=STRATA, ollama=None, gate_busy=False, providers=(), cloud=("nvidia/test-model",)):
+        """Run dispatch() for one pass. Returns (started [(id, where, model)], lemonade turns [model])."""
+        bq, mr = self.bq, self.mr
+        started, turns = [], []
+
+        def spawn(job_id, where, model_id="", think=False, ran_on=None):
+            bq.update(job_id, status="running", pid=None, started=time.time(),
+                      ran_on=ran_on or {"server": where, "model": model_id})
+            started.append((job_id, where, model_id))
+            return _Proc()
+
+        def popen(args, **kw):
+            turns.append(args[-1])
+            return _Proc()
+
+        def stop(_s):
+            raise _EndOfPass
+
+        state = {"server": "strata" if strata else None, "model_id": strata, "busy": False, "detail": "",
+                 "lemonade": "not checked"}
+        gate = SimpleNamespace(status=lambda: {"gate": {"who": "someone"} if gate_busy else None})
+        env = {"MODEL_ROUTER_OLLAMA": "on"} if ollama else {}
+        with mock.patch.dict(os.environ, env), \
+                mock.patch.object(bq, "_spawn", spawn), \
+                mock.patch.object(bq.subprocess, "Popen", popen), \
+                mock.patch.object(bq.time, "sleep", stop), \
+                mock.patch.object(bq, "gate", lambda: gate), \
+                mock.patch.object(bq, "mem_pressure", lambda: (0.0, 0.0)), \
+                mock.patch.object(bq, "write_field_stats", lambda: None), \
+                mock.patch.object(bq, "_providers", lambda: [dict(p) for p in providers]), \
+                mock.patch.object(bq, "cloud_models", lambda *a, **k: list(cloud)), \
+                mock.patch.object(mr, "live_state", lambda timeout=3: dict(state)), \
+                mock.patch.object(mr, "ollama_loaded", lambda timeout=3: [ollama] if ollama else []):
+            try:
+                bq.dispatch()
+            except _EndOfPass:
+                pass
+        return started, turns
+
+    def lane(self, started, n):
+        return next((w for j, w, _ in started if j == f"{n:012x}"), None)
+
+    def waiting_for(self, n):
+        return self.bq.load(f"{n:012x}").get("waiting_for") or ""
+
+    # ------------------------------------------------------------------ this PC
+
+    def test_a_free_pc_takes_a_job_strata_can_run(self):
+        self.waiting(1)
+        started, turns = self.one_pass()
+        self.assertEqual(started, [(f"{1:012x}", "strata", STRATA)])
+        self.assertEqual(turns, [])
+
+    def test_this_pc_takes_one_job_at_a_time(self):
+        self.waiting(1)
+        self.waiting(2)
+        started, _ = self.one_pass()
+        self.assertEqual([(self.lane(started, 1)), self.lane(started, 2)], ["strata", None])
+        self.assertTrue(self.waiting_for(2))
+
+    def test_a_job_that_prefers_lemonade_is_held_for_a_turn(self):
+        lem = {"fits": {"lemonade-gemma4-e4b-it-nothink": False}, "fallback": {"iq3s": False}, "lemonade_gain": 2.2}
+        self.waiting(1, task="chat", **lem)               # its best model is on Lemonade; Strata is the fallback
+        started, turns = self.one_pass()
+        self.assertEqual((started, turns), ([], []))      # held (up to collect_s) for a batch to form
+        self.waiting(2, task="chat", created=time.time() - 3600, **lem)
+        started, _ = self.one_pass()
+        self.assertEqual(self.lane(started, 2), "strata")  # held long enough: Strata runs it after all
+
+    def test_nothing_on_this_pc_while_its_lane_is_off(self):
+        self.settings(pc=False)
+        self.waiting(1)
+        started, _ = self.one_pass()
+        self.assertEqual(started, [])
+
+    # ---------------------------------------------------------- the Ollama box
+
+    def test_someone_else_on_strata_sends_it_to_the_ollama_box(self):
+        self.settings(spare=True)
+        self.waiting(1)
+        started, _ = self.one_pass(ollama=OLLAMA, gate_busy=True)
+        self.assertEqual(started, [(f"{1:012x}", "ollama", OLLAMA)])
+
+    def test_the_second_job_goes_to_the_ollama_box_while_the_pc_is_busy(self):
+        self.settings(spare=True)
+        self.waiting(1)
+        self.waiting(2)
+        started, _ = self.one_pass(ollama=OLLAMA)
+        self.assertEqual([self.lane(started, 1), self.lane(started, 2)], ["strata", "ollama"])
+
+    def test_spare_servers_off_keeps_jobs_off_the_ollama_box(self):
+        self.settings(spare=False)
+        self.waiting(1)
+        self.waiting(2)
+        started, _ = self.one_pass(ollama=OLLAMA, gate_busy=True)
+        # Strata takes the first (it waits its turn through strata-gate); the second waits, never the Ollama box
+        self.assertEqual([self.lane(started, 1), self.lane(started, 2)], ["strata", None])
+
+    def test_with_this_pc_off_the_ollama_box_still_takes_jobs(self):
+        self.settings(pc=False, spare=True)
+        self.waiting(1)
+        started, _ = self.one_pass(ollama=OLLAMA)
+        self.assertEqual(started, [(f"{1:012x}", "ollama", OLLAMA)])
+
+    # ------------------------------------------------------------ added servers
+
+    SPARE = {"id": "lms", "name": "LM Studio", "base_url": "http://192.168.1.50:1234/v1", "on": True, "kind": "local",
+             "models": ["small-model"], "status": True}
+
+    def test_a_spare_server_takes_a_job_while_this_pc_is_busy(self):
+        self.settings(spare=True)
+        self.waiting(1)
+        self.waiting(2, task="chat", created=time.time() - 120)     # waited past the minute an added server waits for
+        started, _ = self.one_pass(providers=[self.SPARE])
+        self.assertEqual(started, [(f"{1:012x}", "strata", STRATA), (f"{2:012x}", "provider", "lms/small-model")])
+
+    def test_a_spare_server_takes_jobs_while_this_pc_is_off(self):
+        self.settings(spare=True, pc=False)
+        self.waiting(1, task="chat", created=time.time() - 120)
+        started, _ = self.one_pass(providers=[self.SPARE])
+        self.assertEqual(started, [(f"{1:012x}", "provider", "lms/small-model")])
+
+    def test_spare_servers_off_keeps_jobs_off_added_servers(self):
+        self.settings(spare=False, pc=False)
+        self.waiting(1, task="chat", created=time.time() - 120)
+        started, _ = self.one_pass(providers=[self.SPARE])
+        self.assertEqual(started, [])
+
+    # ------------------------------------------------------------------- cloud
+
+    def test_a_job_no_local_model_fits_goes_to_the_cloud_when_allowed(self):
+        self.waiting(1, cloud_ok=True, fits={})
+        self.waiting(2, cloud_ok=False, fits={})
+        started, _ = self.one_pass(strata=None)
+        self.assertEqual(self.lane(started, 1), "nvidia")
+        self.assertIsNone(self.lane(started, 2))
+
+    def test_the_cloud_waits_its_turn_while_this_pc_can_run_the_job(self):
+        self.settings(pc=False)
+        self.waiting(1, cloud_ok=True)                    # just arrived: waits cloud_after for a local model first
+        started, _ = self.one_pass()
+        self.assertEqual(started, [])
+
+    def test_a_job_that_waited_long_enough_goes_to_the_cloud(self):
+        self.settings(pc=False)
+        self.waiting(1, cloud_ok=True, created=time.time() - 3600)
+        started, _ = self.one_pass()
+        self.assertEqual(self.lane(started, 1), "nvidia")
+
+    def test_the_cloud_lane_takes_no_more_than_its_limit(self):
+        self.settings(pc=False, cloud_parallel=1)
+        self.waiting(1, cloud_ok=True, fits={})
+        self.waiting(2, cloud_ok=True, fits={})
+        started, _ = self.one_pass(strata=None)
+        self.assertEqual([self.lane(started, 1), self.lane(started, 2)], ["nvidia", None])
+
+    # ------------------------------------------------------------------ chains
+
+    def test_a_follow_up_waits_for_its_earlier_job(self):
+        self.waiting(1)
+        self.waiting(2, continue_from=f"{1:012x}")
+        started, _ = self.one_pass()
+        self.assertEqual(self.lane(started, 2), None)
+        self.assertIn(f"earlier job {1:012x}", self.waiting_for(2))
+
+
+    # ------------------------------------------------------- the PC boundary
+
+    def test_a_pc_behind_the_boundary_gets_its_lanes_and_nothing_else(self):
+        """What the hub needs: dispatch() reads the PC only through report() and starts its lanes only through
+        start(); the Ollama box and network servers still start here."""
+        bq = self.bq
+        calls = []
+
+        class OtherPC:
+            def tidy(self):
+                calls.append("tidy")
+
+            def report(self, waiting):
+                calls.append("report")
+                return {"state": {"server": "strata", "model_id": STRATA}, "gate_busy": False, "mem": (0.0, 0.0),
+                        "last_turn": {}}
+
+            def start(self, job_id, where, model_id="", think=False, ran_on=None):
+                bq.update(job_id, status="running", ran_on=ran_on or {"server": where, "model": model_id})
+                calls.append(("pc", job_id, where))
+                return _Proc()
+
+            def start_turn(self, plan):
+                calls.append(("turn", plan["model"]))
+                return _Proc()
+
+        self.settings(spare=True)
+        self.waiting(1)
+        self.waiting(2)
+        self.waiting(3, cloud_ok=True, fits={})
+        here = []
+
+        def spawn(job_id, where, model_id="", think=False, ran_on=None):
+            bq.update(job_id, status="running", ran_on={"server": where, "model": model_id})
+            here.append((job_id, where))
+            return _Proc()
+
+        def no_reads(*a, **k):
+            raise AssertionError("read this machine instead of the PC's report")
+
+        with mock.patch.dict(os.environ, {"MODEL_ROUTER_OLLAMA": "on"}), \
+                mock.patch.object(bq, "_spawn", spawn), \
+                mock.patch.object(bq.time, "sleep", lambda _s: (_ for _ in ()).throw(_EndOfPass())), \
+                mock.patch.object(bq, "write_field_stats", lambda: None), \
+                mock.patch.object(bq, "cloud_models", lambda *a, **k: ["nvidia/test-model"]), \
+                mock.patch.object(bq, "gate", no_reads), mock.patch.object(bq, "mem_pressure", no_reads), \
+                mock.patch.object(self.mr, "live_state", no_reads), \
+                mock.patch.object(self.mr, "ollama_loaded", lambda timeout=3: [OLLAMA]):
+            try:
+                bq.dispatch(OtherPC())
+            except _EndOfPass:
+                pass
+        self.assertEqual(calls[:2], ["tidy", "report"])
+        self.assertIn(("pc", f"{1:012x}", "strata"), calls)         # this PC's lane: through the boundary
+        self.assertIn(("pc", f"{3:012x}", "nvidia"), calls)         # the cloud: where its keys live
+        self.assertEqual(here, [(f"{2:012x}", "ollama")])            # the Ollama box: started by the dispatcher
+
+
+if __name__ == "__main__":
+    unittest.main()
