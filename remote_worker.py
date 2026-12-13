@@ -79,6 +79,9 @@ class HubRunner:
         where = item["payload"].get("where")
         if where == "provider" and _server_on_this_pc(item["payload"].get("model")):
             where = "pc-provider"          # an added server on this PC itself shares its lane and GPU (decision 7)
+            why = pc_lane_refusal()
+            if why:
+                return self._refuse(attempt, why)
         with self.lock:
             if attempt in self.procs:
                 return
@@ -236,13 +239,32 @@ def turn_refusal():
     return None
 
 
+def pc_lane_refusal():
+    """Why a hub job on an added server on this PC itself can't start now, or None. It shares the PC's lane and GPU,
+    so this PC's own rules for its lane hold too: the lane off on its own dashboard, a Lemonade turn of its own, or
+    Strata in use here (strata-gate; a PC without strata-gate has nothing to share it with)."""
+    why = turn_refusal()
+    if why:
+        return why
+    try:
+        busy = bool(ms.bq.gate().status().get("gate"))
+    except ms.bq.NoGate:
+        busy = False
+    except Exception:
+        busy = True
+    return "Strata is in use on this PC" if busy else None
+
+
 def offered_servers():
     """The added servers this machine offers the hub (#155): those that take queue jobs here, while Spare servers is
     on here. Id, name, models and context sizes only: never an address or a key."""
-    if not ms.bq.queue_settings().get("spare"):
+    own = ms.bq.queue_settings()
+    if not own.get("spare"):
         return []
     out = []
     for p in ms.bq._providers():
+        if not own.get("pc") and ms.bq.prov.on_this_pc(p["base_url"]):
+            continue                      # this PC's lane is off here: its servers on the PC itself rest with it
         if ms.bq.provider_ready(p):
             out.append({"id": p["id"], "name": str(p.get("name") or p["id"])[:40], "models": list(p["models"])[:50],
                         "ctx": {m: c for m, c in (p.get("ctx") or {}).items() if m in p["models"]},
@@ -263,7 +285,8 @@ def machine_report(runner):
     return {"state": rep.get("state") or {}, "gate_busy": bool(rep.get("gate_busy")),
             "mem": list(rep["mem"]) if rep.get("mem") else None,
             "last_turn": {"ended": (rep.get("last_turn") or {}).get("ended")},
-            "turns": hub_lanes_on() and not runner.turn_running() and turn_refusal() is None,
+            "turns": hub_lanes_on() and not runner.turn_running() and not runner.running_on("pc-provider")
+            and turn_refusal() is None,
             "cloud_free": max(0, ms.bq.cloud_cap(own) - busy), "running": runner.running(),
             "servers": offered_servers() if hub_lanes_on() else []}
 

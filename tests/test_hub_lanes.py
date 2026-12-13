@@ -7,6 +7,7 @@ import json
 import os
 import sys
 import time
+import types
 import unittest
 from unittest import mock
 
@@ -445,6 +446,40 @@ class MoreMachines(unittest.TestCase):
         self.assertEqual(len(home.sent), 1)
         self.assertTrue(self.bq.load(f"{1:012x}")["ran_on"]["pc_lane"])
 
+    def test_the_pcs_lane_stays_busy_until_its_servers_run_ends(self):
+        """The PC sends a job's last update before its run ends: the lane stays busy until the end comes."""
+        bq = self.bq
+        self.settings(spare=True, cloud_parallel=0)
+        self.job(1, task="chat", fits={})
+        server = dict(self.SERVER, id="pc-lm", pc_lane=True)
+        home = Link(lambda: {"state": {"server": "strata", "model_id": td.STRATA}, "gate_busy": False,
+                             "running": [a["attempt"] for a in home.sent], "servers": [server]})
+
+        def answered_early(item):                                           # done, but no "end" yet
+            home.inbox.append({"attempt": item["attempt"], "msg": {"update": {
+                "id": item["payload"]["jobs"][0]["id"], "status": "done", "answer": "x", "finished": time.time()}}})
+        home.on_job = answered_early
+        real, passes = bq.dispatch, []
+
+        def sleep(_s):
+            passes.append(1)
+            if len(passes) >= 2:
+                raise td._EndOfPass
+            self.job(2, task="chat")                                         # then one Strata can run
+
+        def run():
+            pc = hl.RemotePC(MACHINE, home)
+            pc.report(True)                                   # as each pass does, so its servers are known
+            fleet = hl.Fleet(MACHINE, names=lambda: [MACHINE], home_pc=pc)
+            with mock.patch.object(bq, "hub_fleet", lambda _: fleet), mock.patch.object(bq.time, "sleep", sleep):
+                return real(pc)
+        with mock.patch.object(bq, "dispatch", run):
+            td.DispatchRouting.one_pass(self)
+        self.assertEqual(len(passes), 2)
+        self.assertEqual(bq.load(f"{1:012x}")["status"], "done")
+        self.assertEqual([i["payload"]["where"] for i in home.sent], ["provider"])     # Strata's job waits
+        self.assertEqual(bq.load(f"{2:012x}")["status"], "waiting")
+
     def test_the_gpu_pc_says_only_which_model_its_server_ran(self):
         bq = self.bq
         home = Link(lambda: {"running": [], "servers": [dict(self.SERVER, id="pc-lm", pc_lane=True)]})
@@ -455,10 +490,13 @@ class MoreMachines(unittest.TestCase):
         j = self.job(1, task="chat")
         fleet.start(server, j["id"], "qwen-small", {"server": "provider", "provider": server["id"], "pc_lane": True})
         home.inbox.append({"attempt": home.sent[0]["attempt"], "msg": {"update": {"id": j["id"], "ran_on": {
-            "server": "provider", "provider": "pc-lm", "model": "qwen-big"}}}})
+            "server": "provider", "provider": "pc-lm", "model": "qwen-big", "machine": "elsewhere", "truncated": True,
+            "maybe_cut": "yes", "notes": ["cut short", 7]}}}})
         pc.report(True)
         ran_on = bq.load(j["id"])["ran_on"]
         self.assertEqual((ran_on["provider"], ran_on["pc_lane"], ran_on["model"]), ("pc-lm@gpu-pc", True, "qwen-big"))
+        self.assertEqual((ran_on["machine"], ran_on["truncated"], ran_on.get("maybe_cut"), ran_on["notes"]),
+                         (MACHINE, True, None, ["cut short"]))                 # what it says of the answer is kept
 
     def test_machines_are_known_only_from_reports_the_hub_wrote(self):
         for name in ("box-a", "box-b", "box-c"):
@@ -764,8 +802,27 @@ class TheMachineEnd(unittest.TestCase):
                 runner.handle({"kind": "job", "attempt": "f" * 16, "payload": {"where": "provider", "model": "box-lm/m"}})
             self.assertIn({"attempt": "p" * 16, "msg": {"refused": "this PC's lane already runs a job for the hub"}}, got)
             self.assertEqual(runner.running(), sorted(["s" * 16, "f" * 16]))      # a server elsewhere still may
+            free = types.SimpleNamespace(status=lambda: {"gate": None})
+            with mock.patch.dict(os.environ, {"MR_HUB_LANES": "on"}), mock.patch.object(self.bq, "gate", lambda: free), \
+                    mock.patch.object(self.bq, "_providers", lambda: [dict(on_pc), dict(far)]):
+                runner.cancel("s" * 16)
+                self.wait_end(got, "s" * 16)
+                runner.handle({"kind": "job", "attempt": "o" * 16, "payload": {"where": "provider", "model": "pc-lm/m"}})
+                self.assertIn("o" * 16, runner.running())                  # the lane free: it runs
+                self.assertFalse(rw.machine_report(runner)["turns"])      # and no Lemonade turn meanwhile
+                runner.cancel("o" * 16)
+                self.wait_end(got, "o" * 16)
+                self.bq.set_queue_settings(pc=False)                  # the lane off on this PC's dashboard
+                runner.handle({"kind": "job", "attempt": "q" * 16, "payload": {"where": "provider", "model": "pc-lm/m"}})
+                self.assertIn({"attempt": "q" * 16, "msg": {"refused": "this PC's lane is off here"}}, got)
+                with mock.patch.object(self.bq, "gate", lambda: types.SimpleNamespace(
+                        status=lambda: {"gate": {"who": "someone"}})):
+                    self.bq.set_queue_settings(pc=True)
+                    runner.handle({"kind": "job", "attempt": "g" * 16,
+                                   "payload": {"where": "provider", "model": "pc-lm/m"}})
+                self.assertIn({"attempt": "g" * 16, "msg": {"refused": "Strata is in use on this PC"}}, got)
         finally:
-            for a in ("s" * 16, "f" * 16):
+            for a in ("s" * 16, "f" * 16, "o" * 16):
                 runner.cancel(a)
                 self.wait_end(got, a)
 
@@ -816,6 +873,8 @@ class TheMachineEnd(unittest.TestCase):
                                    "pc_lane": False}])
                 with mock.patch.object(self.bq, "_providers", lambda: [dict(server, base_url="http://127.0.0.1:8080")]):
                     self.assertTrue(rw.machine_report(runner)["servers"][0]["pc_lane"])      # on this PC itself
+                    self.bq.set_queue_settings(pc=False)              # its lane off here: it rests too
+                    self.assertEqual(rw.machine_report(runner)["servers"], [])
 
     def test_the_worker_never_runs_a_hub_job_on_its_own_threads(self):
         src = open(os.path.join(ROOT, "remote_worker.py")).read()

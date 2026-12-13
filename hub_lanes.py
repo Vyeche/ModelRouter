@@ -579,12 +579,17 @@ class RemotePC:
             if (self.other or self.lanes.get(attempt) == "provider") and isinstance(clean.get("ran_on"), dict):
                 # Another machine (or any machine's added server) says only which model ran: where it ran (the server
                 # by the hub's name for it, never the GPU PC's lane or the Ollama box) stays the hub's own record.
+                # What it says about the answer itself (notes, cut off) is kept, checked by type.
                 mine = job.get("ran_on") if isinstance(job.get("ran_on"), dict) else None
-                model = clean["ran_on"].get("model")
+                got = clean["ran_on"]
+                said = {k: got[k] for k in ("model",) if isinstance(got.get(k), str)}
+                said.update({k: True for k in ("truncated", "maybe_cut") if got.get(k) is True})
+                if isinstance(got.get("notes"), list):
+                    said["notes"] = [str(n)[:500] for n in got["notes"][:20] if isinstance(n, str)]
                 if mine is None:
                     del clean["ran_on"]
                 else:
-                    clean["ran_on"] = dict(mine, **({"model": model} if isinstance(model, str) else {}))
+                    clean["ran_on"] = dict(mine, **said)
             if clean:
                 bq.update(jid, **clean)
             return "applied"

@@ -2266,6 +2266,7 @@ def dispatch(pc=None):
     pc = pc or hub_pc()                     # this PC's lanes; everything else runs from here (_spawn)
     fleet = hub_fleet(pc)                   # on the hub: the other machines' added servers
     local, cloud, nas, provs_run = None, [], None, []
+    pc_lane_runs = []           # runs on an added server on the PC itself: the PC's lane is busy until they end
     idle_since = None
     short, short_key = False, None          # Strata's loaded model short of memory (kept between loops: hysteresis)
     while True:
@@ -2296,11 +2297,12 @@ def dispatch(pc=None):
         if nas is not None and nas.poll() is not None:
             nas = None
         provs_run = [w for w in provs_run if w.poll() is None]
+        pc_lane_runs = [w for w in pc_lane_runs if w.poll() is None]
         if not waiting and local is None and not cloud and nas is None and not provs_run \
                 and not (hasattr(pc, "pending") and pc.pending()) \
                 and not (fleet and fleet.pending()):            # a remote PC still has jobs out: collect them
             return 0
-        busy_local = local is not None or any(
+        busy_local = local is not None or bool(pc_lane_runs) or any(
             j.get("status") == "running" and ((j.get("ran_on") or {}).get("server") in ("strata", "lemonade")
                                               or (j.get("ran_on") or {}).get("pc_lane"))
             for j in jobs)
@@ -2360,6 +2362,8 @@ def dispatch(pc=None):
                     provs_run.append((pc.start if on_pc else _spawn)(job["id"], "provider", f"{pick[0]}/{pick[1]}",
                                                                      False, ran_on=ran_on))
                 prov_busy.add(pick[0])
+                if on_pc:
+                    pc_lane_runs.append(provs_run[-1])
                 busy_local = busy_local or on_pc
                 return True
             picked = provider_pick(job, provs)
