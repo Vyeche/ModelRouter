@@ -205,5 +205,63 @@ class DispatchRouting(unittest.TestCase):
         self.assertIn(f"earlier job {1:012x}", self.waiting_for(2))
 
 
+    # ------------------------------------------------------- the PC boundary
+
+    def test_a_pc_behind_the_boundary_gets_its_lanes_and_nothing_else(self):
+        """What the hub needs: dispatch() reads the PC only through report() and starts its lanes only through
+        start(); the Ollama box and network servers still start here."""
+        bq = self.bq
+        calls = []
+
+        class OtherPC:
+            def tidy(self):
+                calls.append("tidy")
+
+            def report(self, waiting):
+                calls.append("report")
+                return {"state": {"server": "strata", "model_id": STRATA}, "gate_busy": False, "mem": (0.0, 0.0),
+                        "last_turn": {}}
+
+            def start(self, job_id, where, model_id="", think=False, ran_on=None):
+                bq.update(job_id, status="running", ran_on=ran_on or {"server": where, "model": model_id})
+                calls.append(("pc", job_id, where))
+                return _Proc()
+
+            def start_turn(self, plan):
+                calls.append(("turn", plan["model"]))
+                return _Proc()
+
+        self.settings(spare=True)
+        self.waiting(1)
+        self.waiting(2)
+        self.waiting(3, cloud_ok=True, fits={})
+        here = []
+
+        def spawn(job_id, where, model_id="", think=False, ran_on=None):
+            bq.update(job_id, status="running", ran_on={"server": where, "model": model_id})
+            here.append((job_id, where))
+            return _Proc()
+
+        def no_reads(*a, **k):
+            raise AssertionError("read this machine instead of the PC's report")
+
+        with mock.patch.dict(os.environ, {"MODEL_ROUTER_OLLAMA": "on"}), \
+                mock.patch.object(bq, "_spawn", spawn), \
+                mock.patch.object(bq.time, "sleep", lambda _s: (_ for _ in ()).throw(_EndOfPass())), \
+                mock.patch.object(bq, "write_field_stats", lambda: None), \
+                mock.patch.object(bq, "cloud_models", lambda *a, **k: ["nvidia/test-model"]), \
+                mock.patch.object(bq, "gate", no_reads), mock.patch.object(bq, "mem_pressure", no_reads), \
+                mock.patch.object(self.mr, "live_state", no_reads), \
+                mock.patch.object(self.mr, "ollama_loaded", lambda timeout=3: [OLLAMA]):
+            try:
+                bq.dispatch(OtherPC())
+            except _EndOfPass:
+                pass
+        self.assertEqual(calls[:2], ["tidy", "report"])
+        self.assertIn(("pc", f"{1:012x}", "strata"), calls)         # this PC's lane: through the boundary
+        self.assertIn(("pc", f"{3:012x}", "nvidia"), calls)         # the cloud: where its keys live
+        self.assertEqual(here, [(f"{2:012x}", "ollama")])            # the Ollama box: started by the dispatcher
+
+
 if __name__ == "__main__":
     unittest.main()
