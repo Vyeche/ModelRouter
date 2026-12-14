@@ -274,5 +274,65 @@ class DispatchRouting(unittest.TestCase):
         self.assertEqual(here, [(f"{2:012x}", "ollama")])            # the Ollama box: started by the dispatcher
 
 
+class StrataMaintenance(unittest.TestCase):
+    """#206: while Strata is in maintenance, jobs for this PC's graphics card wait and the rest carry on. Drafted by
+    the queue, then fixed up. DispatchRouting's helpers, not its tests."""
+    setUp, tearDown = DispatchRouting.setUp, DispatchRouting.tearDown
+    waiting, settings, one_pass = DispatchRouting.waiting, DispatchRouting.settings, DispatchRouting.one_pass
+
+    def on(self, minutes=30):
+        return self.bq.set_strata_maintenance(True, "tester", "benchmark", minutes)
+
+    def test_the_switch_and_its_line(self):
+        bq = self.bq
+        self.assertIsNone(bq.strata_maintenance())
+        self.assertEqual(bq.maint_text(), "")
+        m = self.on()
+        self.assertEqual((m["by"], m["reason"]), ("tester", "benchmark"))
+        self.assertAlmostEqual(m["until"] - m["since"], 1800, delta=1)
+        for part in ("Strata in maintenance", "by tester", "benchmark", "since", "until"):
+            self.assertIn(part, bq.maint_text())
+        self.assertIsNone(bq.strata_maintenance(now=m["until"] + 1))           # a passed end counts as off
+        self.assertIsNone(bq.set_strata_maintenance(True, "tester")["until"])  # no length: until it's turned off
+        for bad in (0, True, 1.5, 10081):
+            with self.assertRaises(ValueError):
+                bq.set_strata_maintenance(True, "tester", "x", bad)
+        with open(bq._maint_path(), "w") as f:
+            f.write("[not a record")                                          # a damaged file counts as off
+        self.assertIsNone(bq.strata_maintenance())
+
+    def test_nothing_starts_on_this_pc_and_the_setting_is_left_alone(self):
+        self.on()
+        self.waiting(1)
+        started, turns = self.one_pass()
+        self.assertEqual((started, turns), ([], []))
+        self.assertTrue(self.bq.queue_settings()["pc"])                       # never saved as This PC off
+        self.assertIn("Strata in maintenance", self.bq.load(f"{1:012x}").get("waiting_for") or "")
+
+    def test_the_ollama_box_still_takes_jobs(self):
+        self.settings(spare=True)
+        self.on()
+        self.waiting(1)
+        started, _ = self.one_pass(ollama=OLLAMA)
+        self.assertEqual(started, [(f"{1:012x}", "ollama", OLLAMA)])
+
+    def test_turning_it_off_lets_the_held_job_start(self):
+        self.on()
+        self.waiting(1)
+        self.assertEqual(self.one_pass()[0], [])
+        with mock.patch.object(self.bq, "ensure_dispatcher", lambda *a, **k: None):
+            self.assertIsNone(self.bq.set_strata_maintenance(False, "tester"))
+        self.assertIsNone(self.bq.strata_maintenance())
+        self.assertEqual(self.one_pass()[0], [(f"{1:012x}", "strata", STRATA)])
+
+    def test_jobs_from_the_hub_for_this_pc_are_refused_with_the_reason(self):
+        bq = self.bq
+        self.on()
+        own = dict(bq.queue_settings(), pc=True)
+        for where in ("strata", "lemonade"):
+            self.assertEqual(bq.given_refusal({}, where, own, {}), bq.maint_text())
+        self.assertIsNone(bq.given_refusal({"cloud_ok": True}, "nvidia", dict(own, cloud_parallel=2), {}))
+
+
 if __name__ == "__main__":
     unittest.main()
