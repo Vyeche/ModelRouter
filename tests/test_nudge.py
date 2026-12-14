@@ -77,6 +77,49 @@ class Nudge(unittest.TestCase):
         self.assertEqual([t[0] for t in mr.REMIND_TRIGGERS], list(mr.REMIND_KEYS))
         self.assertEqual(mr.REMIND_DEFAULT, ("agent", "doc", "doc_edit", "page"))
 
+    def test_coding_shapes(self):
+        self.assertEqual(self.kind("Write", {"file_path": "/p/src/parse.ts", "content": "x"}), "code_new")
+        for f in ("/p/tests/test_parse.py", "/p/parse_test.go", "/p/src/parse.spec.ts", "/p/test_x.py"):
+            self.assertEqual(self.kind("Write", {"file_path": f, "content": "x"}), "test_new", f)
+        self.assertEqual(self.kind("Edit", {"file_path": "/p/a.py", "new_string": "x" * 3000}), "code_change")
+        self.assertIsNone(self.kind("Edit", {"file_path": "/p/a.py", "new_string": "x = 1"}))
+        self.assertEqual(self.kind("MultiEdit", {"file_path": "/p/a.py", "edits": [{"new_string": "y"}] * 5}), "code_change")
+        add = "*** Begin Patch\n*** Add File: src/new.py\n+x\n*** End Patch"
+        self.assertEqual(self.kind("apply_patch", {"command": add}), "code_new")
+        three = "*** Begin Patch\n" + "".join(f"*** Update File: src/m{i}.py\n+x\n" for i in range(3)) + "*** End Patch"
+        self.assertEqual(self.kind("apply_patch", {"command": three}), "code_change")
+        for cmd in ("python3 -I -m unittest discover -s tests", "pytest -q", "npm run build", "cargo test", "make check"):
+            self.assertEqual(self.kind("Bash", {"command": cmd}), "test_run", cmd)
+        self.assertEqual(self.kind("Bash", {"command": "git commit -m '" + "x" * 600 + "'"}), "commit_msg")
+        self.assertIsNone(self.kind("Bash", {"command": "git commit -m 'fix typo'"}))
+        self.assertEqual(self.kind("Agent", {"prompt": "Implement the retry in hub.py"}), "code_agent")
+        self.assertEqual(self.kind("Agent", {"prompt": "Look up the release notes"}), "agent")
+
+    def test_coding_triggers_fire_only_while_a_good_model_is_loaded(self):
+        import batch_queue as bq
+        ev = {"tool_name": "Write", "tool_input": {"file_path": "/p/app.py", "content": "x"}, "cwd": "/p/x"}
+        sub = {"tool_name": "Agent", "tool_input": {"prompt": "refactor the parser"}, "cwd": "/p/x"}
+        old, asked = mr.loaded_good, []
+        try:
+            bq.set_queue_settings(remind_on=["code_new", "agent"])
+            mr.loaded_good = lambda task, state=None: asked.append(task) or True
+            self.assertEqual(mr.nudge(dict(ev, session_id="g1"), now=1, state_dir=self.dir), mr.NUDGE_TEXT)
+            self.assertEqual(asked, ["code"])
+            mr.loaded_good = lambda task, state=None: False
+            self.assertIsNone(mr.nudge(dict(ev, session_id="g2"), now=1, state_dir=self.dir))   # nothing good loaded
+            # a coding subagent, with only "any subagent" ticked, counts as any subagent: no model check
+            self.assertEqual(mr.nudge(dict(sub, session_id="g3"), now=1, state_dir=self.dir), mr.NUDGE_TEXT)
+            bq.set_queue_settings(remind_on=["code_agent"])
+            self.assertIsNone(mr.nudge(dict(sub, session_id="g4"), now=1, state_dir=self.dir))
+        finally:
+            mr.loaded_good = old
+            bq.set_queue_settings(remind_on=list(mr.REMIND_DEFAULT))
+        self.assertFalse(mr.loaded_good("code", state={"model_id": None, "server": None, "busy": None}))
+        self.assertEqual(set(mr.REMIND_NEEDS), {k for k, _n, _a, _d in mr.REMIND_TRIGGERS if mr.REMIND_GROUP.get(k) == "coding"})
+        self.assertTrue(all(t in mr.TASKS for t in mr.REMIND_NEEDS.values()))
+        self.assertEqual(mr.REMIND_NEEDS["commit_msg"], "code")
+        self.assertEqual(mr.REMIND_NEEDS["code_agent"], "code")
+
     def test_the_settings_page_chooses_triggers_agents_and_spacing(self):
         import batch_queue as bq
         ask = {"hook_event_name": "UserPromptSubmit", "prompt": "summarise this log", "session_id": "p1", "cwd": "/p/x"}
@@ -96,13 +139,16 @@ class Nudge(unittest.TestCase):
                     bq.set_queue_settings(**bad)
             st = dashboard.state()
             self.assertEqual([t["key"] for t in st["remind_choices"]["triggers"]], list(mr.REMIND_KEYS))
+            self.assertEqual(set(st["remind_choices"]["ready"]), set(mr.REMIND_NEEDS.values()))
             self.assertEqual(st["settings"]["remind_on"], ["agent", "prompt"])             # the page's order
         finally:
             bq.set_queue_settings(remind_on=list(mr.REMIND_DEFAULT), remind_agents=list(mr.NUDGE_AGENTS),
                                   remind_every=300)
 
     def test_code_small_edits_and_own_notes_are_left_alone(self):
-        self.assertIsNone(self.kind("Write", {"file_path": "/p/app.py", "content": DOC}))
+        self.assertEqual(self.kind("Write", {"file_path": "/p/app.py", "content": DOC}), "code_new")   # a coding trigger,
+        self.assertIsNone(mr.nudge({"tool_name": "Write", "tool_input": {"file_path": "/p/app.py", "content": DOC},
+                                    "session_id": "c0"}, now=1, state_dir=self.dir))       # off by default
         self.assertIsNone(self.kind("Edit", {"file_path": "/p/README.md", "new_string": "typo"}))
         self.assertIsNone(self.kind("Write", {"file_path": "/h/.claude/projects/x/memory/a.md", "content": "n"}))
         self.assertIsNone(self.kind("Bash", {"command": "ls"}))
@@ -117,7 +163,7 @@ class Nudge(unittest.TestCase):
         self.assertIsNone(self.kind("apply_patch", {"command": upd}))
         big = "*** Begin Patch\n*** Update File: docs/OLD.md\n@@\n-a\n+" + DOC + "\n*** End Patch"
         self.assertEqual(self.kind("apply_patch", {"command": big}), "doc_edit")
-        self.assertIsNone(self.kind("apply_patch", {"command": code}))
+        self.assertEqual(self.kind("apply_patch", {"command": code}), "code_new")   # a coding trigger, not a doc
         # only what the patch adds to a doc counts: not a big code change beside it, not context lines
         mixed = ("*** Begin Patch\n*** Update File: README.md\n@@\n-a\n+b\n*** Update File: src/app.py\n@@\n+"
                  + DOC + "\n*** End Patch")

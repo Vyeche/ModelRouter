@@ -827,7 +827,12 @@ def state():
         "cloud_known": bq.known_cloud_models(policy),
         "cloud_afters": list(bq.CLOUD_AFTERS), "cloud_spills": list(bq.CLOUD_SPILLS),
         "cloud_rounds_choices": list(bq.CLOUD_ROUNDS),
-        "remind_choices": None if hub_on() else {"triggers": [{"key": k, "name": n, "about": a, "default": d} for k, n, a, d in mr.REMIND_TRIGGERS],
+        "remind_choices": None if hub_on() else {"triggers": [{"key": k, "name": n, "about": a, "default": d,
+                                                                "group": mr.REMIND_GROUP.get(k, "general"),
+                                                                "needs": mr.REMIND_NEEDS.get(k)}
+                                                               for k, n, a, d in mr.REMIND_TRIGGERS],
+                           "ready": {t: mr.loaded_good(t, state=st) for t in sorted(set(mr.REMIND_NEEDS.values()))},
+                           "loaded": st.get("model_id") or "",
                            "agents": [[a, AGENT_NAMES.get(a, a)] for a in mr.NUDGE_AGENTS],
                            "every": list(mr.REMIND_EVERYS)},
         "pc": None if hub else stats_now,       # on the hub, its own readings aren't the PC's
@@ -1414,6 +1419,8 @@ pre .nh.first { margin-top: 0; }
 .rm-list label .side { display: block; font-size: .8rem; margin-top: 1px; }
 .rm-tag { font-size: .7rem; color: var(--muted); border: 1px solid var(--line-2); border-radius: 999px; padding: 0 6px;
   margin-left: 6px; font-weight: 500; vertical-align: 1px; }
+.rm-tag.rm-live { color: var(--ok, #3fb950); border-color: currentColor; }
+.rm-now { margin: 0 0 6px; }
 .rm-agents { display: flex; flex-wrap: wrap; gap: 4px 18px; }
 .rm-agents label { display: flex; gap: 8px; align-items: center; min-height: 36px; font-size: .86rem; cursor: pointer; }
 .rm-list input, .rm-agents input { accent-color: var(--accent); width: 18px; height: 18px; flex: none; margin: 1px 0 0; }
@@ -1847,6 +1854,8 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
     <p class="side">Tick the moments that should get a reminder: the first four are on by default, the rest are
       suggestions to try. A reminder is one line for the agent; it never stops a tool.</p>
     <fieldset class="rm-set"><legend>Remind when an agent is</legend><div class="rm-list" id="rm-triggers"></div></fieldset>
+    <fieldset class="rm-set"><legend>Coding</legend>
+      <p class="side rm-now" id="rm-now"></p><div class="rm-list" id="rm-coding"></div></fieldset>
     <fieldset class="rm-set"><legend>Agents to remind</legend><div class="rm-agents" id="rm-agents"></div></fieldset>
     <div class="set-row rm-every"><label for="rm-every"><b>At most one reminder per chat every</b></label>
       <select id="rm-every" data-k="rm-every"></select></div>
@@ -3328,15 +3337,21 @@ function renderRemind() {
   $("hooks-hub").hidden = !!rc;
   if (!rc || sec.contains(document.activeElement)) return;     // keep focus where it is while someone is using it
   const on = data.settings.remind_on || [], agents = data.settings.remind_agents || [];
-  $("rm-triggers").replaceChildren(...rc.triggers.map(t => {
-    const id = "rm-t-" + t.key;
+  const ready = rc.ready || {}, JOB = {code: "code", long: "long logs", chat: "short drafts", agent: "agent work"};
+  const box = (t) => {
+    const id = "rm-t-" + t.key, live = !t.needs || ready[t.needs];
     return el("label", {for: id},
       el("input", {type: "checkbox", id, "data-k": id, checked: on.includes(t.key) ? "" : null,
         onchange: (ev) => remindSave({remind_on: rc.triggers.map(x => x.key).filter(k => k === t.key ? ev.target.checked : on.includes(k))},
           t.name.toLowerCase() + " " + (ev.target.checked ? "on" : "off"))}),
       el("span", {}, el("b", {text: t.name}), t.default ? el("span", {class: "rm-tag", text: "default"}) : null,
-        el("span", {class: "side", text: t.about})));
-  }));
+        t.needs ? el("span", {class: "rm-tag" + (live ? " rm-live" : ""), text: live ? "ready now" : "quiet now"}) : null,
+        el("span", {class: "side", text: t.about + (t.needs ? " Needs a loaded model good at " + (JOB[t.needs] || t.needs) + "." : "")})));
+  };
+  $("rm-triggers").replaceChildren(...rc.triggers.filter(t => t.group !== "coding").map(box));
+  $("rm-coding").replaceChildren(...rc.triggers.filter(t => t.group === "coding").map(box));
+  $("rm-now").textContent = "Each of these fires only while the loaded model is good enough at that kind of job, by AI Model " +
+    "Lab's scores. " + (rc.loaded ? "Loaded now: " + rc.loaded + "." : "No model is loaded now, so they stay quiet.");
   $("rm-agents").replaceChildren(...rc.agents.map(([k, name]) => {
     const id = "rm-a-" + k;
     return el("label", {for: id},
