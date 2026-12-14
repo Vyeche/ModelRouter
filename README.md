@@ -197,7 +197,7 @@ so they never reach the real Ollama box.
 ### Strata maintenance
 While you work on Strata (a benchmark, a new build), switch on maintenance instead of telling every chat:
 
-    model-router batch maintenance on --reason "benchmarking two builds" [--for 30]
+    model-router batch maintenance on --reason "benchmarking two builds" [--for 30] [--who "AI Model Lab"]
     model-router batch maintenance off
     model-router batch maintenance status
 
@@ -209,7 +209,8 @@ machines never get it). While it's on:
 - jobs that can run elsewhere carry on: the Ollama box, spare servers, other machines and the cloud where allowed.
   Jobs the hub sends this PC for Strata or Lemonade are turned down with the same reason, so the hub keeps them.
 
-`--for` ends it on its own after that many minutes; without it, it lasts until it's turned off. Turning it off lets
+`--who` says who is working on Strata (by default the folder it's run from, as `submit` names jobs). `--for` ends it
+on its own after that many minutes; without it, it lasts until it's turned off. Turning it off lets
 the held jobs start in their usual order. It's kept in `~/.local/state/model-router/batch/strata-maintenance.json`
 (`{"by", "reason", "since", "until"}`), so other tools can read it too. The **This PC** limit stays as you set it.
 

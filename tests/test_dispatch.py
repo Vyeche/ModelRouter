@@ -325,6 +325,17 @@ class StrataMaintenance(unittest.TestCase):
         self.assertIsNone(self.bq.strata_maintenance())
         self.assertEqual(self.one_pass()[0], [(f"{1:012x}", "strata", STRATA)])
 
+    def test_the_command_names_who_switched_it_on(self):
+        bq = self.bq
+        with mock.patch.dict(os.environ, {"MODEL_ROUTER_WHO": ""}), mock.patch.object(bq.os, "getcwd", lambda: "/w/AI-Model-Lab"), \
+                mock.patch.object(bq, "ensure_dispatcher", lambda *a, **k: None), mock.patch("sys.stdout"):
+            bq.main(["maintenance", "on", "--reason", "agent builds"])
+            self.assertEqual(bq.strata_maintenance()["by"], "AI-Model-Lab")    # the folder, as submit names jobs
+            bq.main(["maintenance", "on", "--who", "AI Model Lab"])
+            self.assertEqual(bq.strata_maintenance()["by"], "AI Model Lab")
+            bq.main(["maintenance", "off"])
+        self.assertIsNone(bq.strata_maintenance())
+
     def test_the_waiting_line_names_maintenance_only_where_it_holds_the_job(self):
         bq = self.bq
         self.on()
