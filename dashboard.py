@@ -247,6 +247,10 @@ def _median(xs):
 _stats_cache = {"key": None, "value": None}
 
 
+AGENT_NAMES = {"claude": "Claude Code", "codex": "Codex", "agy": "Antigravity (agy)", "omp": "oh-my-pi (omp)",
+               "opencode": "OpenCode"}
+
+
 def read_nudges():
     """The queue reminders agents' hooks were given (`model-router nudge`): [{t, who, kind}], newest last. All of
     them, so "All time" covers the same span as the job counts beside it (a line is about 50 bytes).
@@ -326,6 +330,7 @@ def stats_for(recs, now, nudges=()):
             "callers": len({r.get("who") for r in rs if r.get("who")}),
             "by_who": _mix(rs, lambda r: (r.get("who") or "?").replace(" (batch)", "")),
             "nudged": _mix(ns, lambda n: n["who"]),
+            "nudged_agent": _mix(ns, lambda n: AGENT_NAMES.get(n.get("agent"), "not recorded")),
             "by_server": _mix(done, _where_ran),
             "buckets": _buckets(rs, now, span, out["since"]),
             "marks": _marks_in(rs, len(done)),
@@ -1784,6 +1789,7 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
       <h3 class="h" style="margin-top:18px">Reminded to use the queue</h3>
       <p class="side">Times an agent's hook suggested a side job could go to the queue. Many reminders and few jobs
         above means a chat keeps doing side jobs itself.</p><div id="mix-nudge"></div>
+      <h4 class="h" style="margin-top:12px">Reminders by agent</h4><div id="mix-nudge-agent"></div>
       <h3 class="h" style="margin-top:18px">Where done jobs ran</h3><div id="mix-srv"></div></section>
   </div>
   <section class="box st-marks" id="st-marks">
@@ -3579,7 +3585,7 @@ function renderStats() {
   };
   const SERVER = {strata: "Strata", lemonade: "Lemonade", ollama: "Ollama box", nvidia: "NVIDIA", openrouter: "OpenRouter",
     codex: "Codex", opencode: "OpenCode", cloud: "Cloud"};
-  mix(w.by_who || [], $("mix-who")); mix(w.nudged || [], $("mix-nudge")); mix((w.by_server || []).map(([k, n]) => [SERVER[k] || k, n]), $("mix-srv"));
+  mix(w.by_who || [], $("mix-who")); mix(w.nudged || [], $("mix-nudge")); mix(w.nudged_agent || [], $("mix-nudge-agent")); mix((w.by_server || []).map(([k, n]) => [SERVER[k] || k, n]), $("mix-srv"));
   // marks: what the chats that sent the jobs said about the answers
   const M = w.marks || {rated: 0, bands: [], reasons: [], models: []};
   $("mk-sub").textContent = M.rated ? M.rated + " of " + (M.done || 0) + " done jobs marked · average " + Number(M.avg).toFixed(1) + " of 10"
