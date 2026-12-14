@@ -101,6 +101,9 @@ def run(item, hub=False):
             msg = dict(msg, params=dict(msg["params"], arguments=dict(args, who=_caller(item))))
     if msg.get("method") == "tools/list":                # don't offer what a remote caller can't use
         reply = ms.handle(msg)
+        res = reply.get("result") or {}
+        if isinstance(res.get("tools"), list):             # this PC's own switches (maintenance) stay off the list
+            res["tools"] = [t for t in res["tools"] if t.get("name") in TOOLS]
         for t in (reply.get("result") or {}).get("tools", []):
             for k in ("file_paths", "image_paths") + (("tools",) if hub else ()):
                 t.get("inputSchema", {}).get("properties", {}).pop(k, None)

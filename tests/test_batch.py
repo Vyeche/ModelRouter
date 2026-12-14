@@ -300,7 +300,7 @@ class BatchE2E(unittest.TestCase):
 
         # 9. The MCP server lists its tools and answers queue.
         p = subprocess.run([sys.executable, "-I", MCP, "--list-tools"], capture_output=True, text=True, env=self.env)
-        self.assertEqual([l.split()[0] for l in p.stdout.splitlines()], ["advise", "submit", "result", "rate", "queue", "cancel"])
+        self.assertEqual([l.split()[0] for l in p.stdout.splitlines()], ["advise", "submit", "result", "rate", "queue", "cancel", "maintenance"])
         sys.path.insert(0, ROOT)
         import mcp_server
         for odd in ([], "x", 1):                               # not a JSON-RPC object: an error reply, not a crash
@@ -1747,6 +1747,22 @@ class Dashboard(unittest.TestCase):
             self.assertEqual(bq.load(jid)["rating"]["by"], "the person watching the queue (on the dashboard)")
         finally:
             os.remove(bq._path(jid))
+        mt = lambda b: self.req("POST", "/api/settings", json.dumps(dict(b, action="maintenance")), ok)   # Strata (#206)
+        state = lambda: json.loads(self.req("GET", "/api/state", headers=jar)[3])["maintenance"]
+        with mock.patch.object(bq, "ensure_dispatcher", lambda *a, **k: None):
+            self.assertIs(state(), False)
+            self.assertEqual(mt({"on": True, "minutes": True})[0], 400)
+            self.assertEqual(mt({"on": True, "reason": "benchmark", "minutes": 60})[0], 200)
+            m = state()
+            self.assertEqual((m["by"], m["reason"]), ("the person watching the queue (on the dashboard)", "benchmark"))
+            import mcp_server as ms
+            self.assertIn("Strata in maintenance", ms.tool_maintenance({"state": "status"}))
+            with self.assertRaises(ValueError):
+                ms.tool_maintenance({"state": "maybe"})
+            self.assertEqual(mt({"on": False})[0], 200)
+            self.assertIs(state(), False)
+            self.assertIn("by", ms.tool_maintenance({"state": "on", "reason": "x", "minutes": 5}))
+            self.assertIn("isn't in maintenance", ms.tool_maintenance({"state": "off"}))
         path = os.environ["MODEL_ROUTER_NUDGES"]
         try:
             with open(path, "w") as f:                      # a damaged line, as a hand edit might leave

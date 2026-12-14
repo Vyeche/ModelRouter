@@ -194,6 +194,25 @@ To keep jobs off it, turn it off under **Limits** on the dashboard, or (for exam
 Turn it off for good with `"enabled": false` in policy.json's `ollama` section. The tests set `MODEL_ROUTER_OLLAMA=off`,
 so they never reach the real Ollama box.
 
+### Strata maintenance
+While you work on Strata (a benchmark, a new build), switch on maintenance instead of telling every chat:
+
+    model-router batch maintenance on --reason "benchmarking two builds" [--for 30]
+    model-router batch maintenance off
+    model-router batch maintenance status
+
+The same switch is on the dashboard's **Servers** page, and chats on this PC have the `maintenance` MCP tool (other
+machines never get it). While it's on:
+- jobs for Strata **wait**, and so do the queue's **Lemonade turns** (Lemonade uses the same graphics card);
+- every sender sees why: `submit` replies, `queue`, the Queue page and the Strata chip say
+  "Strata in maintenance (by WHO, reason, since TIME)";
+- jobs that can run elsewhere carry on: the Ollama box, spare servers, other machines and the cloud where allowed.
+  Jobs the hub sends this PC for Strata or Lemonade are turned down with the same reason, so the hub keeps them.
+
+`--for` ends it on its own after that many minutes; without it, it lasts until it's turned off. Turning it off lets
+the held jobs start in their usual order. It's kept in `~/.local/state/model-router/batch/strata-maintenance.json`
+(`{"by", "reason", "since", "until"}`), so other tools can read it too. The **This PC** limit stays as you set it.
+
 ## The hub and other machines
 An always-on box such as a home server can hold a queue of its own: the **hub**. Chats send it jobs while the PC is off, and
 the PC runs them when it is back. Other machines can lend their model servers to it too. Each machine dials in to the

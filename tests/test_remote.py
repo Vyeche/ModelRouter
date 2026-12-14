@@ -101,7 +101,13 @@ class FrontDoor(unittest.TestCase):
         r = rw.run({"rid": 1, "caller": "x", "cloud": False,
                     "msg": {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "_dispatch"}}})
         self.assertTrue(r["result"]["isError"])
-        self.assertEqual(rw.TOOLS, {t["name"] for t in ms.TOOLS})        # the allow list keeps up with the tools
+        self.assertEqual(rw.TOOLS, {t["name"] for t in ms.TOOLS} - ms.LOCAL_ONLY)   # the allow list keeps up with the tools
+        r = rw.run({"rid": 1, "caller": "x", "cloud": False,              # this PC's own switches: not offered, not run
+                    "msg": {"jsonrpc": "2.0", "id": 6, "method": "tools/list"}})
+        self.assertNotIn("maintenance", [t["name"] for t in r["result"]["tools"]])
+        r = rw.run({"rid": 1, "caller": "x", "cloud": False, "msg": {"jsonrpc": "2.0", "id": 7, "method": "tools/call",
+                    "params": {"name": "maintenance", "arguments": {"state": "on"}}}})
+        self.assertTrue(r["result"]["isError"])
         # params that aren't an object get a plain error, from the front door and from the worker
         r = rw.run({"rid": 1, "caller": "x", "cloud": False,
                     "msg": {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": [1]}})

@@ -103,7 +103,18 @@ def tool_cancel(args):
     return bq.describe(bq.cancel(str(args.get("job_id") or "")))
 
 
+def tool_maintenance(args):
+    state = args.get("state")
+    if state not in ("on", "off", "status"):
+        raise ValueError("state must be on, off or status")
+    if state != "status":
+        mins = args.get("minutes")
+        bq.set_strata_maintenance(state == "on", who(), args.get("reason"), mins if mins is not None else None)
+    return bq.maint_text() or "Strata isn't in maintenance: jobs for Strata run as usual."
+
+
 JOB_ID = {"type": "string", "description": "The id submit returned."}
+LOCAL_ONLY = {"maintenance"}       # tools for chats on this PC only: never offered to other machines (remote_calls)
 TOOLS = [
     {"name": "advise",
      "description": ("Which local model (Strata or Lemonade) suits a kind of task, from AI Model Lab's scores: the "
@@ -232,6 +243,17 @@ TOOLS = [
      "inputSchema": {"type": "object", "properties": {"job_id": JOB_ID},
                      "required": ["job_id"], "additionalProperties": False},
      "fn": tool_cancel},
+    {"name": "maintenance",
+     "description": ("Strata maintenance, only when the person asked for it (benchmarking or changing the model "
+                     "server on this PC): while on, jobs for Strata and the queue's Lemonade turns wait, with the "
+                     "reason shown to every sender; jobs that can run elsewhere carry on. 'off' lets the held jobs "
+                     "start. 'status' only reads it."),
+     "inputSchema": {"type": "object", "properties": {
+         "state": {"type": "string", "enum": ["on", "off", "status"]},
+         "reason": {"type": "string", "maxLength": 200, "description": "What is being done, in a few words."},
+         "minutes": {"type": "integer", "minimum": 1, "maximum": 10080, "description": "End on its own after this long."}},
+                     "required": ["state"], "additionalProperties": False},
+     "fn": tool_maintenance},
 ]
 
 

@@ -829,6 +829,7 @@ def state():
         "strata": strata_detail() if not hub and st.get("server") in (None, "strata") else None,
         "detail": st.get("detail"),
         "gate": None if hub else gate_state(),
+        "maintenance": None if hub else (_safe(bq.strata_maintenance, None) or False),   # False: off; None: the hub
         "hub": {k: hub[k] for k in ("machine", "connected", "busy")} if hub else None,
         "per_model": per_model,
         "local_chains": local_chains(policy),
@@ -970,6 +971,11 @@ class Handler(BaseHTTPRequestHandler):
                     return self._send(200, json.dumps(bq.forget_context(str(body.get("model") or ""))))
                 if body.get("action") == "undo":
                     return self._send(200, json.dumps(undo_change(str(body.get("id") or ""))))
+                if body.get("action") == "maintenance":
+                    mins = body.get("minutes")
+                    m = bq.set_strata_maintenance(body.get("on") is True, "the person watching the queue (on the dashboard)",
+                                                  str(body.get("reason") or "")[:200], mins if mins else None)
+                    return self._send(200, json.dumps({"maintenance": m or False}))
                 if body.get("action") == "unskip":
                     return self._send(200, json.dumps(bq.unskip_cloud(str(body.get("model") or ""))))
                 return self._send(200, json.dumps(bq.set_queue_settings(**body)))
@@ -1643,6 +1649,19 @@ main.single { display: block; max-width: 1240px; }
 main[hidden] { display: none; }
 h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing: -.01em; }
 .lemon-ready { margin: 0 0 14px; }
+.maint { margin: 0 0 14px; border-color: var(--switch); display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center;
+  justify-content: space-between; }
+.maint p { margin: 0; font-size: .86rem; color: var(--muted); max-width: 75ch; }
+.maint b { color: var(--text); }
+.maint-set { margin-bottom: 16px; }
+.maint-set h3 { margin: 0 0 4px; }
+.maint-set .side { max-width: 78ch; margin-bottom: 10px; }
+.maint-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 6px; }
+.maint-row input[type=text] { flex: 1 1 260px; min-width: 0; font: inherit; font-size: .86rem; color: var(--text);
+  background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
+.maint-row select { font: inherit; font-size: .86rem; color: var(--text); background: var(--panel-2);
+  border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
+@media (max-width: 640px) { .maint-row input[type=text], .maint-row select, .maint-row .btn { min-height: 44px; } }
 .lemon-ready h2 { margin: 0 0 4px; font-size: .95rem; }
 .lemon-ready p { margin: 0 0 8px; color: var(--muted); font-size: .86rem; max-width: 75ch; }
 .lemon-ready ol { margin: 0; padding-left: 1.3em; font-size: .84rem; color: var(--muted); }
@@ -1786,6 +1805,7 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
   <section aria-labelledby="jobs-h">
     <h2 id="jobs-h" class="sr-only">Jobs</h2>
     <p class="today" id="today"></p>
+    <section class="box maint" id="maint-q" hidden aria-live="polite"></section>
     <section class="box lemon-ready" id="lemon-ready" hidden aria-live="polite"></section>
     <div class="tabs" role="tablist" id="tabs" aria-label="Job lists"></div>
     <div class="filters" id="filters"></div>
@@ -1877,6 +1897,14 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
     <div><h2 class="page">Servers</h2><p class="side">Each machine the queue uses: whether it is connected, what it is
       doing, and the model servers it hosts. Add or change servers under Settings, Providers.</p></div>
   </div>
+  <section class="box maint-set" id="maint-set" hidden aria-labelledby="maint-h">
+    <h3 id="maint-h">Strata maintenance</h3>
+    <p class="side" id="maint-about">While you work on Strata (a benchmark, a new build), the queue leaves this PC's graphics card
+      alone: jobs for Strata and Lemonade turns wait, and everyone who sends a job sees why. Jobs that can run
+      elsewhere carry on. The same switch: <code>model-router batch maintenance on|off</code>.</p>
+    <div id="maint-body"></div>
+    <p class="side" id="maint-note" role="status"></p>
+  </section>
   <ul class="notices srvlist" id="srvlist"></ul>
 </main>
 <main id="v-hooks" class="single" hidden>
@@ -2152,6 +2180,8 @@ function renderServers() {
     cls += " down"; state = "not connected";
   } else if (hub && hub.busy) {
     cls += " busy"; state = "in use";
+  } else if (data.maintenance) {           // someone is working on it: the queue leaves it alone
+    cls += " busy"; state = "maintenance";
   } else if (using.length) {
     cls += " busy"; state = "In use by " + using.map(q => shortWho(q.who)).join(", ");
     extra.push(secs(Math.max(...using.map(q => q.seconds || 0))));
@@ -3080,7 +3110,7 @@ function renderAll(force) {
   showCurrentTab();
   renderServers();
   if (tipFor && !tipFor.isConnected) hideTip();   // its element was redrawn
-  if (view === "queue") { renderLemonReady(); renderToday(); renderTabs(); renderJobs(force); renderSide(); }
+  if (view === "queue") { renderMaintQueue(); renderLemonReady(); renderToday(); renderTabs(); renderJobs(force); renderSide(); }
   else if (view === "stats") renderStats();
   else if (view === "notices") renderNotices();
   else if (view === "server-list") renderServerList();
@@ -3661,7 +3691,54 @@ function renderNoticeBadge() {
 }
 let noticesMarked = "";
 const gb = (b) => (b / 2 ** 30).toFixed(b < 10 * 2 ** 30 ? 1 : 0);      // bytes as GB, for readings
+function maintLine(m) {
+  const clock = (t) => new Date(t * 1000).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"});
+  return [el("b", {text: "Strata in maintenance"}), " by " + m.by + (m.reason ? ": " + m.reason : "") + ", since " + clock(m.since) +
+    " (" + secs(serverNow() - m.since) + ")" + (m.until ? ", ends " + clock(m.until) : "") +
+    ". Jobs for Strata and Lemonade turns wait; other lanes carry on."];
+}
+let maintBusy = false;
+async function maintSave(body) {
+  maintBusy = true; const note = $("maint-note"); if (note) note.textContent = "Saving…";
+  try {
+    const r = await fetch("/api/settings", {method: "POST", headers: {"Content-Type": "application/json", "X-Batch-Dashboard": "1"},
+      body: JSON.stringify(Object.assign({action: "maintenance"}, body))});
+    if (r.status === 401 || r.status === 403) { location.href = "/login"; return; }
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.error || r.status);
+    if (note) note.textContent = d.maintenance ? "Maintenance is on." : "Maintenance is off: held jobs start in their usual order.";
+  } catch (e) { if (note) note.textContent = "Not saved: " + e.message; else actionError("Couldn't change maintenance: " + e.message); }
+  finally { maintBusy = false; refresh(); }
+}
+function renderMaintQueue() {
+  // The Queue page says it first: why jobs for Strata aren't starting.
+  const box = $("maint-q"), m = data.maintenance;
+  box.hidden = !m;
+  if (!m) { box.replaceChildren(); return; }
+  box.replaceChildren(el("p", {}, ...maintLine(m)),
+    el("button", {class: "btn", type: "button", "data-k": "maint-end-q", text: "End maintenance", onclick: () => maintSave({on: false})}));
+}
+function renderMaintSet() {
+  const box = $("maint-set"), body = $("maint-body"), m = data.maintenance;
+  box.hidden = m === null || m === undefined;          // the hub: there is no Strata of its own
+  if (box.hidden || maintBusy || box.contains(document.activeElement)) return;   // don't redraw under typing
+  if (m) {
+    body.replaceChildren(el("p", {class: "side"}, ...maintLine(m)),
+      el("div", {class: "maint-row"}, el("button", {class: "btn primary", type: "button", "data-k": "maint-end", text: "End maintenance",
+        onclick: () => maintSave({on: false})})));
+    return;
+  }
+  const reason = el("input", {type: "text", id: "maint-reason", maxlength: "200", "data-k": "maint-reason",
+    placeholder: "What you're doing, e.g. benchmarking two builds", "aria-label": "Reason", "aria-describedby": "maint-about"});
+  const len = el("select", {id: "maint-len", "data-k": "maint-len", "aria-label": "How long"},
+    ...[["", "Until I end it"], ["30", "30 min"], ["60", "1 hour"], ["120", "2 hours"], ["240", "4 hours"]]
+      .map(([v, t]) => el("option", {value: v, text: t})));
+  body.replaceChildren(el("div", {class: "maint-row"}, reason, len,
+    el("button", {class: "btn", type: "button", "data-k": "maint-start", text: "Start maintenance",
+      onclick: () => maintSave({on: true, reason: reason.value.trim(), minutes: len.value ? parseInt(len.value, 10) : null})})));
+}
 function renderServerList() {
+  renderMaintSet();
   // The Servers page (#173): one card per node, with its status and the servers it hosts.
   const list = $("srvlist"); list.replaceChildren();
   const nodes = data.servers_page || [];
@@ -3670,7 +3747,8 @@ function renderServerList() {
     // Strata is shared: someone else may be using it while the queue runs nothing there.
     const using = n.kind === "pc" && data.gate ? data.gate.now.filter(q => q.doing === "using" && kindOf(q) !== "batch")
       .map(q => shortWho(q.who)) : [];             // the queue's own Strata job is counted as running, not as someone else
-    const other = using.length ? "Strata in use by " + using.join(", ") : n.strata_busy ? "Strata in use" : "";
+    const other = n.kind === "pc" && data.maintenance ? "Strata in maintenance"
+      : using.length ? "Strata in use by " + using.join(", ") : n.strata_busy ? "Strata in use" : "";
     const status = [state, n.seen && n.connected !== true ? "last seen " + ago(n.seen) : "",
       n.connected !== false && !n.off ? (n.running ? n.running + (n.running > 1 ? " jobs" : " job") + " running" : other ? "" : "idle") : "", other];
     const r = n.readings, read = [];

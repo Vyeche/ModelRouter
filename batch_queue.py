@@ -116,6 +116,64 @@ def jobs_dir():
     return d
 
 
+# ---------------------------------------------------------------- Strata maintenance (#206) ----
+# While someone works on Strata (a benchmark, a new build), one switch makes the queue leave this PC's graphics card
+# alone: jobs for Strata and the queue's Lemonade turns wait, with the reason shown; everything that can run
+# elsewhere carries on. Kept as a small file other tools can read: {"by", "reason", "since", "until"}.
+
+def _maint_path():
+    return os.path.join(jobs_dir(), "strata-maintenance.json")
+
+
+def strata_maintenance(now=None):
+    """The maintenance record while Strata is in maintenance, else None. A passed "until" counts as off."""
+    try:
+        with open(_maint_path()) as f:
+            m = json.load(f)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(m, dict) or not isinstance(m.get("since"), (int, float)):
+        return None
+    until = m.get("until")
+    if isinstance(until, (int, float)) and (now or time.time()) >= until:
+        return None
+    return {"by": str(m.get("by") or "someone")[:80], "reason": str(m.get("reason") or "")[:200],
+            "since": m["since"], "until": until if isinstance(until, (int, float)) else None}
+
+
+def set_strata_maintenance(on, by, reason=None, minutes=None):
+    """Turn Strata maintenance on (with who, why and an optional length in minutes) or off. Returns the record,
+    or None once it is off. Turning it off wakes the dispatcher, so the jobs it held start in their usual order."""
+    if not on:
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(_maint_path())
+        with contextlib.suppress(Exception):
+            ensure_dispatcher()
+        return None
+    if minutes is not None and (isinstance(minutes, bool) or not isinstance(minutes, int) or not 1 <= minutes <= 7 * 1440):
+        raise ValueError("minutes must be a whole number from 1 to 10080 (a week), or left out")
+    now = time.time()
+    m = {"by": str(by or "someone")[:80], "reason": str(reason or "").strip()[:200], "since": now,
+         "until": now + minutes * 60 if minutes else None}
+    fd, tmp = tempfile.mkstemp(dir=jobs_dir(), suffix=".tmp")
+    with os.fdopen(fd, "w") as f:
+        json.dump(m, f)
+    os.replace(tmp, _maint_path())
+    return m
+
+
+def maint_text(m=None):
+    """One line for replies, the queue list and the page: "Strata in maintenance (by WHO, reason, since 11:20)"."""
+    m = m if m is not None else strata_maintenance()
+    if not m:
+        return ""
+    clock = lambda t: time.strftime("%H:%M", time.localtime(t))
+    parts = ["by " + m["by"]] + ([m["reason"]] if m.get("reason") else []) + ["since " + clock(m["since"])]
+    if m.get("until"):
+        parts.append("until " + clock(m["until"]))
+    return "Strata in maintenance (" + ", ".join(parts) + "): jobs for Strata and Lemonade turns wait"
+
+
 def _path(job_id):
     if not ID.fullmatch(str(job_id)):           # fullmatch: no trailing newline gets past "$"
         raise ValueError("job id must be 12 hex characters")
@@ -192,6 +250,8 @@ def given_refusal(job, where, own, hub):
         return "reviews never run on a local model"
     if where in ("strata", "lemonade") and not own.get("pc"):
         return "this PC's lane is off here"
+    if where in ("strata", "lemonade") and strata_maintenance():
+        return maint_text()
     if where == "provider" and not own.get("spare"):
         return "Spare servers is off here"
     return None
@@ -287,6 +347,9 @@ def run_given_turn(payload, out, own_process=False, box=None):
         return None
     if os.path.exists(_marker_path()):
         refuse(attempts, "a Lemonade turn here hasn't put Strata back yet")
+        return None
+    if strata_maintenance():
+        refuse(attempts, maint_text())
         return None
     current = [None]
 
@@ -1874,7 +1937,10 @@ def waiting_for(job, policy, qs=None, short=False, provs=None):
                          + ("; else Strata or the Ollama box answers it" if not strata and not nas
                             and (job.get("fallback") or job.get("guessed_chat")) else ""))
         what = " ".join(parts)
-    if not qs["pc"]:
+    maint = maint_text()
+    if maint:
+        what += "; " + maint
+    elif not qs["pc"]:
         what += " (this PC is turned off in the queue's settings)"
     what += provider_wait_text(job, provs, qs.get("spare"))
     if job.get("cloud_ok") and not job.get("images"):
@@ -2302,6 +2368,8 @@ def dispatch(pc=None):
         pc.tidy()
         policy = _policy()
         qs = queue_settings()
+        if qs["pc"] and strata_maintenance():
+            qs = dict(qs, pc=False)          # this pass only: the saved setting stays as it is
         lcache = {}
         if time.time() - _field_written[0] > FIELD_STATS_S:      # for AI Model Lab, when the connection is on
             _field_written[0] = time.time()
@@ -2665,7 +2733,7 @@ def redo_route(job, qs, policy):
         isinstance(models.get(k), dict) and models[k].get("server") in ("strata", "lemonade") for k in keys)
     # fits can name the Ollama box's own model: that is the helper itself, not another route
     if job.get("fits") is None or here(job.get("fits")) or here(job.get("fallback")):
-        return "pc" if qs.get("pc") else None
+        return "pc" if qs.get("pc") and not strata_maintenance() else None
     return "cloud" if (job.get("cloud_ok") and not job.get("images") and not qs.get("local_only") and cloud_cap(qs)
                        and cloud_models(job.get("task"), policy, qs, job)) else None
 
@@ -2679,7 +2747,7 @@ def look_over(job_id, asked, job, answer, ran_on):
     if not qs.get("second_look") or asked.get("draft"):
         return None
     found = answer_checks(asked, answer)
-    verdict = second_look(job, answer) if qs.get("pc") else None
+    verdict = second_look(job, answer) if qs.get("pc") and not strata_maintenance() else None
     if not found and not verdict:
         return None
     look = {"checks": found, "verdict": (verdict or {}).get("verdict"), "why": (verdict or {}).get("why"), "at": time.time()}
@@ -4392,6 +4460,8 @@ def lemonade_turn(key, wait=True):
                     tried = set()
                     while time.time() < stop_at:
                         now = time.time()
+                        if strata_maintenance():           # switched on meanwhile: finish, take no more jobs
+                            break
                         qs = queue_settings()
                         nxt = [j for j in sorted((local_view(x, policy, qs) for x in all_jobs()), key=order_of)
                                if j.get("status") == "waiting" and key in (j.get("fits") or {}) and j["id"] not in tried
@@ -4509,7 +4579,7 @@ def queue_text(who=None):
     cleanup()
     ensure_dispatcher()
     jobs = [j for j in all_jobs() if not who or j.get("who") == who]
-    strata = strata_now()
+    strata = "\n".join(x for x in (maint_text(), strata_now()) if x)
     if not jobs:
         return "\n".join(x for x in ("No batch jobs.", strata, provider_room()) if x)
     out = [strata] if strata else []
@@ -4595,6 +4665,10 @@ def main(argv=None):
     rt.add_argument("rating", type=int)
     rt.add_argument("--reason", help="one or more, joined with commas: " + ", ".join(RATING_REASONS))
     sub.add_parser("field-stats", help="how each model did on real jobs, as JSON (what AI Model Lab reads)")
+    mt = sub.add_parser("maintenance", help="Strata maintenance: jobs for Strata and Lemonade turns wait while it's on")
+    mt.add_argument("state", choices=("on", "off", "status"))
+    mt.add_argument("--reason", help="what is being done, shown to everyone who sends a job")
+    mt.add_argument("--for", dest="minutes", type=int, metavar="MINUTES", help="end on its own after this many minutes")
     mv = sub.add_parser("move", help="reorder a waiting job")
     mv.add_argument("id")
     mv.add_argument("where", choices=("top", "up", "down", "bottom"))
@@ -4665,6 +4739,12 @@ def main(argv=None):
             return 0
         if a.cmd == "field-stats":
             print(json.dumps(field_stats(), indent=1))
+            return 0
+        if a.cmd == "maintenance":
+            if a.state != "status":
+                set_strata_maintenance(a.state == "on", os.environ.get("MODEL_ROUTER_WHO") or "terminal",
+                                       a.reason, a.minutes)
+            print(maint_text() or "Strata isn't in maintenance.")
             return 0
         print(queue_text(a.who))
         return 0
