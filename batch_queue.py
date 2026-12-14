@@ -1322,6 +1322,7 @@ def undo_setting(entry_id):
 def _change_settings(changes):
     s = queue_settings()
     for k, v in changes.items():
+        # Whole numbers only: 3.0 would be stored, then read back as the default.
         if k == "cloud_parallel":
             if isinstance(v, bool) or not isinstance(v, int) or not 0 <= v <= CLOUD_MAX:
                 raise ValueError(f"cloud jobs at once must be a whole number from 0 to {CLOUD_MAX}")
@@ -1346,8 +1347,8 @@ def _change_settings(changes):
             v = merged
         elif k == "models":
             # Cloud models added on the Settings page, beside config.json's. Each runs like one listed there.
-            if not isinstance(v, list) or len(v) > MODELS_MAX or len(set(v)) != len(v) \
-                    or not all(model_id_ok(x) for x in v):
+            if not isinstance(v, list) or len(v) > MODELS_MAX or not all(model_id_ok(x) for x in v) \
+                    or len(set(v)) != len(v):           # check each first: [[]] or [{}] can't go in a set
                 raise ValueError("a cloud model is written provider/model, e.g. nvidia/vendor/model-name")
             if not all(cloud_provider_ok(x) for x in v):
                 raise ValueError("an added model must be a cloud one: " + ", ".join(CLOUD_PROVIDERS))
@@ -1368,7 +1369,7 @@ def _change_settings(changes):
                 merged[t] = [{"model": e["model"], "on": e["on"]} for e in c]
             v = merged
         elif k == "cloud_rounds":
-            if isinstance(v, bool) or v not in CLOUD_ROUNDS:
+            if isinstance(v, bool) or not isinstance(v, int) or v not in CLOUD_ROUNDS:
                 raise ValueError("cloud retries must be one of " + ", ".join("no limit" if r == 0 else str(r) for r in CLOUD_ROUNDS))
         elif k == "cloud_ctx":
             # From a cloud card on the Settings page: {model: tokens}; null forgets what was set (learned sizes stay).
@@ -1393,23 +1394,23 @@ def _change_settings(changes):
                                  + " must be a list from: " + ", ".join(allowed))
             v = [x for x in allowed if x in v]
         elif k == "remind_ask_every":
-            if isinstance(v, bool) or v not in mr.ASK_EVERYS:
+            if isinstance(v, bool) or not isinstance(v, int) or v not in mr.ASK_EVERYS:
                 raise ValueError("the check-in must be off (0) or every " + ", ".join(str(n) for n in mr.ASK_EVERYS[1:])
                                  + " messages")
         elif k == "remind_every":
-            if isinstance(v, bool) or v not in mr.REMIND_EVERYS:
+            if isinstance(v, bool) or not isinstance(v, int) or v not in mr.REMIND_EVERYS:
                 raise ValueError("the time between reminders must be one of " + ", ".join(
                     f"{n // 60} min" for n in mr.REMIND_EVERYS))
         elif k == "cloud_spill":
-            if isinstance(v, bool) or v not in CLOUD_SPILLS:
+            if isinstance(v, bool) or not isinstance(v, int) or v not in CLOUD_SPILLS:
                 raise ValueError("going to the cloud sooner takes one of " + ", ".join(
                     "never" if n == 0 else f"{n} jobs ahead" for n in CLOUD_SPILLS))
         elif k == "cloud_after":
-            if isinstance(v, bool) or v not in CLOUD_AFTERS:
+            if isinstance(v, bool) or not isinstance(v, int) or v not in CLOUD_AFTERS:
                 raise ValueError("the wait before the cloud must be one of " + ", ".join(
                     "no wait" if a == 0 else f"{a // 60} min" for a in CLOUD_AFTERS))
         elif k == "cloud_wait":
-            if isinstance(v, bool) or v not in CLOUD_WAITS:
+            if isinstance(v, bool) or not isinstance(v, int) or v not in CLOUD_WAITS:
                 raise ValueError("the wait per cloud model must be one of " + ", ".join(f"{w // 60} min" for w in CLOUD_WAITS))
         else:
             raise ValueError(f"unknown setting: {k}")

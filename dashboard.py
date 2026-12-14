@@ -277,6 +277,10 @@ def read_nudges():
         except ValueError:
             continue
         if isinstance(n, dict) and isinstance(n.get("t"), (int, float)) and isinstance(n.get("who"), str):
+            if not isinstance(n.get("agent"), str):     # a damaged or hand-edited line: keep the count, drop the odd value
+                n.pop("agent", None)
+            if not isinstance(n.get("kind"), str):
+                n.pop("kind", None)
             out.append(n)
     return out
 
@@ -341,12 +345,12 @@ def stats_for(recs, now, nudges=()):
             "nudged_agent": _mix(ns, lambda n: AGENT_NAMES.get(n.get("agent"), "not recorded")),
             "by_server": _mix(done, _where_ran),
             "buckets": _buckets(rs, now, span, out["since"]),
-            "marks": _marks_in(rs, len(done)),
+            "marks": _marks_in(rs, len(done), len(rs)),
         }
     return out
 
 
-def _marks_in(rs, done):
+def _marks_in(rs, done, finished=None):
     """The chats' marks among these jobs, for the Stats page: how many, the average, how they split into good,
     mixed and poor, the reasons given, and the most-marked models by kind of job."""
     rated = [r for r in rs if isinstance(r.get("rating"), int) and not isinstance(r.get("rating"), bool)
@@ -363,7 +367,7 @@ def _marks_in(rs, done):
     models = [{"server": k[0], "model": k[1], "task": k[2], "rated": len(v), "avg": round(sum(v) / len(v), 1)}
               for k, v in groups.items()]
     models.sort(key=lambda m: (-m["rated"], str(m["model"])))
-    return {"rated": len(rated), "done": done,
+    return {"rated": len(rated), "done": done, "finished": len(rs) if finished is None else finished,
             "avg": round(sum(r["rating"] for r in rated) / len(rated), 1) if rated else None,
             "bands": [["Good (8 to 10)", sum(r["rating"] >= 8 for r in rated)],
                       ["Mixed (5 to 7)", sum(5 <= r["rating"] <= 7 for r in rated)],
@@ -846,7 +850,7 @@ def state():
         "batch_rule": policy.get("batch_rule", ""),
         "jobs": out_jobs,
         "waiting_count": len(waiting),
-        "stats": stats(),
+        "stats": _safe(stats, {}),
     }
 
 
@@ -973,6 +977,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, json.dumps({"id": job["id"], "status": job["status"]}))
         except ValueError as e:
             return self._send(400, json.dumps({"error": str(e)}))
+        except (TypeError, KeyError, AttributeError):  # an odd shape a check didn't foresee: refuse it, don't drop the line
+            return self._send(400, json.dumps({"error": "that request isn't shaped the way this page sends it"}))
 
 
 def make_server(addr, port, hosts, local, tok, public=None):
@@ -1425,7 +1431,9 @@ pre .nh.first { margin-top: 0; }
 .rm-agents label { display: flex; gap: 8px; align-items: center; min-height: 36px; font-size: .86rem; cursor: pointer; }
 .rm-list input, .rm-agents input { accent-color: var(--accent); width: 18px; height: 18px; flex: none; margin: 1px 0 0; }
 .rm-every { margin-top: 14px; }
-.rm-ask-note { display: block; font-weight: 400; margin-top: 2px; }
+#set-ask { margin-bottom: 16px; }
+#v-hooks p.side { max-width: 78ch; }   /* a readable line length on wide screens */
+.nw { white-space: nowrap; }
 .set-foot { display: flex; gap: 12px; align-items: center; margin-top: 14px; flex-wrap: wrap; }
 .flow { list-style: none; margin: 16px 0 0; padding: 0; display: flex; flex-wrap: wrap; align-items: center; row-gap: 14px; }
 .flow .node { border: 1px dashed var(--line-2); border-radius: 10px; padding: 10px 12px; display: grid; gap: 2px; max-width: 200px; font-size: .86rem; }
@@ -1618,7 +1626,7 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
 .today { margin: 0 0 14px; font-size: .86rem; color: var(--muted); }
 .today b { color: var(--text); font-weight: 500; font-variant-numeric: tabular-nums; }
 .today a { color: var(--accent-text); text-underline-offset: 3px; text-decoration-color: rgba(255,165,61,.35); }
-.foot { margin: 18px 0 0; font-size: .82rem; color: var(--faint); max-width: 90ch; }
+.foot { margin: 18px 0 0; font-size: .82rem; color: var(--faint); max-width: 72ch; }
 .foot a, .help a { color: var(--accent-text); text-underline-offset: 3px; }
 
 /* ---- stats */
@@ -1630,16 +1638,18 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
 .range button[aria-pressed="true"] { background: var(--panel-2); color: var(--text); box-shadow: inset 0 -2px 0 var(--accent); }
 .kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border: 1px solid var(--line); border-radius: var(--radius);
   background: var(--panel); overflow: hidden; }
-.kpi { padding: 14px 16px 12px; border-left: 1px solid var(--line); min-width: 0; }
+.kpi { padding: 14px 16px 12px; border-left: 1px solid var(--line); min-width: 0; display: flex; flex-direction: column; }
 .kpi:first-child { border-left: 0; }
 .kpi .lbl, .mini .lbl { font-size: .8rem; color: var(--muted); display: flex; align-items: center; gap: 4px; }
 .kpi .val { margin-top: 4px; font-size: 1.6rem; font-weight: 600; letter-spacing: -.01em; font-variant-numeric: tabular-nums; line-height: 1.2; }
 .kpi .val.bad, .mini .val.bad { color: var(--bad); }
 .kpi .val.warn, .mini .val.warn { color: var(--switch); }
 .kpi .det { font-size: .78rem; color: var(--faint); margin-top: 2px; font-variant-numeric: tabular-nums; }
-.kpi svg.spark { display: block; width: 100%; height: 30px; margin-top: 8px; overflow: visible; }
+.kpi .det + svg.spark { margin-top: auto; }   /* sparklines line up across a row even when a note wraps */
+.kpi svg.spark { display: block; flex: none; width: 100%; height: 30px; overflow: visible; }
+.kpi .det { margin-bottom: 8px; }
 .spark path.area { fill: var(--accent-soft); } .spark path.line { fill: none; stroke: var(--accent); stroke-width: 1.5; vector-effect: non-scaling-stroke; }
-.minis { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); margin-top: 12px; border: 1px solid var(--line);
+.minis { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); margin-top: 12px; border: 1px solid var(--line);
   border-radius: var(--radius); background: var(--panel); overflow: hidden; }
 .mini { padding: 10px 14px; border-left: 1px solid var(--line); min-width: 0; }
 .mini:first-child { border-left: 0; }
@@ -1677,7 +1687,8 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
 .c3 { background: var(--ok); } .c4 { background: var(--accent); } .c5 { background: var(--faint); }
 @media (max-width: 960px) { .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } .kpi:nth-child(3) { border-left: 0; }
   .kpi:nth-child(n+3) { border-top: 1px solid var(--line); } .minis { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-  .mini:nth-child(4) { border-left: 0; } .mini:nth-child(n+4) { border-top: 1px solid var(--line); } .st-grid { grid-template-columns: minmax(0, 1fr); } }
+  .mini:nth-child(4) { border-left: 0; } .mini:nth-child(n+4) { border-top: 1px solid var(--line); }
+  .mini:nth-child(3n+1):last-child { grid-column: 1 / -1; } .st-grid { grid-template-columns: minmax(0, 1fr); } }
 
 /* ---- help */
 .help .lead { max-width: 75ch; margin: 6px 0 18px; color: var(--muted); }
@@ -1710,6 +1721,7 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
   box-shadow: 0 6px 20px rgba(0,0,0,.45); opacity: 0; transform: translateY(2px); transition: opacity .12s ease-out, transform .12s ease-out; }
 #tip.show { opacity: 1; transform: none; }
 @media (max-width: 640px) { .views a { padding: 4px 9px; min-height: 44px; display: inline-flex; align-items: center; }
+  #rm-every, #rm-ask { min-height: 44px; } .rm-agents label { min-height: 44px; }
   .lonly { min-height: 44px; }
   .tab, .range button, .filter select, .filter input, .linkish, .filters .link, .empty .link { min-height: 44px; }
   .linkish, .filters .link, .empty .link { display: inline-flex; align-items: center; }
@@ -1721,7 +1733,8 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
   .filters.shut .filter:not(.search) { display: none; }
   .kpi .val { font-size: 1.3rem; }
   .minis { grid-template-columns: repeat(2, minmax(0, 1fr)); } .mini:nth-child(4) { border-left: 1px solid var(--line); }
-  .mini:nth-child(odd) { border-left: 0; } .mini:nth-child(n+3) { border-top: 1px solid var(--line); } }
+  .mini:nth-child(odd) { border-left: 0; } .mini:nth-child(n+3) { border-top: 1px solid var(--line); }
+  .mini:last-child { grid-column: auto; } .mini:nth-child(odd):last-child { grid-column: 1 / -1; } }
 </style>
 </head>
 <body>
@@ -1850,6 +1863,14 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
       reminders.</p></div></div>
   <p class="side" id="hooks-hub" hidden>Reminders follow each machine's own settings, so they are chosen on the GPU PC's own
     dashboard, not on the hub's.</p>
+  <section class="box" id="set-ask" hidden>
+    <h3 class="h">Ask me first</h3>
+    <p class="side" id="ask-about">Every few messages you send, the agent stops before it starts and asks you whether part of your
+      request should go to the queue as a batch job, then waits for your answer. Claude Code, Codex and <span class="nw">oh-my-pi</span>.</p>
+    <div class="set-row rm-every"><label for="rm-ask"><b>Ask every</b></label>
+      <select id="rm-ask" data-k="rm-ask" aria-describedby="ask-about"></select></div>
+    <p class="side" id="ask-note" role="status"></p>
+  </section>
   <section class="box" id="set-remind" hidden>
     <h3 class="h">Reminders</h3>
     <p class="side">Tick the moments that should get a reminder: the first four are on by default, the rest are
@@ -1860,10 +1881,6 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
     <fieldset class="rm-set"><legend>Agents to remind</legend><div class="rm-agents" id="rm-agents"></div></fieldset>
     <div class="set-row rm-every"><label for="rm-every"><b>At most one reminder per chat every</b></label>
       <select id="rm-every" data-k="rm-every"></select></div>
-    <div class="set-row rm-every"><label for="rm-ask"><b>Ask me about batch jobs every</b>
-      <span class="side rm-ask-note">The agent asks you, before it starts, whether part of your request should go to the queue,
-      and waits for your answer (Claude Code and oh-my-pi)</span></label>
-      <select id="rm-ask" data-k="rm-ask"></select></div>
     <p class="side" id="rm-note" role="status"></p>
   </section>
 </main>
@@ -2964,6 +2981,7 @@ function renderAll(force) {
   $("nav-hooks").hidden = !(data && data.remind_choices);      // the hub's dashboard: reminders are chosen on each machine
   for (const a of document.querySelectorAll(".views a"))
     if (a.dataset.view === view) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
+  showCurrentTab();
   renderServers();
   if (tipFor && !tipFor.isConnected) hideTip();   // its element was redrawn
   if (view === "queue") { renderLemonReady(); renderToday(); renderTabs(); renderJobs(force); renderSide(); }
@@ -3329,25 +3347,42 @@ async function undoChange(e) {
 // Saves go one after another, each sending the boxes ticked on screen when it runs: the page isn't redrawn while a
 // box has focus, so a list remembered from the last drawing would undo the tick before it.
 let remindQueue = Promise.resolve();
+// While saves are on their way the boxes on screen are the truth: a redraw from older data would undo a tick, and
+// the next save reads the screen. After a failed save the page redraws from what the server holds.
+let remindPending = 0, remindForce = false;
 const remindTicked = (prefix, keys) => keys.filter(k => { const b = $(prefix + k); return b && b.checked; });
-function remindSave(body, what) {
-  remindQueue = remindQueue.then(() => remindSend(typeof body === "function" ? body() : body, what));
+function remindSave(body, what, note = "rm-note") {
+  remindPending++;
+  remindQueue = remindQueue.then(() => remindSend(typeof body === "function" ? body() : body, what, note))
+    .finally(() => { if (--remindPending === 0 && remindForce) refresh(); });
 }
-function remindSend(body, what) {
-  $("rm-note").textContent = "Saving…";
+function remindSend(body, what, note) {
+  $(note).textContent = "Saving…";
   return fetch("/api/settings", {method: "POST", headers: {"Content-Type": "application/json", "X-Batch-Dashboard": "1"},
     body: JSON.stringify(body)}).then(async (r) => {
     if (r.status === 401 || r.status === 403) { location.href = "/login"; return; }
     if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.status);
-    $("rm-note").textContent = "Saved: " + what + ". Agents use it from their next tool call.";
+    $(note).textContent = "Saved: " + what + (note === "ask-note" ? ". Agents use it from your next message."
+      : ". Agents use it from their next tool call.");
     await refresh();
-  }).catch((e) => { $("rm-note").textContent = ""; actionError("Couldn't save the reminder setting: " + e.message); });
+  }).catch((e) => { remindForce = true; $(note).textContent = "Not saved: the boxes show what is saved now."; actionError("Couldn't save the reminder setting: " + e.message); });
+}
+function showCurrentTab() {
+  // On a phone the menu scrolls sideways: bring the open page's tab into view without moving the page itself.
+  const nav = document.querySelector(".views"), a = nav && nav.querySelector('[aria-current="page"]');
+  if (!a || nav.scrollWidth <= nav.clientWidth) return;
+  const n = nav.getBoundingClientRect(), r = a.getBoundingClientRect();
+  const left = r.left - n.left + nav.scrollLeft, right = left + r.width;
+  if (left < nav.scrollLeft) nav.scrollLeft = Math.max(0, left - 8);
+  else if (right > nav.scrollLeft + nav.clientWidth) nav.scrollLeft = right - nav.clientWidth + 8;
 }
 function renderRemind() {
-  const rc = data.remind_choices, sec = $("set-remind");
-  sec.hidden = !rc;
+  const rc = data.remind_choices, sec = $("set-remind"), ask = $("set-ask");
+  sec.hidden = ask.hidden = !rc;
   $("hooks-hub").hidden = !!rc;
-  if (!rc || sec.contains(document.activeElement)) return;     // keep focus where it is while someone is using it
+  if (!rc) return;
+  if (!remindForce && (remindPending || sec.contains(document.activeElement) || ask.contains(document.activeElement))) return;
+  remindForce = false;                                         // (focus: keep it where it is while someone is using it)
   const on = data.settings.remind_on || [], agents = data.settings.remind_agents || [];
   const ready = rc.ready || {}, JOB = {code: "code", long: "long logs", chat: "short drafts", agent: "agent work"};
   const box = (t) => {
@@ -3483,7 +3518,7 @@ function renderFlow() {
 $("add-form").addEventListener("submit", addModel);
 $("rounds").addEventListener("change", (ev) => saveSettings({cloud_rounds: Number(ev.target.value)}, "cloud retries"));
 $("rm-ask").addEventListener("change", (ev) => remindSave({remind_ask_every: Number(ev.target.value)},
-  ev.target.value === "0" ? "check-in off" : "a check-in every " + ev.target.selectedOptions[0].text));
+  ev.target.value === "0" ? "asking off" : "asking every " + ev.target.selectedOptions[0].text, "ask-note"));
 $("rm-every").addEventListener("change", (ev) => remindSave({remind_every: Number(ev.target.value)},
   "a reminder at most every " + ev.target.selectedOptions[0].text));
 $("spread").addEventListener("change", (ev) => saveSettings({cloud_spread: ev.target.checked}, "spread across idle providers " + (ev.target.checked ? "on" : "off")));
@@ -3702,7 +3737,7 @@ function renderStats() {
   mix(w.by_who || [], $("mix-who")); mix(w.nudged || [], $("mix-nudge")); mix(w.nudged_agent || [], $("mix-nudge-agent")); mix((w.by_server || []).map(([k, n]) => [SERVER[k] || k, n]), $("mix-srv"));
   // marks: what the chats that sent the jobs said about the answers
   const M = w.marks || {rated: 0, bands: [], reasons: [], models: []};
-  $("mk-sub").textContent = M.rated ? M.rated + " of " + (M.done || 0) + " done jobs marked · average " + Number(M.avg).toFixed(1) + " of 10"
+  $("mk-sub").textContent = M.rated ? M.rated + " of " + (M.finished || M.done || 0) + " finished jobs marked · average " + Number(M.avg).toFixed(1) + " of 10"
     : "No answers marked in this range. A chat marks an answer with the rate tool once it has checked it.";
   $("mk-grid").hidden = !M.rated;
   if (M.rated) {

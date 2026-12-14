@@ -37,16 +37,16 @@ class Nudge(unittest.TestCase):
         for name in ("Agent", "Task", "task", "spawn_agent"):
             self.assertEqual(self.kind(name, {}), "agent", name)
         self.assertEqual(mr.nudge_kind({"toolCall": {"name": "invoke_subagent", "args": {}}}), "agent")
-        self.assertEqual(self.kind("Write", {"file_path": "/p/docs/GUIDE.md", "content": "hi"}), "doc")
-        self.assertEqual(self.kind("write", {"path": "/p/notes.txt", "content": "hi"}), "doc")
-        self.assertEqual(mr.nudge_kind({"toolCall": {"name": "write_file", "args": {"Path": "/p/a.md", "Content": "x"}}}),
+        self.assertEqual(self.kind("Write", {"file_path": "/p/docs/GUIDE.md", "content": DOC}), "doc")
+        self.assertEqual(self.kind("write", {"path": "/p/notes.txt", "content": DOC}), "doc")
+        self.assertEqual(mr.nudge_kind({"toolCall": {"name": "write_file", "args": {"Path": "/p/a.md", "Content": DOC}}}),
                          "doc")
         self.assertEqual(self.kind("Edit", {"file_path": "/p/README.md", "new_string": DOC}), "doc_edit")
         self.assertEqual(self.kind("WebFetch", {"url": "https://example.com"}), "page")
         self.assertEqual(self.kind("mcp__searxng__fetch_content", {"url": "https://example.com"}), "page")
         self.assertEqual(self.kind("read", {"path": "https://example.com/x"}), "page")
         # OpenCode's own tool and argument names
-        self.assertEqual(self.kind("write", {"filePath": "/p/docs/A.md", "content": "hi"}), "doc")
+        self.assertEqual(self.kind("write", {"filePath": "/p/docs/A.md", "content": DOC}), "doc")
         self.assertEqual(self.kind("edit", {"filePath": "/p/README.md", "oldString": "a", "newString": DOC}), "doc_edit")
         self.assertIsNone(self.kind("edit", {"filePath": "/p/README.md", "oldString": "a", "newString": "b"}))
         self.assertEqual(self.kind("webfetch", {"url": "https://example.com"}), "page")
@@ -183,7 +183,7 @@ class Nudge(unittest.TestCase):
         for path in ("memory/notes.md", "/p/memory/notes.md", ".claude/plan.md", "/home/x/.claude/a.md"):
             self.assertIsNone(self.kind("Write", {"file_path": path, "content": "hi"}), path)
         for path in ("docs/notes.md", "memory.md", "docs/memory.md"):
-            self.assertEqual(self.kind("Write", {"file_path": path, "content": "hi"}), "doc", path)
+            self.assertEqual(self.kind("Write", {"file_path": path, "content": DOC}), "doc", path)
 
     def test_once_per_session_every_few_minutes_and_recorded_without_content(self):
         ev = {"tool_name": "Agent", "tool_input": {"prompt": "secret plan"}, "session_id": "s1",
@@ -258,6 +258,10 @@ class Nudge(unittest.TestCase):
             self.assertEqual([g is not None for g in got], [False, False, True, False, False, True])
             self.assertIn("ask the user", got[2])
             self.assertIsNone(mr.check_in(msg("a", "/hooks"), now=20, state_dir=self.dir))    # a command: not counted
+            for note in ("<task-notification>\n<task-id>x</task-id>", "<system-reminder>done</system-reminder>",
+                         "[SYSTEM NOTIFICATION - NOT USER INPUT] a task finished"):
+                self.assertIsNone(mr.check_in(msg("a", note), now=20, state_dir=self.dir))   # not the person
+                self.assertEqual(mr.nudge_kinds(msg("a", note + " draft a summary")), [])
             self.assertIsNone(mr.check_in(msg("b"), now=21, state_dir=self.dir))            # each chat counts alone
             for i in range(2):
                 mr.nudge_output(msg("c"), "claude", now=30 + i, state_dir=self.dir)
@@ -267,8 +271,12 @@ class Nudge(unittest.TestCase):
             for i in range(2):                                                   # oh-my-pi gets the plain line
                 mr.nudge_output(msg("o"), "omp", now=45 + i, state_dir=self.dir)
             self.assertEqual(mr.nudge_output(msg("o"), "omp", now=48, state_dir=self.dir), mr.ASK_TEXT)
-            got = [mr.nudge_output(msg("x"), "codex", now=60 + i, state_dir=self.dir) for i in range(3)]
-            self.assertNotIn(mr.ASK_TEXT, "".join(g or "" for g in got))       # Codex: not tried with it yet
+            for i in range(2):                                                   # Codex: the same JSON as Claude Code
+                mr.nudge_output(msg("x"), "codex", now=60 + i, state_dir=self.dir)
+            out = json.loads(mr.nudge_output(msg("x"), "codex", now=63, state_dir=self.dir))
+            self.assertEqual(out["hookSpecificOutput"]["additionalContext"], mr.ASK_TEXT)
+            got = [mr.nudge_output(msg("z"), "opencode", now=70 + i, state_dir=self.dir) for i in range(3)]
+            self.assertNotIn(mr.ASK_TEXT, "".join(g or "" for g in got))       # OpenCode: its hook can't see messages
             bq.set_queue_settings(remind_agents=["codex"])                           # Claude Code not reminded
             self.assertIsNone(mr.check_in(msg("d"), now=50, state_dir=self.dir) or
                               mr.check_in(msg("d"), now=51, state_dir=self.dir) or
@@ -279,6 +287,72 @@ class Nudge(unittest.TestCase):
             bq.set_queue_settings(remind_ask_every=0, remind_agents=list(mr.NUDGE_AGENTS))
         with open(os.path.join(self.dir, "nudges.jsonl")) as f:
             self.assertEqual({json.loads(x)["kind"] for x in f}, {"ask"})
+
+    def test_the_bug_pass_cases(self):
+        sh = lambda c: mr.nudge_kinds({"tool_name": "Bash", "tool_input": {"command": c}})
+        # Only where a command starts: words inside other commands or quotes don't count.
+        for c in ("grep -rn 'make' src/", "echo make sure", "rg pytest docs/", "cd make && ls", "git log --grep make",
+                  "git add-x", 'grep -n "git diff" tests/test_nudge.py', "echo 'git add -A'"):
+            self.assertEqual(sh(c), [], c)
+        for c, want in (("git --no-pager diff --stat", ["commit_msg"]), ("git -C repo diff", ["commit_msg"]),
+                        ("FOO=1 python3 -m pytest -q", ["test_run"]), ("cd x && make", ["test_run"]),
+                        ("sudo make install", ["test_run"]), ("uv run pytest", ["test_run"]),
+                        ("git add -A && python3 -m unittest", ["commit_msg", "test_run"]),
+                        ("pytest -q && git commit -m x", ["test_run"])):      # a short commit no longer hides it
+            self.assertEqual(sh(c), want, c)
+        # A switched-off trigger doesn't hide a switched-on one.
+        import batch_queue as bq
+        try:
+            bq.set_queue_settings(remind_on=["test_run"])
+            ev = {"tool_name": "Bash", "tool_input": {"command": "git add -A && pytest"}, "session_id": "bp1"}
+            orig, mr.loaded_good = mr.loaded_good, lambda task, state=None: True
+            try:
+                self.assertEqual(mr.nudge(ev, now=1, state_dir=self.dir), mr.nudge_text("test_run"))
+            finally:
+                mr.loaded_good = orig
+            bq.set_queue_settings(remind_on=["agent", "code_agent"])
+            sub = {"tool_name": "Agent", "tool_input": {"prompt": "find where the class Foo is documented"},
+                   "session_id": "bp2"}
+            orig, mr.loaded_good = mr.loaded_good, lambda task, state=None: False
+            try:                                     # no good code model: it is still a subagent
+                self.assertEqual(mr.nudge(sub, now=1, state_dir=self.dir), mr.nudge_text("agent"))
+            finally:
+                mr.loaded_good = orig
+            with self.assertRaises(ValueError):
+                bq.set_queue_settings(remind_every=60.0)
+            with self.assertRaises(ValueError):
+                bq.set_queue_settings(remind_ask_every=3.0)
+        finally:
+            bq.set_queue_settings(remind_on=list(mr.REMIND_DEFAULT))
+        # Spacing is checked before asking the model servers anything.
+        calls = []
+        orig, mr.loaded_good = mr.loaded_good, lambda task, state=None: calls.append(task) or True
+        try:
+            bq.set_queue_settings(remind_on=["test_run"])
+            ev = {"tool_name": "Bash", "tool_input": {"command": "pytest"}, "session_id": "bp3"}
+            mr.nudge(ev, now=100, state_dir=self.dir)
+            mr.nudge(ev, now=101, state_dir=self.dir)
+            self.assertEqual(len(calls), 1)
+        finally:
+            mr.loaded_good = orig
+            bq.set_queue_settings(remind_on=list(mr.REMIND_DEFAULT))
+        # Config files and tiny notes aren't docs; multi-edits count only the new text.
+        w = lambda path, text: mr.nudge_kind({"tool_name": "Write", "tool_input": {"file_path": path, "content": text}})
+        for path in ("requirements.txt", "/p/CMakeLists.txt", "robots.txt", "/tmp/x/out.txt", "/p/AGENTS.md",
+                     "LICENSE.txt"):
+            self.assertIsNone(w(path, DOC), path)
+        self.assertIsNone(w("/p/docs/a.md", "short"))
+        self.assertEqual(w("/p/docs/a.md", DOC), "doc")
+        edit = {"tool_name": "Edit", "tool_input": {"file_path": "/p/a.md", "edits": [
+            {"old_string": "o" * 800, "new_string": "n" * 700}]}}
+        self.assertIsNone(mr.nudge_kind(edit))
+        patch = ["apply_patch", "*** Begin Patch\n*** Add File: docs/new.md\n+" + "x" * 50 + "\n*** End Patch"]
+        self.assertEqual(mr.nudge_kind({"tool_name": "apply_patch", "tool_input": {"command": patch}}), "doc")
+        os.environ["MODEL_ROUTER_NUDGE_EVERY"] = "5m"            # a typo falls back instead of silencing everything
+        try:
+            self.assertEqual(mr._nudge_every(None, 300), 300)
+        finally:
+            del os.environ["MODEL_ROUTER_NUDGE_EVERY"]
 
     def test_each_trigger_names_its_own_job(self):
         """A general reminder let agents decide no side job existed; each trigger now names one concrete step,

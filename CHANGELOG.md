@@ -34,7 +34,7 @@ servers, and chats on other machines can use the queue.
   while the loaded model is good at that kind of job. Each reminder names the job to hand over (getting ready to
   commit: send the saved diff and ask for a draft, before writing the message), and asks agents to hand work over
   wherever it saves tokens. The Hooks page can also have the agent ask you every few messages whether part of your
-  request should be a batch job, and wait for your answer (Claude Code and oh-my-pi).
+  request should be a batch job, and wait for your answer (Claude Code, Codex and oh-my-pi).
 
 ### Fixed
 
@@ -45,6 +45,15 @@ servers, and chats on other machines can use the queue.
   and its note reaches the model.
 - **Writing about reviews:** a job that asks for a draft, like a PR description or release notes, is no longer
   refused as a code review just because it mentions reviews. "A review of this PR" now counts as a review.
+- **Fewer false reminders:** shell commands count only where a command starts, so `grep make` or an `echo` that
+  mentions `git diff` no longer reminds; config files like `requirements.txt` and very short new docs don't count as
+  docs. A switched-off trigger no longer hides a switched-on one in the same command, and a reminder that isn't due
+  no longer waits on the model servers. Automatic notices, like a background task finishing, no longer count as
+  your messages for the check-in.
+- **The Hooks page keeps every tick:** a second tick made while the first was saving could be lost, and a failed
+  save left the box showing a setting that wasn't saved. The check-in setting now sits at the top of the page.
+- **The Stats page:** it counted marked jobs against done jobs only ("16 of 15"), and one damaged reminder line
+  could stop the whole dashboard. Settings sent as `3.0` instead of `3` are refused instead of quietly dropped.
 - Cloud models are no longer stopped while they are still answering, and an error is never taken as an answer.
 - A cloud reply that only says "I'll do it" is no longer taken as the answer.
 - Cut-off answers are marked as cut off.
