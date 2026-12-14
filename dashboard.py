@@ -138,6 +138,12 @@ def builtin_servers():
     """The built-in local servers and their addresses, for the Providers list."""
     def host(u):
         return urllib.parse.urlsplit(u).netloc
+    if hub_on():      # the hub never reaches Strata or Lemonade itself: the GPU PC dials in and reports them
+        pc = "Reached through the GPU PC, which dials in and reports its state. Change its address on the PC's own dashboard."
+        return [{"id": "strata", "name": "Strata", "address": "on the GPU PC", "url": "", "edit": False, "note": pc},
+                {"id": "lemonade", "name": "Lemonade", "address": "on the GPU PC", "url": "", "edit": False, "note": pc},
+                {"id": "ollama", "name": "Ollama box", "address": host(mr.OLLAMA), "url": mr.OLLAMA,
+                 "note": "Keeps one model loaded; the hub uses only that one", "edit": True}]
     base = mr.strata_base()
     return [{"id": "strata", "name": "Strata", "address": host(base) if base else "not answering",
              "url": mr.config_str("strata_url") or (base or ""), "edit": True,
@@ -180,6 +186,8 @@ def provider_action(body):
     if not isinstance(body, dict):
         raise ValueError("bad request")
     a = body.get("action")
+    if a in ("strata", "lemonade") and hub_on():
+        raise ValueError("the hub reaches Strata and Lemonade through the GPU PC: change the address on the PC's own dashboard")
     if a == "test":
         if body.get("id") and not body.get("api_key") and not body.get("base_url"):
             ok, ids, why = prov.check_saved(str(body["id"]))
@@ -1454,7 +1462,7 @@ pre .nh.first { margin-top: 0; }
 .dlg form { display: flex; flex-direction: column; max-height: calc(100vh - 50px); max-height: calc(100dvh - 50px); }
 .dlg-head { display: flex; justify-content: space-between; gap: 12px; padding: 18px 20px 6px; }
 .dlg-head h3 { margin: 0 0 2px; font-size: 1.05rem; }
-.icon-x { font-size: 1.1rem; line-height: 1; padding: 2px 9px; }
+.icon-x { font-size: 1.1rem; line-height: 1; padding: 2px 9px; align-self: flex-start; }   /* never stretched to the header's height */
 @media (pointer: coarse) { .icon-x { min-width: 44px; min-height: 44px; } }
 .dlg-body { padding: 8px 20px; overflow: auto; display: grid; gap: 14px; }
 .fld { display: grid; gap: 6px; font-size: .86rem; } .fld .lbl { font-weight: 500; }

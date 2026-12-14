@@ -512,6 +512,42 @@ def chat(p, model, messages, max_tokens, timeout=900, think=None, on_progress=No
     return d
 
 
+def _own_address(host):
+    """True when host is one of this machine's own addresses, other than loopback (binding to it works only here)."""
+    try:
+        ip = ipaddress.ip_address(host.strip("[]"))
+    except ValueError:
+        return False
+    if ip.is_loopback:
+        return False
+    with contextlib.suppress(OSError):
+        with socket.socket(socket.AF_INET6 if ip.version == 6 else socket.AF_INET) as sk:
+            sk.bind((str(ip), 0))
+            return True
+    return False
+
+
+def refused_why(base_url):
+    """What to say when a server refuses the connection. A server often listens only on 127.0.0.1: then this PC's
+    home network or Tailscale address is refused even though the server is running."""
+    try:
+        u = urllib.parse.urlsplit(base_url)
+        host, port = u.hostname or "", u.port
+    except ValueError:
+        host, port = "", None
+    if _own_address(host):
+        loop = urllib.parse.urlunsplit((u.scheme, "127.0.0.1" + (f":{port}" if port else ""), u.path, "", ""))
+        return (f"connection refused: {host} is this PC, and the server isn't listening there. Many servers listen only "
+                f"on this PC itself: try {loop}")
+    with contextlib.suppress(ValueError):
+        ip = ipaddress.ip_address(host.strip("[]"))
+        if not ip.is_loopback and (ip.is_private or ip in ipaddress.ip_network("100.64.0.0/10")):
+            return (f"connection refused at {host}: is the server running, and listening on that address? Many servers "
+                    "listen only on 127.0.0.1 of their own machine, so other machines are turned away (set it to "
+                    "listen on 0.0.0.0 or on that address)")
+    return "connection refused: is it running?"
+
+
 def check(base_url, api_key=None, timeout=6):
     """GET <base>/models: (ok, model ids, why). Same address rules as save; no redirects; at most 1 MB read. why
     never quotes the server's reply (it could echo the key)."""
@@ -531,7 +567,7 @@ def check(base_url, api_key=None, timeout=6):
     except urllib.error.URLError as e:
         r = getattr(e, "reason", None)
         return False, [], (PRIVATE_TARGET if isinstance(r, PrivateTarget)
-                           else "connection refused: is it running?" if isinstance(r, ConnectionRefusedError)
+                           else refused_why(base_url) if isinstance(r, ConnectionRefusedError)
                            else "no answer in time" if "timed out" in str(r) else "can't reach it")
     except (TimeoutError, OSError):
         return False, [], "no answer in time"
