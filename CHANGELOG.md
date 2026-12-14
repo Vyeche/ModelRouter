@@ -29,12 +29,20 @@ servers, and chats on other machines can use the queue.
 - **Reminders for agents:** Claude Code, Codex, Antigravity, oh-my-pi and OpenCode get a short reminder to hand
   side jobs to the queue, and the Stats page shows which agents get reminded. A Hooks page in the
   dashboard's menu chooses what they fire on, from a list of suggestions, which agents get them and how often.
-  Coding triggers (new code or test files, big changes, test runs, commit messages, coding subagents) fire only
-  while the loaded model is good at that kind of job. Each reminder names the job to hand over (for a long commit
-  message: send the saved diff and ask for a draft), and asks agents to hand work over wherever it saves tokens.
+  Coding triggers (a message asking for coding work, new code or test files, big changes, test runs, getting ready
+  to commit, coding subagents) fire only
+  while the loaded model is good at that kind of job. Each reminder names the job to hand over (getting ready to
+  commit: send the saved diff and ask for a draft, before writing the message), and asks agents to hand work over
+  wherever it saves tokens. The Hooks page can also have the agent ask you every few messages whether part of your
+  request should be a batch job, and wait for your answer.
 
 ### Fixed
 
+- **Antigravity's reminders:** its example hooks file wrapped the step-start hook the way Claude Code does, so
+  Antigravity rejected the whole file and never reminded. The hook is now a plain command.
+- **OpenCode's reminders:** OpenCode 2 calls only plugins that register through its new `setup`, so the reminder
+  plugin loaded but never ran, and older versions never passed it the tool's arguments. It now registers both ways,
+  and its note reaches the model.
 - **Writing about reviews:** a job that asks for a draft, like a PR description or release notes, is no longer
   refused as a code review just because it mentions reviews. "A review of this PR" now counts as a review.
 - Cloud models are no longer stopped while they are still answering, and an error is never taken as an answer.

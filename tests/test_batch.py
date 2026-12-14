@@ -2102,7 +2102,7 @@ class Dashboard(unittest.TestCase):
         import batch_queue as bq
         D = {"cloud_parallel": 2, "pc": True, "ollama": True, "codex": False, "opencode": False, "cloud_wait": 300, "chains": {}, "models": [], "local": {}, "cloud_after": bq.CLOUD_AFTER_S, "cloud_spread": True, "cloud_rounds": 3, "cloud_spill": 3, "cloud_ctx": {}, "local_only": False, "spare": False, "learn": True, "second_look": True, "redo": False, "learn_pc": False,
              "remind_on": ["agent", "doc", "doc_edit", "page"],
-             "remind_agents": ["claude", "codex", "agy", "omp", "opencode"], "remind_every": 300}
+             "remind_agents": ["claude", "codex", "agy", "omp", "opencode"], "remind_every": 300, "remind_ask_every": 0}
         self.assertEqual(bq.queue_settings(), D)   # defaults
         with open(os.path.join(bq.jobs_dir(), "settings.json"), "w") as f:
             f.write('{"cloud_parallel": 99, "pc": "no", "ollama": false}')       # odd values fall back

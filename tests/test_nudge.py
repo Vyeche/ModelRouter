@@ -72,7 +72,7 @@ class Nudge(unittest.TestCase):
         self.assertIsNone(self.kind("mcp__claude-in-chrome__computer", {"action": "type", "text": "hello"}))
         ask = {"hook_event_name": "UserPromptSubmit", "session_id": "s"}
         self.assertEqual(mr.nudge_kind(dict(ask, prompt="Can you draft the release notes?")), "prompt")
-        self.assertIsNone(mr.nudge_kind(dict(ask, prompt="fix the failing test in hub.py")))
+        self.assertEqual(mr.nudge_kind(dict(ask, prompt="fix the failing test in hub.py")), "code_ask")  # coding
         self.assertIsNone(mr.nudge_kind(dict(ask, prompt="/ship summarise")))              # a slash command
         self.assertEqual([t[0] for t in mr.REMIND_TRIGGERS], list(mr.REMIND_KEYS))
         self.assertEqual(mr.REMIND_DEFAULT, ("agent", "doc", "doc_edit", "page"))
@@ -92,6 +92,13 @@ class Nudge(unittest.TestCase):
             self.assertEqual(self.kind("Bash", {"command": cmd}), "test_run", cmd)
         self.assertEqual(self.kind("Bash", {"command": "git commit -m '" + "x" * 600 + "'"}), "commit_msg")
         self.assertIsNone(self.kind("Bash", {"command": "git commit -m 'fix typo'"}))
+        # staging, or reading the staged diff, comes before the message is written: the moment it can be handed over
+        for cmd in ("git add -A", "git add src/a.py && git status", "git diff --staged", "git -C x diff --cached --stat",
+                    "git -c user.name=x add .", "git diff", "git diff; cat stats.py"):
+            self.assertEqual(self.kind("Bash", {"command": cmd}), "commit_msg", cmd)
+        for cmd in ("git status", "git log -p", "git commit -F msg.txt", "git worktree add /tmp/x main",
+                    "git remote add origin u", "git submodule add u", "git stash"):
+            self.assertIsNone(self.kind("Bash", {"command": cmd}), cmd)
         self.assertEqual(self.kind("Agent", {"prompt": "Implement the retry in hub.py"}), "code_agent")
         self.assertEqual(self.kind("Agent", {"prompt": "Look up the release notes"}), "agent")
 
@@ -225,6 +232,49 @@ class Nudge(unittest.TestCase):
         with open(os.path.join(self.dir, "nudges.jsonl")) as f:
             self.assertEqual(len(f.readlines()), 1)
 
+    def test_a_message_that_asks_for_text_polish_or_coding_work(self):
+        msg = lambda p: mr.nudge_kind({"hook_event_name": "UserPromptSubmit", "prompt": p})
+        for p in ("polish the blog post", "polish this caption", "copyedit the readme", "draft a post about it"):
+            self.assertEqual(msg(p), "prompt", p)
+        for p in ("do a polish pass", "Can you do a polish pass on the garden page?", "refactor the parser",
+                  "add a feature to export csv", "write tests for stats", "fix the failing tests", "clean up the css"):
+            self.assertEqual(msg(p), "code_ask", p)
+        for p in ("what time is it", "/hooks polish pass", "thanks, looks good"):
+            self.assertIsNone(msg(p), p)
+        self.assertEqual(mr.REMIND_NEEDS["code_ask"], "code")             # only while a good code model is loaded
+        self.assertEqual(mr.REMIND_GROUP["code_ask"], "coding")
+        self.assertIn("split off any self-contained piece", mr.nudge_text("code_ask"))
+        self.assertNotIn("code_ask", mr.REMIND_DEFAULT)
+
+    def test_the_check_in_asks_every_few_messages(self):
+        import batch_queue as bq
+        msg = lambda sid, p="please tidy the garden page": {"hook_event_name": "UserPromptSubmit", "session_id": sid,
+                                                            "prompt": p, "cwd": "/w/Blog"}
+        self.assertEqual(bq.queue_settings()["remind_ask_every"], 0)            # off unless switched on
+        self.assertIsNone(mr.check_in(msg("a"), now=1, state_dir=self.dir))
+        try:
+            bq.set_queue_settings(remind_ask_every=3)
+            got = [mr.check_in(msg("a"), now=10 + i, state_dir=self.dir) for i in range(6)]
+            self.assertEqual([g is not None for g in got], [False, False, True, False, False, True])
+            self.assertIn("ask the user", got[2])
+            self.assertIsNone(mr.check_in(msg("a", "/hooks"), now=20, state_dir=self.dir))    # a command: not counted
+            self.assertIsNone(mr.check_in(msg("b"), now=21, state_dir=self.dir))            # each chat counts alone
+            for i in range(2):
+                mr.nudge_output(msg("c"), "claude", now=30 + i, state_dir=self.dir)
+            out = json.loads(mr.nudge_output(msg("c"), "claude", now=40, state_dir=self.dir))
+            self.assertEqual(out["hookSpecificOutput"], {"hookEventName": "UserPromptSubmit",
+                                                         "additionalContext": mr.ASK_TEXT})
+            bq.set_queue_settings(remind_agents=["codex"])                           # Claude Code not reminded
+            self.assertIsNone(mr.check_in(msg("d"), now=50, state_dir=self.dir) or
+                              mr.check_in(msg("d"), now=51, state_dir=self.dir) or
+                              mr.check_in(msg("d"), now=52, state_dir=self.dir))
+            with self.assertRaises(ValueError):
+                bq.set_queue_settings(remind_ask_every=4)
+        finally:
+            bq.set_queue_settings(remind_ask_every=0, remind_agents=list(mr.NUDGE_AGENTS))
+        with open(os.path.join(self.dir, "nudges.jsonl")) as f:
+            self.assertEqual({json.loads(x)["kind"] for x in f}, {"ask"})
+
     def test_each_trigger_names_its_own_job(self):
         """A general reminder let agents decide no side job existed; each trigger now names one concrete step,
         and the shared tail asks them to hand work over wherever it saves tokens."""
@@ -305,6 +355,13 @@ class HookFiles(unittest.TestCase):
         self.assertIn("UserPromptSubmit", hooks)                     # a message that asks for a side job
         for tool in ("Bash", "Read", "WebSearch", "Write", "Agent"):   # every trigger's tools reach the command
             self.assertIn(tool, hooks["PreToolUse"][0]["matcher"].split("|"))
+        # agy rejects the whole file if a PreInvocation entry isn't a command itself (it takes no matcher wrapper)
+        with open(os.path.join(d, "agy-hooks.json")) as f:
+            agy = json.load(f)["model-router-nudge"]
+        for h in agy["PreInvocation"]:
+            self.assertEqual((h.get("type"), "nudge --agent agy" in h.get("command", "")), ("command", True), h)
+        for h in agy["PreToolUse"]:
+            self.assertTrue(h.get("matcher") and all(x.get("command") for x in h["hooks"]), h)
         with open(os.path.join(d, "omp-model-router-nudge.ts")) as f:
             ts = f.read()
         self.assertIn('"nudge", "--agent", "omp"', ts)
@@ -312,7 +369,10 @@ class HookFiles(unittest.TestCase):
         with open(os.path.join(d, "opencode-model-router-nudge.ts")) as f:
             ts = f.read()
         self.assertIn('"nudge", "--agent", "opencode"', ts)
-        self.assertIn('"tool.execute.after"', ts)
+        self.assertIn('"tool.execute.after"', ts)                  # older OpenCode
+        self.assertIn('hook("execute.after"', ts)                  # OpenCode 2 calls only plugins with a setup
+        self.assertIn("export default", ts)
+        self.assertIn("event.result.content", ts)                  # what the model sees when there is any
         with open(os.path.join(d, "model-router-first.md")) as f:              # the standing rule for any agent
             rule = f.read()
         for word in ("advise", "submit", "result", "rate", "cloud_ok"):

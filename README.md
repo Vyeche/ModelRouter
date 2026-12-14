@@ -555,8 +555,8 @@ never trigger it.
 **Choose what it fires on:** the dashboard's **Hooks** page (in the top menu) lists every trigger with a tick box, the first
 four on by default and the rest as suggestions to try:
 
-- a message you send that asks for a side job (a draft, summary, rewrite, translation, outline...), before the agent
-  starts; Claude Code only for now (its `UserPromptSubmit` hook);
+- a message you send that asks for a side job (a draft, summary, rewrite, translation, outline, polishing a post or
+  its wording...), before the agent starts; Claude Code only for now (its `UserPromptSubmit` hook);
 - a shell command that writes a long doc (1,500 characters or more into a `.md`, `.txt` or `.rst` file);
 - a web search;
 - a long issue, pull request or comment (800 characters or more, through an MCP tool or `gh`);
@@ -564,17 +564,28 @@ four on by default and the rest as suggestions to try:
 - reading a log or data file (`.log`, `.jsonl`, `.csv`);
 - looking at an image file.
 
-A **Coding** group adds six more, also off by default: writing a new code file, writing a new test file, a big code
-change (3,000 characters or more, or a patch across 3 or more files), running the tests or a build, a long commit
-message, and starting a coding subagent. Each fires only while the loaded model is good enough at that kind of job by
+A **Coding** group adds seven more, also off by default: a message that asks for coding work (a polish pass, a
+refactor, a new feature, tests; Claude Code only, before the agent starts, so it can split off a piece), writing a new code file, writing a new test file, a big code
+change (3,000 characters or more, or a patch across 3 or more files), running the tests or a build, getting ready
+to commit, and starting a coding subagent. Each fires only while the loaded model is good enough at that kind of job by
 AI Model Lab's scores (code, or long logs for test and build output), the same check `advise` makes; the page marks each
 one "ready now" or "quiet now". A coding subagent counts as any subagent unless its own box is ticked. Code reviews
 are never suggested: they stay off local models.
 
-Each reminder names the job for its trigger instead of giving general advice. A long commit message, for example,
-gets "save the staged diff to a file, submit it and ask for a commit message draft". After that, every reminder says
+A reminder comes just before a tool runs, so it is most useful before the work is written. "Getting ready to commit"
+fires when the agent reads or stages its changes (`git diff`, `git add`), before it writes the message; a long `git commit -m` still counts, but by then the message is already written. For the same reason, "A
+message that asks for a side job" (Claude Code only) is the earliest reminder of all: it comes before the agent starts.
+
+Each reminder names the job for its trigger instead of giving general advice. Getting ready to commit, for example,
+gets "before you write the commit message, save the staged diff to a file, submit it and ask for a draft". After that, every reminder says
 the same thing: handing work over saves tokens, so do it wherever possible; gathering the input with the agent's own
 tools is fine. It also says what stays with the agent: secrets, code review and live judgment.
+
+**Ask me about batch jobs:** the Hooks page can also have the agent check in with you every 3, 5 or 10 messages
+you send (off by default). Before it starts on that message, the agent asks you one short question: should part of
+this go to the queue as a batch job? It names the part it would send, or says nothing fits, and waits for your
+answer. Messages that start with `/` aren't counted, and each chat counts on its own. Claude Code only for now (its
+`UserPromptSubmit` hook).
 
 The same page picks which agents get reminders and how far apart they come (1 minute to an hour;
 `MODEL_ROUTER_NUDGE_EVERY`, in seconds, overrides it). Changes apply from the agents' next tool call and show under
