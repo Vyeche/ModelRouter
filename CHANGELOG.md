@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.2.0 (2026-12-14): the hub, and Model Router from other machines
+## 0.2.0 (2026-12-15): the hub, and Model Router from other machines
 
 Jobs can now wait in a queue on an always-on home server while the GPU PC is off, other machines can lend their model
 servers, and chats on other machines can use the queue.
