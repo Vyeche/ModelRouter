@@ -1042,7 +1042,8 @@ SETTINGS_DEFAULTS = {"cloud_parallel": CLOUD_PARALLEL, "pc": True, "ollama": Tru
                      "cloud_wait": CLOUD_TIMEOUT, "chains": {}, "models": [], "local": {}, "cloud_after": CLOUD_AFTER_S,
                      "cloud_spread": True, "cloud_rounds": 3, "cloud_spill": 3, "cloud_ctx": {},
                      "local_only": False, "spare": False, "learn": True,
-                     "second_look": True, "redo": False, "learn_pc": False}
+                     "second_look": True, "redo": False, "learn_pc": False,
+                     "remind_on": list(mr.REMIND_DEFAULT), "remind_agents": list(mr.NUDGE_AGENTS), "remind_every": 300}
 CLOUD_ROUNDS = (0, 1, 2, 3, 5, 10)    # times the whole cloud chain is tried for one job; 0 = no limit
 CLOUD_AFTERS = (0, 60, 120, 300, 600, 900)     # how long a job that allows the cloud waits for a local model first
 CLOUD_CTXS = (8192, 16384, 32768, 65536, 131072, 262144, 1048576)   # the Settings page's context sizes to pick from
@@ -1191,6 +1192,13 @@ def _settings_from(saved):
     if isinstance(cx, dict):
         s["cloud_ctx"] = {m: n for m, n in cx.items() if isinstance(m, str) and isinstance(n, int)
                           and not isinstance(n, bool) and CTX_MIN <= n <= CTX_MAX}
+    for k, allowed in (("remind_on", mr.REMIND_KEYS), ("remind_agents", mr.NUDGE_AGENTS)):
+        v = saved.get(k)
+        if isinstance(v, list) and all(isinstance(x, str) and x in allowed for x in v):
+            s[k] = [x for x in allowed if x in v]           # kept in the page's order, each once
+    re_ = saved.get("remind_every")
+    if isinstance(re_, int) and not isinstance(re_, bool) and re_ in mr.REMIND_EVERYS:
+        s["remind_every"] = re_
     sp = saved.get("cloud_spill")
     if isinstance(sp, int) and not isinstance(sp, bool) and sp in CLOUD_SPILLS:
         s["cloud_spill"] = sp
@@ -1220,7 +1228,8 @@ SETTING_NAMES = {"cloud_parallel": "Cloud jobs at once", "pc": "This PC's lane",
                  "chains": "Cloud chains", "local": "Local model order", "cloud_ctx": "Cloud context sizes",
                  "local_only": "Local only (privacy)", "spare": "Spare servers", "learn": "Learning from marks",
                  "second_look": "Second look at helper answers", "redo": "Redo answers that fail the second look",
-                 "learn_pc": "Sending jobs past this PC on poor marks"}
+                 "learn_pc": "Sending jobs past this PC on poor marks", "remind_on": "Reminder triggers",
+                 "remind_agents": "Agents reminded", "remind_every": "Time between reminders"}
 
 
 def _history_path():
@@ -1373,6 +1382,16 @@ def _change_settings(changes):
                 else:
                     merged[m] = n
             v = merged
+        elif k in ("remind_on", "remind_agents"):
+            allowed = mr.REMIND_KEYS if k == "remind_on" else mr.NUDGE_AGENTS
+            if not isinstance(v, list) or not all(isinstance(x, str) and x in allowed for x in v):
+                raise ValueError(("reminder triggers" if k == "remind_on" else "agents reminded")
+                                 + " must be a list from: " + ", ".join(allowed))
+            v = [x for x in allowed if x in v]
+        elif k == "remind_every":
+            if isinstance(v, bool) or v not in mr.REMIND_EVERYS:
+                raise ValueError("the time between reminders must be one of " + ", ".join(
+                    f"{n // 60} min" for n in mr.REMIND_EVERYS))
         elif k == "cloud_spill":
             if isinstance(v, bool) or v not in CLOUD_SPILLS:
                 raise ValueError("going to the cloud sooner takes one of " + ", ".join(

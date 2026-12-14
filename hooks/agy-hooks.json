@@ -2,7 +2,7 @@
   "model-router-nudge": {
     "PreToolUse": [
       {
-        "matcher": "invoke_subagent|write_file|edit_file|call_mcp_tool",
+        "matcher": "invoke_subagent|write_file|edit_file|view_file|run_command|search_web|call_mcp_tool",
         "hooks": [
           { "type": "command", "command": "model-router nudge --agent agy", "timeout": 5 }
         ]

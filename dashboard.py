@@ -819,6 +819,9 @@ def state():
         "cloud_known": bq.known_cloud_models(policy),
         "cloud_afters": list(bq.CLOUD_AFTERS), "cloud_spills": list(bq.CLOUD_SPILLS),
         "cloud_rounds_choices": list(bq.CLOUD_ROUNDS),
+        "remind_choices": None if hub_on() else {"triggers": [{"key": k, "name": n, "about": a, "default": d} for k, n, a, d in mr.REMIND_TRIGGERS],
+                           "agents": [[a, AGENT_NAMES.get(a, a)] for a in mr.NUDGE_AGENTS],
+                           "every": list(mr.REMIND_EVERYS)},
         "pc": None if hub else stats_now,       # on the hub, its own readings aren't the PC's
         "servers_page": _safe(lambda: servers_page(st, hub, provs, nas, jobs, stats=stats_now), []),
         "cloud_record": (rec := bq.cloud_record(policy)),
@@ -1395,6 +1398,18 @@ pre .nh.first { margin-top: 0; }
 .set-backends { display: grid; gap: 10px; margin-top: 10px; }
 .set-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
 .set-row label b { margin-right: 6px; }
+.rm-set { border: 0; padding: 0; margin: 14px 0 0; min-width: 0; }
+.rm-set legend { font-size: .78rem; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .04em;
+  padding: 0; margin-bottom: 6px; }
+.rm-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 4px 18px; }
+.rm-list label { display: flex; gap: 10px; align-items: flex-start; padding: 6px 0; font-size: .86rem; cursor: pointer; }
+.rm-list label .side { display: block; font-size: .8rem; margin-top: 1px; }
+.rm-tag { font-size: .7rem; color: var(--muted); border: 1px solid var(--line-2); border-radius: 999px; padding: 0 6px;
+  margin-left: 6px; font-weight: 500; vertical-align: 1px; }
+.rm-agents { display: flex; flex-wrap: wrap; gap: 4px 18px; }
+.rm-agents label { display: flex; gap: 8px; align-items: center; min-height: 36px; font-size: .86rem; cursor: pointer; }
+.rm-list input, .rm-agents input { accent-color: var(--accent); width: 18px; height: 18px; flex: none; margin: 1px 0 0; }
+.rm-every { margin-top: 14px; }
 .set-foot { display: flex; gap: 12px; align-items: center; margin-top: 14px; flex-wrap: wrap; }
 .flow { list-style: none; margin: 16px 0 0; padding: 0; display: flex; flex-wrap: wrap; align-items: center; row-gap: 14px; }
 .flow .node { border: 1px dashed var(--line-2); border-radius: 10px; padding: 10px 12px; display: grid; gap: 2px; max-width: 200px; font-size: .86rem; }
@@ -1880,6 +1895,17 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
     <p class="side">Cloud tools that run in a locked box on this PC, with your own sign-in. Off means they're skipped in
       every chain.</p>
     <div class="set-backends" id="set-backends"></div>
+  </section>
+  <section class="box set-sec" id="set-remind" hidden>
+    <h3 class="h">Reminders</h3>
+    <p class="side">When an agent's hook reminds it to hand a side job to the queue. Tick the moments that should get a
+      reminder: the first four are on by default, the rest are suggestions to try. A reminder is one line for the
+      agent; it never stops a tool.</p>
+    <fieldset class="rm-set"><legend>Remind when an agent is</legend><div class="rm-list" id="rm-triggers"></div></fieldset>
+    <fieldset class="rm-set"><legend>Agents to remind</legend><div class="rm-agents" id="rm-agents"></div></fieldset>
+    <div class="set-row rm-every"><label for="rm-every"><b>At most one reminder per chat every</b></label>
+      <select id="rm-every" data-k="rm-every"></select></div>
+    <p class="side" id="rm-note" role="status"></p>
   </section>
   <section class="box set-sec">
     <h3 class="h">Recent changes</h3>
@@ -3268,9 +3294,46 @@ async function undoChange(e) {
     await refresh();
   } catch (err) { actionError("Couldn't undo " + e.what + ": " + err.message); }
 }
+function remindSave(body, what) {
+  $("rm-note").textContent = "Saving…";
+  fetch("/api/settings", {method: "POST", headers: {"Content-Type": "application/json", "X-Batch-Dashboard": "1"},
+    body: JSON.stringify(body)}).then(async (r) => {
+    if (r.status === 401 || r.status === 403) { location.href = "/login"; return; }
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.status);
+    $("rm-note").textContent = "Saved: " + what + ". Agents use it from their next tool call.";
+    await refresh();
+  }).catch((e) => { $("rm-note").textContent = ""; actionError("Couldn't save the reminder setting: " + e.message); });
+}
+function renderRemind() {
+  const rc = data.remind_choices, sec = $("set-remind");
+  sec.hidden = !rc;
+  if (!rc || sec.contains(document.activeElement)) return;     // keep focus where it is while someone is using it
+  const on = data.settings.remind_on || [], agents = data.settings.remind_agents || [];
+  $("rm-triggers").replaceChildren(...rc.triggers.map(t => {
+    const id = "rm-t-" + t.key;
+    return el("label", {for: id},
+      el("input", {type: "checkbox", id, "data-k": id, checked: on.includes(t.key) ? "" : null,
+        onchange: (ev) => remindSave({remind_on: rc.triggers.map(x => x.key).filter(k => k === t.key ? ev.target.checked : on.includes(k))},
+          t.name.toLowerCase() + " " + (ev.target.checked ? "on" : "off"))}),
+      el("span", {}, el("b", {text: t.name}), t.default ? el("span", {class: "rm-tag", text: "default"}) : null,
+        el("span", {class: "side", text: t.about})));
+  }));
+  $("rm-agents").replaceChildren(...rc.agents.map(([k, name]) => {
+    const id = "rm-a-" + k;
+    return el("label", {for: id},
+      el("input", {type: "checkbox", id, "data-k": id, checked: agents.includes(k) ? "" : null,
+        onchange: (ev) => remindSave({remind_agents: rc.agents.map(a => a[0]).filter(a => a === k ? ev.target.checked : agents.includes(a))},
+          name + " " + (ev.target.checked ? "reminded" : "not reminded"))}),
+      el("span", {text: name}));
+  }));
+  const ev_ = $("rm-every");
+  ev_.replaceChildren(...rc.every.map(n => el("option", {value: String(n), text: n < 3600 ? (n / 60) + " min" : "hour",
+    selected: n === data.settings.remind_every ? "" : null})));
+}
 function renderSettings() {
   renderProviders();          // skipped while the provider dialog is open, so the 4-second refresh never disturbs it
   renderHistory();
+  renderRemind();
   if (!chainBusy) renderLocal();
   const be = $("set-backends"); be.replaceChildren();
   for (const k of ["codex", "opencode"]) {
@@ -3372,6 +3435,8 @@ function renderFlow() {
 }
 $("add-form").addEventListener("submit", addModel);
 $("rounds").addEventListener("change", (ev) => saveSettings({cloud_rounds: Number(ev.target.value)}, "cloud retries"));
+$("rm-every").addEventListener("change", (ev) => remindSave({remind_every: Number(ev.target.value)},
+  "a reminder at most every " + ev.target.selectedOptions[0].text));
 $("spread").addEventListener("change", (ev) => saveSettings({cloud_spread: ev.target.checked}, "spread across idle providers " + (ev.target.checked ? "on" : "off")));
 $("chain-reset").addEventListener("click", () => saveSettings({chains: {[chainTask]: null}}, TASK_NAME[chainTask] + " back to config.json's order"));
 
