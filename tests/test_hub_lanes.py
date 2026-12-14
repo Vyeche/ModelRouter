@@ -640,6 +640,16 @@ class TheMachineEnd(unittest.TestCase):
             self.assertEqual(rw.machine_report(runner)["cloud_free"], 0)
             self.settings(pc=False)                         # this PC's lane off on its own dashboard: no model offered
             self.assertEqual(rw.machine_report(runner)["state"], {})
+            self.settings(pc=True)
+            self.bq.set_strata_maintenance(True, "tester", "benchmark")      # Strata in maintenance (#206): the same
+            try:
+                with mock.patch.dict(os.environ, {"MR_HUB_LANES": "on"}):
+                    r = rw.machine_report(runner)
+                    self.assertEqual((r["state"], r["turns"]), ({}, False))
+                    self.assertEqual(rw.turn_refusal(), self.bq.maint_text())
+                    self.assertEqual(rw.pc_lane_refusal(), self.bq.maint_text())   # added servers on this PC too
+            finally:
+                os.remove(self.bq._maint_path())
 
     # ------------------------------------------------------------------ Lemonade turns (#156)
 
@@ -886,6 +896,9 @@ class TheMachineEnd(unittest.TestCase):
                                    "pc_lane": False}])
                 with mock.patch.object(self.bq, "_providers", lambda: [dict(server, base_url="http://127.0.0.1:8080")]):
                     self.assertTrue(rw.machine_report(runner)["servers"][0]["pc_lane"])      # on this PC itself
+                    self.bq.set_strata_maintenance(True, "tester")    # Strata in maintenance: it rests too
+                    self.assertEqual(rw.machine_report(runner)["servers"], [])
+                    os.remove(self.bq._maint_path())
                     self.bq.set_queue_settings(pc=False)              # its lane off here: it rests too
                     self.assertEqual(rw.machine_report(runner)["servers"], [])
 

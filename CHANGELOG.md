@@ -42,6 +42,15 @@ servers, and chats on other machines can use the queue.
 
 ### Fixed
 
+- **Strata maintenance holds everywhere:** the hub no longer gets this PC's models, turns or its servers on the PC
+  itself while it's on; a Lemonade turn that waited for its gate turn touches nothing; a job handed over just
+  before goes back to waiting; guided mode won't switch Strata; `advise` says so; a malformed page request can't end
+  it; jobs the hub held keep their chance of a Lemonade turn; and only jobs that need this PC say they're held.
+- **Marks from the page:** saved only with **Save mark** (one save, not one per arrow key); a chat's several
+  reasons are kept; a cancelled job can't be marked (it was silently dropped).
+- **Easier reading:** paragraphs on every page stop at a comfortable width, and boxes have a full edge in place of
+  a side bar.
+
 - **Antigravity's reminders:** its example hooks file wrapped the step-start hook the way Claude Code does, so
   Antigravity rejected the whole file and never reminded. The hook is now a plain command.
 - **OpenCode's reminders:** OpenCode 2 calls only plugins that register through its new `setup`, so the reminder

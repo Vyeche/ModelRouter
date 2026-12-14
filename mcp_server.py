@@ -51,7 +51,8 @@ def tool_advise(args):
     think = args.get("think")
     res = mr.advise(task, args.get("context_tokens"), thinking=None if think is None else bool(think))
     mr.log_decision(res, caller=who())
-    return mr.render(res)
+    maint = bq.maint_text()                 # advice about switching would be followed by hand: say it's resting
+    return mr.render(res) + ("\n" + maint + ": don't switch or load a model on this PC now." if maint else "")
 
 
 def tool_submit(args):

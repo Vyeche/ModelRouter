@@ -325,6 +325,22 @@ class StrataMaintenance(unittest.TestCase):
         self.assertIsNone(self.bq.strata_maintenance())
         self.assertEqual(self.one_pass()[0], [(f"{1:012x}", "strata", STRATA)])
 
+    def test_the_waiting_line_names_maintenance_only_where_it_holds_the_job(self):
+        bq = self.bq
+        self.on()
+        self.waiting(1)                                                   # fits a Strata model
+        self.waiting(2, fits={}, cloud_ok=True)                           # nothing local: the cloud's job
+        self.one_pass()
+        self.assertIn("Strata in maintenance", bq.load(f"{1:012x}").get("waiting_for") or "")
+        self.assertNotIn("maintenance", bq.load(f"{2:012x}").get("waiting_for") or "")
+        self.assertNotIn("turned off", bq.load(f"{2:012x}").get("waiting_for") or "")   # not "This PC is off"
+
+    def test_jobs_handed_over_just_before_it_went_on_go_back_to_waiting(self):
+        self.on()
+        for run in (self.bq.run_strata, lambda j, m, t: self.bq.run_lemonade(j, m, t)):
+            with self.assertRaises(self.bq.Retry):
+                run({"prompt": "x", "who": "t", "yesno": False, "images": [], "files": [], "max_tokens": None}, "m", False)
+
     def test_jobs_from_the_hub_for_this_pc_are_refused_with_the_reason(self):
         bq = self.bq
         self.on()
