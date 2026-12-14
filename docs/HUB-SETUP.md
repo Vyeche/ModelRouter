@@ -9,21 +9,55 @@ owner's yes. Use your own values where this guide shows `<placeholders>`.
 
 ## 1. An encrypted dataset for the jobs
 
-Prompts and answers can be private, so the hub's jobs get a place of their own. In the home server's web page:
+Prompts and answers can be private, so the hub's jobs get a place of their own. These steps were tested on
+TrueNAS SCALE; other home server systems have the same settings under other names.
 
-1. Create a dataset only for the hub's jobs, with **encryption on**.
-2. Add a **snapshot task** for it (for example hourly, kept for two weeks).
-3. Make it owned by the user the stack runs as: a numeric `uid:gid`, not root. Set its mode to **700**.
-4. Mount it in the hub's services only, never in another app.
+1. **Pick an owner.** The stack runs as a numeric `uid:gid` that no person or other app uses, not root (for
+   example `3170:3170`). The home server needs no user account of that name: the number is enough.
+2. **Create the dataset** (Datasets, Add Dataset), only for the hub's jobs:
+   - preset **Generic**;
+   - encryption **on**, with **Inherit** turned off, so the dataset is its own encryption root. Its key can then be
+     backed up on its own (step 5);
+   - encryption type **Key**, **Generate key**, algorithm **AES-256-GCM**. With a key, rather than a passphrase,
+     the home server unlocks it by itself after a reboot, so the hub comes back without anyone typing anything;
+   - ACL type **POSIX**, ACL mode **Discard**, so no extra access list can creep in later.
+3. **Set its owner and mode** (Edit Permissions, Unix permissions): user and group = the number from step 1,
+   mode **700** (owner only), with any ACL stripped. Only the owner and root can then open it.
+4. **Add a snapshot task** for it (Data Protection, Periodic Snapshot Tasks): for example daily at midnight, kept
+   for two weeks. Take one snapshot by hand too, so there is one from the first day.
+5. **Back up its key**, and check the backup really opens the dataset:
+   - Datasets, the dataset, ZFS Encryption, **Export Key**: the file holds the dataset's name and a 64-character
+     hex key;
+   - on the home server, as root, a dry run checks the key without loading anything or stopping the hub:
+     ```
+     umask 077
+     read -rs K          # paste the 64-character key, press Enter (nothing shows)
+     printf %s "$K" > /tmp/mrk; unset K
+     zfs load-key -n -L file:///tmp/mrk <pool>/<path>/<dataset> && echo "KEY OK"
+     shred -u /tmp/mrk
+     ```
+     ZFS answers `1 / 1 key(s) successfully verified`;
+   - keep the key in a password manager, off the home server, and delete the exported file.
+6. **Mount it** in the hub's services only (`MR_JOBS_DIR`), never in another app.
 
-The hub keeps its jobs, settings, notices and the machines' reports (`machines/`) there.
+The hub keeps its jobs, settings, notices and the machines' reports (`machines/`) there. Check it from the home server
+shell: `stat -c '%a %u:%g' <the dataset's folder>` gives `700 3170:3170` (or your number), and the dataset's
+permissions page shows no ACL.
 
 ## 2. The secrets
 
-A folder of its own, mounted **read-only** at `/secrets`. You make each file; never commit one or paste it in a
-log. Make a token with:
+A folder of its own, mounted **read-only** at `/secrets`, outside the jobs dataset: for example a folder in the
+stack's own app dataset. Give it the same owner as the jobs dataset and mode **700**; each file in it is mode
+**600**. Only the hub's user and root can then read a token.
+
+You make each file; never commit one or paste it in a log or a chat. Make a token with:
 
     python3 -c "import secrets; print(secrets.token_urlsafe(32))"
+
+Tested on TrueNAS: make the files in the home server shell as root with `umask 077` first, then
+`chown -R <uid>:<gid> <folder>`, and check with `stat -c '%a %u:%g' <folder> <folder>/*` (`700` for the folder,
+`600` for each file). A machine's or a chat's token goes to that machine straight from the home server, for example over
+`ssh` into a file it makes with `umask 077`, so it never passes through a chat window.
 
 - `machines`: one line per machine, `<name> <token>`. The home machine's name is also `MODEL_ROUTER_HUB_MACHINE`.
 - `hub-clients`: one line per chat, `<name> <token>`, with ` cloud` at the end for a chat that may allow the cloud.
@@ -135,10 +169,12 @@ The hub says this to the chat itself, at the start and in its `submit` descripti
 
 ## 7. Check it
 
-1. `ls -ld` on the dataset shows `drwx------` and the stack's uid.
-2. Send one small job through each queue, and one hub job with a file copy; read their results.
-3. The dataset has a snapshot.
-4. The dashboard asks for a sign-in on every address in `MR_DASH_HOSTS`, and refuses any other.
+1. `ls -ld` on the dataset shows `drwx------` and the stack's uid; the secrets folder is `700` and its files `600`.
+2. Send one small job through each queue, and one hub job with a file copy; read their results. The job files in
+   the dataset are mode `600`, owned by the stack's uid.
+3. The dataset has a snapshot, and its snapshot task's first run made one.
+4. The key backup passed the dry run (section 1, step 5).
+5. The dashboard asks for a sign-in on every address in `MR_DASH_HOSTS`, and refuses any other.
 
 ## Good to know
 
