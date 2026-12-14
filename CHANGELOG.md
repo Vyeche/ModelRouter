@@ -19,6 +19,8 @@ servers, and chats on other machines can use the queue.
 - **Dashboard:** a Servers page for every machine; a Settings page for model orders, servers and addresses, with an
   undo list; a **Local only** switch; search and filters; each job marked Local or Cloud; a badge that says
   **Hub server** or **This PC**; and an easier time on phones and with a keyboard.
+- **Queue page:** mark an answer from the page, copy an answer or a link to one job, finished jobs grouped by
+  day, each row's mark and failure reason in view, one click to the failed jobs, and <kbd>/</kbd> to search.
 - **Marks:** a chat marks each answer 1 to 10. Marks are counted per model, kind of job and difficulty, and a model
   that keeps getting poor marks for one kind of job stops being sent it.
 - **Difficulty:** every job is easy, normal or hard, guessed or given by the sender, and kept with its marks.
