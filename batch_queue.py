@@ -79,6 +79,13 @@ KEEP_S = 24 * 3600
 KEEP_CHAIN_S = 7 * 24 * 3600   # jobs with a handoff note, or in a chain
 NOTE_TOKENS = 600
 CHAIN_ANSWER_CHARS = 8000      # the earlier answer, trimmed, that a follow-up job gets
+PROVIDER_TRIES = 3             # an added server that fails a job this many times is skipped for that job
+PROVIDER_GAVE_UP = 4102444800  # the "skipped for good" mark in a job's prov_down (year 2100)
+SPLIT_MAX = 5                  # parts one split job may have (#210): with its joining step, within MAX_OPEN
+SPLIT_PART_CHARS = 24000       # about 6,000 tokens: a part fits an added server's small window, with room to answer
+SPLIT_ANSWER_CHARS = 6000      # each part's answer, trimmed, that the joining step gets
+SPLIT_MIN_CHARS = 2000         # shorter than this, one model reads it faster than parts can be joined
+SPLIT_TEXT_MAX = 2 * 1024 * 1024    # the text a split job may cut, in all (its parts go as file copies)
 MAX_WAIT_S = int(os.environ.get("MODEL_ROUTER_BATCH_MAX_WAIT") or 12 * 3600)
 CLOUD_AFTER_S = int(os.environ.get("MODEL_ROUTER_CLOUD_AFTER") or 300)
 POLL_S = float(os.environ.get("MODEL_ROUTER_BATCH_POLL") or 5)
@@ -1567,11 +1574,15 @@ def provider_for(job, provs, running, now, pc_busy, spare=True, skip=None):
     spare: the Spare servers switch; off, no job goes to an added server (one that named it waits)."""
     if not spare or job.get("status") != "waiting" or not provider_job_ok(job):
         return None
-    if job.get("not_before", 0) > now or job.get("provider_not_before", 0) > now:
+    # prov_down: the added servers that didn't answer this job lately, each paused on its own, so one that is off
+    # never keeps the job from the others. A job without it (from older code) pauses the whole lane, as it did.
+    down = job.get("prov_down") if isinstance(job.get("prov_down"), dict) else {}
+    if job.get("not_before", 0) > now or (job.get("provider_not_before", 0) > now and not down):
         return None
 
     def free(p):
-        return p["id"] not in running and not (pc_busy and on_pc_lane(p))
+        return (p["id"] not in running and not (pc_busy and on_pc_lane(p))
+                and not (isinstance(down.get(p["id"]), (int, float)) and down[p["id"]] > now))
     picked = provider_pick(job, provs)
     if picked is not None:
         p, model = picked
@@ -2085,10 +2096,14 @@ def _save_image_copies(job_id, copies, folder=None):
 
 def submit(prompt, who, think=False, yesno=False, files=(), images=(), max_tokens=None, cloud_ok=False,
            description=None, continue_from=None, task=None, tools=None, model=None, difficulty=None, combine=False,
-           _check_of=None, copies=(), image_copies=()):
+           _check_of=None, copies=(), image_copies=(), split=None, _parts=None):
     """combine: two models work on it. The job is submitted as a first draft, and a second job (the one returned)
     has a different model check the draft against the task and give the final answer. Both are ordinary jobs:
-    each goes only where it would be allowed on its own, and each counts against the limits."""
+    each goes only where it would be allowed on its own, and each counts against the limits.
+    split: cut the files' text into parts that run at the same time, then join them (see submit_split)."""
+    if split:
+        return submit_split(prompt, who, think, yesno, files, images, max_tokens, cloud_ok, description, continue_from,
+                            task, tools, model, difficulty, combine, split, copies, image_copies)
     if combine and (tools or yesno or model or images or image_copies):
         raise ValueError("combine doesn't go with tools, yesno, images or a named model: it needs two models free to "
                          "choose, and the checking step gets text only")
@@ -2185,6 +2200,8 @@ def submit(prompt, who, think=False, yesno=False, files=(), images=(), max_token
     extra = sum(os.path.getsize(p) for p in files) + sum(len(c["text"].encode("utf-8", "replace")) for c in copies)
     if parent:   # room for the note and the earlier answer that go before the prompt
         extra += min(len(parent.get("answer") or "") or CHAIN_ANSWER_CHARS, CHAIN_ANSWER_CHARS) + 4000
+    if _parts:   # the joining step of a split job: room for each part's answer
+        extra += len(_parts) * (SPLIT_ANSWER_CHARS + 200)
     if task and str(task) not in TASKS_YOU_CAN_NAME:
         raise ValueError(f"task must be one of {', '.join(TASKS_YOU_CAN_NAME)}, not {task!r}")
     try:
@@ -2223,10 +2240,218 @@ def submit(prompt, who, think=False, yesno=False, files=(), images=(), max_token
         return job
     if _check_of:
         job.update(combine="check", other_than=_check_of)
-    job["waiting_for"] = waiting_for(job, policy, provs=provs)
+    if _parts:
+        job.update(split="join", parts=list(_parts))
+    job["waiting_for"] = (f"{len(_parts)} of {len(_parts)} parts to finish" if _parts
+                          else waiting_for(job, policy, provs=provs))
     save(job)
     ensure_dispatcher()
     return load(job["id"])
+
+
+SPLIT_PART_NOTE = ("\n\n(This is part {k} of {n} of a longer text, cut so several models can work on it at the same "
+                   "time. Work only on the text of this part, and don't guess what the other parts hold: another model "
+                   "joins the parts' answers afterwards.)")
+SPLIT_JOIN_ASK = ("Several models each worked on one part of a longer text, with the task below. Their answers are "
+                  "above, part by part. Join them into one answer to the task, ready to use: keep the parts' order, "
+                  "remove repeats, put back together anything that runs across two parts, and add nothing the parts "
+                  "don't give. If a part is missing, start the answer with one line saying so (for example "
+                  "\"Incomplete: part 3 of 4 is missing\").\n\n## The task each part had\n")
+
+
+def split_text(sections, n):
+    """sections: [(name, text)]. The text cut into about n even parts at a paragraph break, else a line break, near
+    each even cut; mid-line only when a line is far longer than a part. A part that starts inside a file begins with
+    that file's name, so each part says what it is reading."""
+    if not any(body.strip() for _, body in sections):
+        return []
+    text, starts = "", []
+    for name, body in sections:
+        starts.append((len(text), name))
+        text += f"--- {name} ---\n{body}" + ("" if body.endswith("\n") else "\n")
+    spans, start = [], 0
+    for left in range(n, 1, -1):
+        span = (len(text) - start) / left
+        aim = start + int(span)
+        lo, hi = start + max(1, int(span * 0.6)), min(len(text), start + int(span * 1.4))
+        cut = None
+        for sep in ("\n\n", "\n"):
+            near = [c for c in (text.rfind(sep, lo, aim + 1), text.find(sep, aim, hi)) if c != -1]
+            if near:
+                cut = min(near, key=lambda c: abs(c - aim)) + len(sep)
+                break
+        cut = cut if cut and start < cut < len(text) else max(aim, start + 1)
+        for s, nm in starts:                # never inside a file's name line
+            if s < cut < s + len(f"--- {nm} ---\n"):
+                cut = s + len(f"--- {nm} ---\n")
+        spans.append((start, cut))
+        start = cut
+    spans.append((start, len(text)))
+    begins = {s for s, _ in starts}
+    heads = {f"--- {nm} ---" for _, nm in starts}
+    out, carry = [], ""
+    for a, b in spans:
+        piece = carry + text[a:b]
+        if a not in begins and not carry:
+            piece = f"--- {[nm for s, nm in starts if s < a][-1]} (continued) ---\n" + piece
+        if all(not ln.strip() or ln in heads for ln in text[a:b].split("\n")):
+            carry = piece                   # only file names, no text of its own: it goes with the next part
+            continue
+        out.append(piece)
+        carry = ""
+    if carry and out:
+        out[-1] += carry.split("\n", 1)[1] if carry.startswith("--- ") and "(continued)" in carry.split("\n", 1)[0] else carry
+    return out
+
+
+def submit_split(prompt, who, think, yesno, files, images, max_tokens, cloud_ok, description, continue_from, task,
+                 tools, model, difficulty, combine, split, copies, image_copies):
+    """One long job cut into parts that run at the same time, each wherever it would be allowed on its own (#210),
+    then a joining step that merges their answers. The text comes from files and file copies; the prompt is the
+    instruction every part runs with. The parts go as file copies, so they can run on any server or machine. On
+    this PC, Strata and Lemonade stay one lane: parts spread over the other servers, never over those two at once.
+    Returns the joining step, the one to collect. split: True (as many parts as the text needs) or 2 to SPLIT_MAX."""
+    if tools or yesno or model or images or image_copies or combine or continue_from:
+        raise ValueError("split doesn't go with tools, yesno, images, a named model, combine or continue_from: it cuts "
+                         "text into parts, and any free model may take each one")
+    if task == "review":
+        raise ValueError("a code review isn't split: it needs the whole change at once")
+    n = None
+    if split is not True:
+        try:
+            n = int(split)
+        except (TypeError, ValueError):
+            raise ValueError(f"split is a number of parts, 2 to {SPLIT_MAX}, not {split!r}") from None
+        if n == 1:
+            n = None                                    # 1: "choose for me", as the MCP tool sends it
+        elif not 2 <= n <= SPLIT_MAX:
+            raise ValueError(f"split takes 2 to {SPLIT_MAX} parts, not {split!r}")
+    prompt = str(prompt or "").strip()
+    if not prompt:
+        raise ValueError("prompt is required: it is the instruction each part runs with")
+    sections = []
+    for p in files:
+        if not os.path.isfile(p):
+            raise ValueError(f"no such file: {p}")
+        with open(p, "rb") as f:
+            sections.append((os.path.basename(p), f.read(SPLIT_TEXT_MAX + 1).decode("utf-8", "replace")))
+    sections += [(c["name"], c["text"]) for c in clean_copies(copies)]
+    if not any(t.strip() for _, t in sections):
+        raise ValueError("split needs text to cut: send the long text as file_paths or file_copies, and the "
+                         "instruction as the prompt")
+    if sum(len(t) for _, t in sections) < SPLIT_MIN_CHARS:
+        raise ValueError("the text is too short to cut into parts: send it as one job")
+    if sum(len(t.encode("utf-8", "replace")) for _, t in sections) > SPLIT_TEXT_MAX:
+        raise ValueError(f"split takes up to {SPLIT_TEXT_MAX // (1024 * 1024)} MB of text in all")
+    cleanup()
+    mine = sum(1 for j in all_jobs() if j.get("who") == who and j.get("status") in OPEN)
+    room = min(SPLIT_MAX, MAX_OPEN - mine - 1)
+    if room < 2:
+        raise ValueError(f"{who} has {mine} unfinished jobs (limit {MAX_OPEN}); a split job needs 3 free (two parts "
+                         "and the joining step): collect some first")
+    if n is None:
+        n = max(2, min(room, -(-sum(len(t) for _, t in sections) // SPLIT_PART_CHARS)))
+    elif n > room:
+        raise ValueError(f"{n} parts and the joining step need {n + 1} free jobs, and {who} has {MAX_OPEN - mine}: "
+                         "ask for fewer parts, or collect some jobs first")
+    pieces = split_text(sections, n)
+    if len(pieces) < 2:
+        raise ValueError("the text is too short to cut into parts: send it as one job")
+    n, desc, made = len(pieces), short_description(description, prompt), []
+
+    def undo():
+        for j in made:
+            cancel(j["id"])
+    for k, piece in enumerate(pieces, 1):
+        try:
+            part = submit(prompt + SPLIT_PART_NOTE.format(k=k, n=n), who, think, False, (), (), max_tokens, cloud_ok,
+                          f"Part {k} of {n}: {desc}", None, task, None, None, difficulty,
+                          copies=[{"name": f"part {k} of {n}", "text": piece}])
+        except ValueError:
+            undo()
+            raise
+        if part["status"] not in OPEN:        # refused or failed: no half job; the sender sees why
+            undo()
+            return part
+        made.append(part)
+    try:
+        join = submit(SPLIT_JOIN_ASK + prompt, who, think, False, (), (), max_tokens, cloud_ok, desc, None,
+                      made[0].get("task") if made[0].get("task") in TASKS_YOU_CAN_NAME else None, None, None,
+                      difficulty, _parts=[j["id"] for j in made])
+    except ValueError:
+        undo()
+        raise
+    if join["status"] not in OPEN:
+        undo()
+        return join
+    for k, j in enumerate(made, 1):
+        update(j["id"], split="part", split_of=join["id"], part=f"{k}/{n}")
+    return load(join["id"])
+
+
+def join_prompt(job):
+    """The prompt the joining step of a split job runs with: each part's answer, then the task."""
+    parts, out = job.get("parts") or [], []
+    for k, pid in enumerate(parts, 1):
+        try:
+            p = load(pid)
+        except (OSError, ValueError):
+            p = {"status": "deleted"}
+        ro = p.get("ran_on") or {}
+        if p.get("status") == "done" and p.get("answer"):
+            out.append(f"## Part {k} of {len(parts)} (by {ro.get('model') or 'a model'})\n"
+                       f"{_trim(p.get('answer'), SPLIT_ANSWER_CHARS)}")
+        else:
+            out.append(f"## Part {k} of {len(parts)}\n(missing: this part {p.get('status') or 'gave no answer'}, so "
+                       "its text was not covered)")
+    return "\n\n".join(out) + "\n\n" + job["prompt"]
+
+
+def split_lines(job):
+    """Where a split job's parts ran, as lines for the sender."""
+    if job.get("split") == "part":
+        return [f"[split: this is part {job.get('part')}; job {job.get('split_of')} joins the parts and gives the "
+                "final answer]"]
+    if job.get("split") != "join":
+        return []
+    parts, said, missing = job.get("parts") or [], [], []
+    for k, pid in enumerate(parts, 1):
+        try:
+            p = load(pid)
+        except (OSError, ValueError):
+            p = {"status": "deleted"}
+        ro = p.get("ran_on") or {}
+        if p.get("status") == "done":
+            said.append(f"part {k} on {ro.get('name') or ro.get('server') or '?'}")
+        elif p.get("status") in OPEN:
+            said.append(f"part {k} {p['status']}")
+        else:
+            missing.append(str(k))
+    return [f"[split into {len(parts)} parts: " + (", ".join(said) or "none finished")
+            + (f"; part {', '.join(missing)} missing, so the answer is incomplete" if missing else "") + "]"]
+
+
+def chain_key(job):
+    """The job chain a job belongs to: a split job's parts and join, a follow-up chain (a two-model job's two
+    steps are one), else the job alone."""
+    return job.get("split_of") or job.get("chain") or job.get("id")
+
+
+def provider_failed(job, pid, pause):
+    """An added server didn't answer the job: note it on every open job of its chain, each job pausing that server
+    until pause, and for good after PROVIDER_TRIES failures in the chain. Returns (failures, the pause given)."""
+    key = chain_key(job)
+    mates = [job] + [j for j in all_jobs() if j.get("id") != job.get("id") and j.get("status") in OPEN
+                     and chain_key(j) == key]
+    count = 1 + max(int((m.get("prov_fails") or {}).get(pid) or 0) for m in mates)
+    value = PROVIDER_GAVE_UP if count >= PROVIDER_TRIES else pause
+    for m in mates:
+        fails = dict(m.get("prov_fails") or {}, **{pid: count})
+        down = {k: v for k, v in (m.get("prov_down") or {}).items() if isinstance(v, (int, float))
+                and (v > time.time() or v >= PROVIDER_GAVE_UP)}
+        down[pid] = max(value, down.get(pid, 0))
+        update(m["id"], prov_fails=fails, prov_down=down)
+    return count, value
 
 
 COMBINE_WAIT_S = 600              # how long the checking step waits for a model other than the one that drafted
@@ -2551,7 +2776,23 @@ def _trim(text, n):
 
 
 def parent_hold(job):
-    """For a follow-up job: why it can't run yet, or None. Fails it if the earlier job ended badly."""
+    """For a follow-up job: why it can't run yet, or None. Fails it if the earlier job ended badly. The joining
+    step of a split job waits for all its parts, and runs with those that finished."""
+    if job.get("parts"):
+        sts = []
+        for pid in job["parts"]:
+            try:
+                sts.append(load(pid).get("status"))
+            except (OSError, ValueError):
+                sts.append("deleted")
+        left = sum(1 for s in sts if s in OPEN)
+        if left:
+            return f"{left} of {len(sts)} parts to finish"
+        if "done" not in sts:
+            update(job["id"], status="failed", finished=time.time(),
+                   error="every part of this split job ended badly, so there was nothing to join")
+            return "failed"
+        return None
     pid = job.get("continue_from")
     if not pid:
         return None
@@ -3827,6 +4068,8 @@ def _run(job_id, where, model_id, think, inside_turn=None):
     try:
         if job.get("continue_from"):
             job = dict(job, prompt=chain_prompt(job))
+        if job.get("parts"):
+            job = dict(job, prompt=join_prompt(job))
         if job.get("tools") and where != "strata":
             raise RuntimeError("a tools job reached a server other than Strata")      # never: routing prevents it
         if where == "strata" and job.get("tools"):
@@ -3894,8 +4137,18 @@ def _run(job_id, where, model_id, think, inside_turn=None):
         n = load(job_id).get("retries", 0) + 1
         pause = time.time() + min(RETRY_S * 2 ** (n - 1), 600)
         # An added server that isn't answering pauses only its own lane: this PC and the Ollama box may still take it.
-        update(job_id, status="waiting", retries=n, pid=None, last_retry=str(e)[:300], ran_on=None,
-               **({"provider_not_before": pause} if where == "provider" else {"not_before": pause}))
+        if where == "provider" and _GIVEN is None:
+            # Only that server pauses: the job's other ones may take it at once. After PROVIDER_TRIES failures in
+            # the job's chain it is skipped for the whole chain for good, so a server that is off never keeps it
+            # waiting. Counted per chain only: other jobs still try that server.
+            pid = str(model_id).split("/", 1)[0]
+            count, value = provider_failed(load(job_id), pid, pause)
+            update(job_id, status="waiting", retries=n, pid=None, ran_on=None, provider_not_before=pause,
+                   last_retry=(str(e)[:250] + (f"; it failed {count} times in this job chain, so the chain skips it now"
+                                                if value >= PROVIDER_GAVE_UP else "")))
+        else:
+            update(job_id, status="waiting", retries=n, pid=None, last_retry=str(e)[:300], ran_on=None,
+                   **({"provider_not_before": pause} if where == "provider" else {"not_before": pause}))
     except Exception as e:
         err = f"{type(e).__name__}: {e}"[:500]
         back = isinstance(e, HandBack)      # an added server turned the job down itself (too big for its model)
@@ -4034,7 +4287,8 @@ def _model_change(job, model, allow_cloud, policy, by):
     """The changes set_model (by "the dashboard") or submit (by "its sender") make to a job for one model choice;
     ValueError when the rules refuse it."""
     auto = job["fits_auto"] if "fits_auto" in job else job.get("fits")      # the lab's own picks, kept on first override
-    ch = {"not_before": 0, "cloud_not_before": 0, "provider_not_before": 0, "cloud_given_up": False, "fits_auto": auto}
+    ch = {"not_before": 0, "cloud_not_before": 0, "provider_not_before": 0, "prov_down": {}, "cloud_given_up": False,
+          "fits_auto": auto}
     if not model:
         ch.update(fits=auto, override=None, cloud_first=None)
     elif model in local_models(policy):
@@ -4087,6 +4341,11 @@ def cancel(job_id, by="its sender"):
     pid = job.get("pid")
     in_turn = job.get("in_turn")
     job = update(job_id, status="cancelled", finished=time.time(), in_turn=False, cancelled_by=by)
+    for part in job.get("parts") or []:          # a split job's parts are only for it: they stop too
+        try:
+            cancel(part, by)
+        except (OSError, ValueError):
+            pass
     if pid and _alive(pid) and not in_turn:    # a Lemonade turn's process must finish its restore
         try:
             os.killpg(int(pid), signal.SIGTERM)   # the worker leads its own session: it and its children only
@@ -4149,6 +4408,7 @@ def describe(job):
                      "task and wrote the final answer]")
     elif job.get("combine") == "draft":
         lines.append(f"[combined: this is the first draft; job {job.get('combine_check')} checks it and gives the final answer]")
+    lines += split_lines(job)
     if job.get("continue_from"):
         lines.append(f"[step {job.get('step', 2)} of chain {job.get('chain')}: continues job {job['continue_from']}]")
     if job.get("task"):
@@ -4678,6 +4938,10 @@ def main(argv=None):
     s.add_argument("--combine", action="store_true", help="two models: one drafts, a different one checks the draft "
                    "against the task and gives the final answer (two jobs; the id printed is the final one)")
     s.add_argument("--difficulty", choices=mr.DIFFICULTIES, help="how hard the job is, when you know better than the guess")
+    s.add_argument("--split", nargs="?", const=True, type=int, metavar="N",
+                   help=f"cut the files' text into N parts (2-{SPLIT_MAX}; leave N out to let the queue choose) that "
+                   "run at the same time on different servers, then one model joins their answers (the id printed "
+                   "is the joining step's)")
     r = sub.add_parser("result")
     r.add_argument("id")
     r.add_argument("--wait", type=int, default=0, help="seconds to wait for it to finish (at most 600)")
@@ -4734,7 +4998,8 @@ def main(argv=None):
             return _turn_given_main(sys.stdin, sys.stdout)
         if a.cmd == "submit":
             job = submit(a.prompt, a.who, a.think, a.yesno, a.file, a.image, a.max_tokens, a.cloud_ok, a.desc,
-                         a.continue_from, a.task, a.tools, a.model, a.difficulty, a.combine)
+                         a.continue_from, a.task, a.tools, a.model, a.difficulty, a.combine,
+                         split=a.split)
             if job["status"] in OPEN:
                 print(job["id"])
                 print(f"waiting for {job.get('waiting_for')}", file=sys.stderr)

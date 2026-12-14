@@ -271,6 +271,21 @@ Lab scores say how a model did on tests. The queue also keeps how it did on your
   as unchecked.
   It is slower, so it is for hard jobs, and only when asked: not with tools, images, yes/no jobs or a named model. Mark
   both jobs so the numbers can show whether combining helps.
+- **One long job split across servers.** `split` in `submit` (`--split [N]` in the terminal) cuts a long text (the
+  job's files or file copies) into parts that run at the same time, then one model joins their answers. The prompt
+  is the instruction each part runs with. Give 2 to 5 parts, or 1 (the terminal: `--split` alone) to let the queue
+  choose: about one part per 24,000 characters, within the sender's job limit (each part is one job, plus one for
+  the join). The text is cut at a paragraph or line break, and a part that starts inside a file names it.
+  - Each part goes only where the job would be allowed anyway (the cloud only with `cloud_ok`). The lanes take one
+    job each, so the parts spread out by themselves. On the GPU PC, Strata and Lemonade never run at once, so at
+    most one part runs there; the others go to the Ollama box, added servers, other machines (on the hub) and the
+    cloud.
+  - The joining step waits for every part, then merges their answers in order. If a part ended badly, it joins the
+    rest and says at the top which part is missing; if none finished, it fails. Collect the joining step; cancelling
+    it stops its parts. `result` says where each part ran, and the Queue page links the parts and the join.
+  - For summing up, pulling out, sorting or listing over long text; not for jobs that need the whole text at once
+    (reasoning across distant parts, code that spans files). Not with tools, images, yes/no jobs, a named model,
+    `combine`, `continue_from` or reviews. At least 2,000 characters and at most 2 MB of text.
 - **Marks steer the helper lanes.** A helper model (the Ollama box, a spare server) whose marks for one kind of
   job average under 4 of 10, over at least 5 jobs in the last 30 days, stops getting that kind of job while another
   model can take it. A job that has waited 15 minutes may go to it anyway. A notice says when that starts, and `field-stats` shows it as `held_back`. Marks never make
@@ -442,7 +457,9 @@ The GIF and both screenshots use demo data.
   models switched on in that order (else the first in its list): the queue never asks it to load or switch a model. It never gets code
   reviews, tools jobs (or a job in a chain that used tools) or images. A server on this PC itself (127.0.0.1 or
   localhost) shares this PC's lane, so it runs only while that lane is free. Local only doesn't block it: it is on
-  your own network. If it doesn't answer, the job goes back to waiting and only that server's lane pauses. If its
+  your own network. If it doesn't answer, the job goes back to waiting and only that server pauses for the job:
+  the other added servers may take it at once. After 3 failures within one job chain (a split job's parts and join,
+  a follow-up chain, a two-model job), the whole chain skips that server for good; other jobs still try it. If its
   model answers with nothing (a thinking model can use the whole budget on thinking), a job that one of this PC's
   or the Ollama box's models fits goes back to them instead of failing, and no added server gets it again. A job that doesn't ask to think asks the
   server to turn thinking off (`enable_thinking: false`, where its template allows it). The reply is streamed, so the

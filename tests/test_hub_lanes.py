@@ -250,7 +250,8 @@ class HubLanes(unittest.TestCase):
                     if n.func.id == "update":
                         keys |= {k.arg for k in n.keywords if k.arg}
         self.assertGreater(len(seen), 50)
-        self.assertEqual(sorted(keys - {"pid"} - hl.RUN_FIELDS), [])
+        self.assertEqual(sorted(keys - {"pid"} - hl.RUN_FIELDS - hl.OWN_QUEUE_FIELDS), [])
+        self.assertFalse(hl.OWN_QUEUE_FIELDS & hl.RUN_FIELDS)
         self.assertEqual(sorted(hl.RUN_FIELDS - keys), ["override"])      # from _unpin(), passed as **
 
     # ------------------------------------------------------------- leases

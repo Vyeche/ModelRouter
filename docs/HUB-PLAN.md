@@ -157,7 +157,8 @@ the hub off leaves the local queues as they are. Jobs that were sent to the hub 
 ## Decisions (owner, 2026-12-12)
 
 1. **"Sum total" means pooled capacity:** each job runs on one model on one machine. Splitting a single job across
-   machines is out of scope.
+   machines is out of scope. *Changed 2026-12-14 (#210):* a sender may ask to split a long text into parts that run
+   as separate jobs at the same time, then one joining job. Each part is still one job on one model.
 2. **First machines:** the GPU PC and the home server's own Ollama. The llama.cpp boxes and other PCs come in step 5.
 3. **The cloud goes out from wherever it is signed in** (updated the same day): the GPU PC's queue uses its own
    keys as today. The hub sends cloud jobs to the PC and has no sign-in of its own (decided 2026-12-13, #159).

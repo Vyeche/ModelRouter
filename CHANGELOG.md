@@ -40,9 +40,16 @@ servers, and chats on other machines can use the queue.
   commit: send the saved diff and ask for a draft, before writing the message), and asks agents to hand work over
   wherever it saves tokens. The Hooks page can also have the agent ask you every few messages whether part of your
   request should be a batch job, and wait for your answer (Claude Code, Codex and oh-my-pi).
+- **One long job split across servers:** `split` in `submit` (`--split [N]` in the terminal) cuts a long text into
+  2 to 5 parts that run at the same time on different servers, then one model joins their answers. For summing up,
+  pulling out or listing over long text. On the GPU PC, Strata and Lemonade stay one lane, so the parts spread over
+  the Ollama box, added servers, other machines and the cloud (only with `cloud_ok`).
 
 ### Fixed
 
+- **A down added server no longer holds a job:** the job tries the other added servers at once, and after 3
+  failures within one job chain the chain skips that server for good (other jobs still try it). Before, a job kept
+  going back to the first server in the list while it was off, and never reached one that was on.
 - **Strata maintenance holds everywhere:** the hub no longer gets this PC's models, turns or its servers on the PC
   itself while it's on; a Lemonade turn that waited for its gate turn touches nothing; a job handed over just
   before goes back to waiting; guided mode won't switch Strata; `advise` says so; a malformed page request can't end
