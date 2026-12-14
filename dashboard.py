@@ -834,7 +834,7 @@ def state():
                            "ready": {t: mr.loaded_good(t, state=st) for t in sorted(set(mr.REMIND_NEEDS.values()))},
                            "loaded": st.get("model_id") or "",
                            "agents": [[a, AGENT_NAMES.get(a, a)] for a in mr.NUDGE_AGENTS],
-                           "every": list(mr.REMIND_EVERYS)},
+                           "every": list(mr.REMIND_EVERYS), "ask_every": list(mr.ASK_EVERYS)},
         "pc": None if hub else stats_now,       # on the hub, its own readings aren't the PC's
         "servers_page": _safe(lambda: servers_page(st, hub, provs, nas, jobs, stats=stats_now), []),
         "cloud_record": (rec := bq.cloud_record(policy)),
@@ -1418,13 +1418,14 @@ pre .nh.first { margin-top: 0; }
 .rm-list label { display: flex; gap: 10px; align-items: flex-start; padding: 6px 0; font-size: .86rem; cursor: pointer; }
 .rm-list label .side { display: block; font-size: .8rem; margin-top: 1px; }
 .rm-tag { font-size: .7rem; color: var(--muted); border: 1px solid var(--line-2); border-radius: 999px; padding: 0 6px;
-  margin-left: 6px; font-weight: 500; vertical-align: 1px; }
+  white-space: nowrap; margin-left: 6px; font-weight: 500; vertical-align: 1px; }
 .rm-tag.rm-live { color: var(--ok, #3fb950); border-color: currentColor; }
 .rm-now { margin: 0 0 6px; }
 .rm-agents { display: flex; flex-wrap: wrap; gap: 4px 18px; }
 .rm-agents label { display: flex; gap: 8px; align-items: center; min-height: 36px; font-size: .86rem; cursor: pointer; }
 .rm-list input, .rm-agents input { accent-color: var(--accent); width: 18px; height: 18px; flex: none; margin: 1px 0 0; }
 .rm-every { margin-top: 14px; }
+.rm-ask-note { display: block; font-weight: 400; margin-top: 2px; }
 .set-foot { display: flex; gap: 12px; align-items: center; margin-top: 14px; flex-wrap: wrap; }
 .flow { list-style: none; margin: 16px 0 0; padding: 0; display: flex; flex-wrap: wrap; align-items: center; row-gap: 14px; }
 .flow .node { border: 1px dashed var(--line-2); border-radius: 10px; padding: 10px 12px; display: grid; gap: 2px; max-width: 200px; font-size: .86rem; }
@@ -1859,6 +1860,10 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
     <fieldset class="rm-set"><legend>Agents to remind</legend><div class="rm-agents" id="rm-agents"></div></fieldset>
     <div class="set-row rm-every"><label for="rm-every"><b>At most one reminder per chat every</b></label>
       <select id="rm-every" data-k="rm-every"></select></div>
+    <div class="set-row rm-every"><label for="rm-ask"><b>Ask me about batch jobs every</b>
+      <span class="side rm-ask-note">The agent asks you, before it starts, whether part of your request should go to the queue,
+      and waits for your answer (Claude Code only)</span></label>
+      <select id="rm-ask" data-k="rm-ask"></select></div>
     <p class="side" id="rm-note" role="status"></p>
   </section>
 </main>
@@ -3370,6 +3375,8 @@ function renderRemind() {
   const ev_ = $("rm-every");
   ev_.replaceChildren(...rc.every.map(n => el("option", {value: String(n), text: n < 3600 ? (n / 60) + " min" : "hour",
     selected: n === data.settings.remind_every ? "" : null})));
+  $("rm-ask").replaceChildren(...(rc.ask_every || [0]).map(n => el("option", {value: String(n),
+    text: n ? n + " messages" : "Off", selected: n === (data.settings.remind_ask_every || 0) ? "" : null})));
 }
 function renderSettings() {
   renderProviders();          // skipped while the provider dialog is open, so the 4-second refresh never disturbs it
@@ -3475,6 +3482,8 @@ function renderFlow() {
 }
 $("add-form").addEventListener("submit", addModel);
 $("rounds").addEventListener("change", (ev) => saveSettings({cloud_rounds: Number(ev.target.value)}, "cloud retries"));
+$("rm-ask").addEventListener("change", (ev) => remindSave({remind_ask_every: Number(ev.target.value)},
+  ev.target.value === "0" ? "check-in off" : "a check-in every " + ev.target.selectedOptions[0].text));
 $("rm-every").addEventListener("change", (ev) => remindSave({remind_every: Number(ev.target.value)},
   "a reminder at most every " + ev.target.selectedOptions[0].text));
 $("spread").addEventListener("change", (ev) => saveSettings({cloud_spread: ev.target.checked}, "spread across idle providers " + (ev.target.checked ? "on" : "off")));

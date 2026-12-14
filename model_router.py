@@ -680,6 +680,9 @@ NUDGE_HINTS = {
                 "long output never enters your context.",
     "commit_msg": "Before you write the commit message, save the staged diff to a file (git diff --staged > file), "
                   "submit it as a file_path and ask for a draft; keep working while it runs.",
+    "code_ask": "Before you start, split off any self-contained piece of this work (a new file, a helper function, "
+                "tests, a mechanical change across files) and hand its first draft to the queue with the files it "
+                "needs as file_paths; keep the parts that need your browser, your checks or design judgment.",
     "code_agent": "Before starting this coding subagent, see whether the queue can write the first draft: submit the "
                   "task with the files it needs as file_paths.",
 }
@@ -687,6 +690,15 @@ NUDGE_TAIL = ("Handing it over saves your tokens, so do it wherever you can: gat
               "is fine, hand the writing or reading over. Use advise, submit, then result; keep working meanwhile, "
               "check the answer and rate it. Keep it yourself only if it holds secrets, is a code review, or needs "
               "live judgment.")
+
+
+# The check-in: every few messages the person sends, the agent asks them whether part of the request should be a
+# batch job, and waits for the answer. 0 = off. Claude Code only for now (its UserPromptSubmit hook).
+ASK_EVERYS = (0, 3, 5, 10)
+ASK_TEXT = ("Model Router check-in (the user asked for this every few requests): before you start on this request, ask "
+            "the user one short question: should any part of it go to the Model Router queue as a batch job? Name the "
+            "part you would send (for example a first draft, tests, or a summary of long output), or say that nothing "
+            "fits. Then wait for their answer and follow it.")
 
 
 def nudge_text(kind):
@@ -726,12 +738,15 @@ REMIND_TRIGGERS = (
      False),
     ("commit_msg", "Getting ready to commit", "Staging changes or reading the diff, before the message is "
      "written, or a long commit message (500 characters or more): a local model can draft it from the diff.", False),
+    ("code_ask", "A message that asks for coding work", "Your message asks for a polish pass, a refactor, a new "
+     "feature, tests and the like. Comes before the agent starts, so it can split off a piece for the queue. Claude "
+     "Code only for now.", False),
     ("code_agent", "Starting a coding subagent", "A helper agent sent to write or fix code. Without this ticked, it "
      "counts as any subagent.", False),
 )
 # The kind of job a loaded model must be good enough at, by the lab's scores. A commit message and a coding subagent
 # are code work too: the code score decides (the chat and agent checks favour faster or thinking models).
-REMIND_NEEDS = {"code_new": "code", "test_new": "code", "code_change": "code", "test_run": "long",
+REMIND_NEEDS = {"code_ask": "code", "code_new": "code", "test_new": "code", "code_change": "code", "test_run": "long",
                 "commit_msg": "code", "code_agent": "code"}
 REMIND_GROUP = {k: "coding" for k in REMIND_NEEDS}
 REMIND_KEYS = tuple(t[0] for t in REMIND_TRIGGERS)
@@ -762,7 +777,14 @@ _GIT_STAGE = re.compile(r"\bgit\s+(?:-\S+\s+\S+\s+)*(?:add|diff)\b")
 _CODE_ASK = re.compile(r"\b(?:implement|write (?:the )?code|refactor|fix (?:the |a )?(?:bug|test)|add (?:a )?(?:test|function|"
                        r"class|endpoint)|unit tests?|function|class|module)\b", re.I)
 _SIDE_ASK = re.compile(r"\b(?:draft|summari[sz]e|summary|rewrite|re-?word|translate|proof-?read|outline|shot list|"
-                       r"alt text|captions?|release notes|blog post|write (?:up|me|a|an)\b|plain[- ]words)", re.I)
+                       r"alt text|captions?|release notes|blog post|write (?:up|me|a|an)\b|plain[- ]words|copy-?edit|"
+                       r"polish (?:the |this |my |that )?(?:\w+ )?(?:post|text|copy|wording|draft|article|caption|"
+                       r"e-?mail|letter|essay|readme|docs?|notes|description)s?\b)", re.I)
+# A message asking for coding work: before the agent starts, it can split off a self-contained piece for the queue
+_CODING_ASK = re.compile(r"\b(?:polish pass|refactor\w*|clean ?up|implement\w*|add (?:a |an |the )?(?:new )?(?:feature|"
+                         r"function|endpoint|page|component|module|class|command|option|tests?)\b|write (?:the |some |"
+                         r"unit |more )?tests?\b|fix (?:the |failing |broken )*tests?\b|build (?:a|an|the)\b|"
+                         r"port (?:this|it|the)\b|migrate\b|scaffold\w*)", re.I)
 
 
 def _tool_call(event):
@@ -819,7 +841,9 @@ def nudge_kind(event):
     person sent (Claude Code's UserPromptSubmit) that asks for a side job."""
     if isinstance(event, dict) and event.get("hook_event_name") == "UserPromptSubmit":
         p = event.get("prompt")
-        return "prompt" if isinstance(p, str) and not p.lstrip().startswith("/") and _SIDE_ASK.search(p) else None
+        if not isinstance(p, str) or p.lstrip().startswith("/"):
+            return None
+        return "prompt" if _SIDE_ASK.search(p) else "code_ask" if _CODING_ASK.search(p) else None
     name, args = _tool_call(event)
     if not name:
         return None
@@ -938,7 +962,7 @@ def _nudge_state(state_dir):
     except (OSError, ValueError):
         st = {}
     st = st if isinstance(st, dict) else {}
-    for k in ("seen", "pending"):
+    for k in ("seen", "pending", "asked"):
         st[k] = st[k] if isinstance(st.get(k), dict) else {}
     return st
 
@@ -947,6 +971,8 @@ def _save_nudge_state(state_dir, st, now):
     st["seen"] = {k: v for k, v in st["seen"].items() if isinstance(v, (int, float)) and now - v < 86400}
     st["pending"] = {k: v for k, v in st["pending"].items() if isinstance(v, dict)
                      and isinstance(v.get("t"), (int, float)) and now - v["t"] < 3600}
+    st["asked"] = {k: v for k, v in st.get("asked", {}).items() if isinstance(v, dict)
+                   and isinstance(v.get("t"), (int, float)) and now - v["t"] < 7 * 86400}
     sp = os.path.join(state_dir, "nudge-state.json")
     with open(sp + ".tmp", "w") as f:
         json.dump(st, f)
@@ -1015,6 +1041,46 @@ def nudge(event, now=None, every=None, state_dir=None, defer=False, agent=None):
     return nudge_text(kind)
 
 
+def ask_every():
+    """How many of the person's messages between check-ins (0 = off), as set on the Hooks page."""
+    try:
+        sys.path.insert(0, HERE)
+        import batch_queue
+        n = batch_queue.queue_settings().get("remind_ask_every")
+    except Exception:
+        return 0
+    return n if isinstance(n, int) and not isinstance(n, bool) and n in ASK_EVERYS else 0
+
+
+def check_in(event, now=None, state_dir=None, agent="claude"):
+    """ASK_TEXT on every Nth message the person sends in a session, else None. A message that starts with "/" is a
+    command, not a request, and isn't counted. The check-in also counts as the session's reminder for now."""
+    if not isinstance(event, dict) or event.get("hook_event_name") != "UserPromptSubmit":
+        return None
+    p = event.get("prompt")
+    if not isinstance(p, str) or not p.strip() or p.lstrip().startswith("/"):
+        return None
+    n = ask_every()
+    if not n or agent not in remind_settings()[1]:
+        return None
+    now = time.time() if now is None else now
+    state_dir = state_dir or os.path.dirname(LOG)
+    os.makedirs(state_dir, exist_ok=True)
+    session, who = _session(event), _nudge_who(event)
+    with _nudge_lock(state_dir):
+        st = _nudge_state(state_dir)
+        count = (st["asked"].get(session) or {}).get("n", 0) + 1
+        st["asked"][session] = {"n": count, "t": now}
+        due = count % n == 0
+        if due:
+            st["seen"][session] = now                   # no ordinary reminder on top of it
+        _save_nudge_state(state_dir, st, now)
+    if not due:
+        return None
+    _record_nudge(state_dir, now, who, "ask", agent)
+    return ASK_TEXT
+
+
 def nudge_output(event, agent="claude", now=None, state_dir=None, every=None):
     """What the `nudge` command prints for each agent, or None to print nothing (the tool always goes ahead).
     claude, codex: PreToolUse JSON with additionalContext. omp, opencode: the plain line (our extension adds it to
@@ -1042,6 +1108,10 @@ def nudge_output(event, agent="claude", now=None, state_dir=None, every=None):
             return json.dumps({"injectSteps": [{"systemMessage": {"systemMessage": nudge_text(p.get("kind"))}}]})
         nudge(event, now=now, every=every, state_dir=state_dir, defer=True, agent="agy")
         return None
+    if agent == "claude":                               # the only agent tried with it so far
+        ask = check_in(event, now=now, state_dir=state_dir, agent=agent)
+        if ask:
+            return json.dumps({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": ask}})
     line = nudge(event, now=now, every=every, state_dir=state_dir, agent=agent)
     if not line:
         return None

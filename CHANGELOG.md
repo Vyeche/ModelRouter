@@ -29,10 +29,12 @@ servers, and chats on other machines can use the queue.
 - **Reminders for agents:** Claude Code, Codex, Antigravity, oh-my-pi and OpenCode get a short reminder to hand
   side jobs to the queue, and the Stats page shows which agents get reminded. A Hooks page in the
   dashboard's menu chooses what they fire on, from a list of suggestions, which agents get them and how often.
-  Coding triggers (new code or test files, big changes, test runs, getting ready to commit, coding subagents) fire only
+  Coding triggers (a message asking for coding work, new code or test files, big changes, test runs, getting ready
+  to commit, coding subagents) fire only
   while the loaded model is good at that kind of job. Each reminder names the job to hand over (getting ready to
   commit: send the saved diff and ask for a draft, before writing the message), and asks agents to hand work over
-  wherever it saves tokens.
+  wherever it saves tokens. The Hooks page can also have the agent ask you every few messages whether part of your
+  request should be a batch job, and wait for your answer.
 
 ### Fixed
 
