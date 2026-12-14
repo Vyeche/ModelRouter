@@ -183,6 +183,18 @@ class Router(unittest.TestCase):
                   "Review this draft of a C++ implementation: int add(int a, int b) { return a - b; }",
                   "review this text: x = y; return x"):
             self.assertEqual(mr.classify(p)[0], "review", p)
+        # a writing job that only mentions reviews is not one; asking for one anywhere still is
+        for p in ("Write a pull request description from the facts below. Facts: code reviews never run on a local "
+                  "model; the new test keeps code reviews out.",
+                  "Draft release notes: the router now refuses security review jobs sooner.",
+                  "Summarize this changelog entry: added a code review step to the guide."):
+            self.assertNotEqual(mr.classify(p)[0], "review", p)
+        for p in ("Write a code review of this diff", "Write a short summary, then review this function",
+                  "Draft notes, and look for bugs in the parser", "Summarize the change and do a code review of it",
+                  "Write up the code review findings and review the patch again", "Draft a security review",
+                  "Write a summary. Also audit the code for bugs", "Please write a thorough review of this PR",
+                  "Give me a review of my function"):
+            self.assertEqual(mr.classify(p)[0], "review", p)
         self.assertEqual(mr.classify("Prove that the sum is even")[0], "reasoning")
         self.assertEqual(mr.classify("Refactor this python function")[0], "code")
         self.assertIsNone(mr.classify("hi, how are you?")[0])

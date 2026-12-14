@@ -508,7 +508,8 @@ def render(res):
 
 # ---------- automatic task guess (no model involved) ----------
 
-_REVIEW = re.compile(r"\b(code review|review (this|the|my)\b|security review|look for bugs)", re.I)
+_REVIEW = re.compile(r"\b(code review|review (this|the|my)\b|reviews? of (this|the|my|your)\b|security review|"
+                     r"look for bugs)", re.I)
 # "Review the wording of these labels" is not a code review. Only when what is reviewed is plainly prose and no code
 # word is anywhere in the prompt; anything unsure stays a review (reviews never run on a local model).
 _REVIEW_SURE = re.compile(r"\b(code review|security review|look for bugs)", re.I)
@@ -523,6 +524,14 @@ _MAYBE_CODE = re.compile(r"\b(files?|modules?|class(es)?|methods?|config\w*|sql|
 # "audit" and "find bugs" alone also fit non-code work ("audit the backup snapshots"): review only with code nearby
 _REVIEW_WEAK = re.compile(r"\b(audit|find (the |any )?bugs?)\b", re.I)
 _CODE_NEAR = re.compile(r"\b(diff|patch|pull request|PR|commit|code|codebase)\b", re.I)
+# A job that asks for writing ("Write a PR description...", "Draft release notes...") may mention reviews as
+# content ("code reviews stay off local models"). Its review words count only when one asks for a review: "review
+# this/the/my", "look for bugs", "do a code review". "Write a code review" is not a writing ask: the lookahead keeps it.
+_WRITE_ASK = re.compile(r"^\W*(?:please\s+)?(?:write|draft|compose|summari[sz]e|rewrite|reword|translate|outline)\b"
+                        r"(?!\s+(?:me\s+)?(?:(?:a|an|the|my|this|your)\s+)?(?:\w+\s+)?(?:code\s+|security\s+)?"
+                        r"(?:reviews?|audit)\b)", re.I)
+_REVIEW_ASK = re.compile(r"\breview (this|the|my|it|these|those)\b|\breviews? of (this|the|my|your)\b|\blook for bugs|\bfind (the |any )?bugs?\b|\baudit\b|"
+                         r"\b(do|run|perform|give|make|write)( me)? (a |an |the )?(\w+ )?(code |security )?review\b", re.I)
 _REASON = re.compile(r"\b(prove|proof|derive|derivation|probability|theorem|equation|explain why|why does|why is|"
                      r"logic puzzle|step by step|calculate|solve for)\b", re.I)
 _CODE = re.compile(r"```|\b(refactor|stack ?trace|traceback|compile|implement|function|regex|unit tests?|"
@@ -543,7 +552,8 @@ def classify(prompt, images=0, extra_chars=0):
     codey = _CODE.search(p) or _CODE_NEAR.search(p)
     prose = _REVIEW_PROSE.search(p) and not codey and not _MAYBE_CODE.search(p) and not _REVIEW_SURE.search(p) \
         and len(_REVIEW.findall(p)) == len(_REVIEW_PROSE.findall(p))       # every "review the ..." is about prose
-    if (_REVIEW.search(p) and not prose) or (_REVIEW_WEAK.search(p) and codey):
+    about_reviews = _WRITE_ASK.match(p) and not _REVIEW_ASK.search(p)   # writing that only mentions reviews
+    if not about_reviews and ((_REVIEW.search(p) and not prose) or (_REVIEW_WEAK.search(p) and codey)):
         return "review", tokens or None, "asks for a review"
     if _REASON.search(prompt or ""):
         return "reasoning", tokens or None, "looks like reasoning or maths"

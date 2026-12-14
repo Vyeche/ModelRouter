@@ -61,7 +61,9 @@ The agent asks you for the machine-specific values; they stay in your config fil
 1. **Guess the task.** `classify()` uses plain rules, no model, so it adds no delay:
    - an image attached → `vision`;
    - about 64K tokens or more → `long`;
-   - review or audit wording → `review`;
+   - review or audit wording → `review`. A job that asks for writing ("Write a PR description…", "Draft release
+     notes…") and only mentions reviews as content isn't one; asking for one anywhere in it ("…then review this
+     function", "look for bugs", "write a code review") still is;
    - proof, maths or "why" wording → `reasoning`;
    - code words or code fences → `code`;
    - anything else → no guess, so no hint. Short chat is never guessed, because speed-only advice would nag on every question.
