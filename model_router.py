@@ -693,7 +693,7 @@ NUDGE_TAIL = ("Handing it over saves your tokens, so do it wherever you can: gat
 
 
 # The check-in: every few messages the person sends, the agent asks them whether part of the request should be a
-# batch job, and waits for the answer. 0 = off. Claude Code only for now (its UserPromptSubmit hook).
+# batch job, and waits for the answer. 0 = off. Claude Code and oh-my-pi, whose hooks see the person's messages.
 ASK_EVERYS = (0, 3, 5, 10)
 ASK_TEXT = ("Model Router check-in (the user asked for this every few requests): before you start on this request, ask "
             "the user one short question: should any part of it go to the Model Router queue as a batch job? Name the "
@@ -718,7 +718,7 @@ REMIND_TRIGGERS = (
     ("page", "Reading a web page", "Fetching a page to read or sum up.", True),
     ("prompt", "A message that asks for a side job",
      "Your message asks for a draft, summary, rewrite, translation, outline or the like. Comes before the agent "
-     "starts. Claude Code only for now.", False),
+     "starts. Claude Code and oh-my-pi only for now.", False),
     ("shell_doc", "A shell command that writes a doc", "A long text written into a .md, .txt or .rst file from the "
      "shell, as some agents do instead of using their write tool.", False),
     ("search", "A web search", "Searching the web to gather or sum up results.", False),
@@ -740,7 +740,7 @@ REMIND_TRIGGERS = (
      "written, or a long commit message (500 characters or more): a local model can draft it from the diff.", False),
     ("code_ask", "A message that asks for coding work", "Your message asks for a polish pass, a refactor, a new "
      "feature, tests and the like. Comes before the agent starts, so it can split off a piece for the queue. Claude "
-     "Code only for now.", False),
+     "Code and oh-my-pi only for now.", False),
     ("code_agent", "Starting a coding subagent", "A helper agent sent to write or fix code. Without this ticked, it "
      "counts as any subagent.", False),
 )
@@ -1108,8 +1108,10 @@ def nudge_output(event, agent="claude", now=None, state_dir=None, every=None):
             return json.dumps({"injectSteps": [{"systemMessage": {"systemMessage": nudge_text(p.get("kind"))}}]})
         nudge(event, now=now, every=every, state_dir=state_dir, defer=True, agent="agy")
         return None
-    if agent == "claude":                               # the only agent tried with it so far
+    if agent in ("claude", "omp"):                      # the agents that pass on the person's messages
         ask = check_in(event, now=now, state_dir=state_dir, agent=agent)
+        if ask and agent == "omp":
+            return ask
         if ask:
             return json.dumps({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": ask}})
     line = nudge(event, now=now, every=every, state_dir=state_dir, agent=agent)

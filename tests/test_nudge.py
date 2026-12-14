@@ -264,6 +264,11 @@ class Nudge(unittest.TestCase):
             out = json.loads(mr.nudge_output(msg("c"), "claude", now=40, state_dir=self.dir))
             self.assertEqual(out["hookSpecificOutput"], {"hookEventName": "UserPromptSubmit",
                                                          "additionalContext": mr.ASK_TEXT})
+            for i in range(2):                                                   # oh-my-pi gets the plain line
+                mr.nudge_output(msg("o"), "omp", now=45 + i, state_dir=self.dir)
+            self.assertEqual(mr.nudge_output(msg("o"), "omp", now=48, state_dir=self.dir), mr.ASK_TEXT)
+            got = [mr.nudge_output(msg("x"), "codex", now=60 + i, state_dir=self.dir) for i in range(3)]
+            self.assertNotIn(mr.ASK_TEXT, "".join(g or "" for g in got))       # Codex: not tried with it yet
             bq.set_queue_settings(remind_agents=["codex"])                           # Claude Code not reminded
             self.assertIsNone(mr.check_in(msg("d"), now=50, state_dir=self.dir) or
                               mr.check_in(msg("d"), now=51, state_dir=self.dir) or
@@ -366,6 +371,8 @@ class HookFiles(unittest.TestCase):
             ts = f.read()
         self.assertIn('"nudge", "--agent", "omp"', ts)
         self.assertIn("additionalContext", ts)
+        self.assertIn('pi.on("before_agent_start"', ts)            # the person's messages: check-in and reminders
+        self.assertIn('hook_event_name: "UserPromptSubmit"', ts)
         with open(os.path.join(d, "opencode-model-router-nudge.ts")) as f:
             ts = f.read()
         self.assertIn('"nudge", "--agent", "opencode"', ts)
