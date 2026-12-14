@@ -2926,7 +2926,7 @@ def run_provider(job, pid, model):
     that model: never a load or a switch, never a review, tools or images."""
     if not queue_settings().get("spare"):
         raise Retry(SPARE_OFF)                    # switched off since the job was handed over
-    p = next((x for x in _providers() if x["id"] == pid), None)
+    p = next((x for x in _all_providers() if x["id"] == pid), None)
     if not p or not provider_ready(p, model):
         raise Retry("that added server is gone, switched off or no longer lists " + model)
     if not provider_job_ok(job):
@@ -3932,9 +3932,10 @@ def _model_change(job, model, allow_cloud, policy, by):
         think = bool((auto or {}).get(model)) if isinstance(auto, dict) else False
         ch.update(fits={model: think}, override={"model": model, "where": srv, "by": by}, cloud_first=None)
     elif model.startswith(PROVIDER_PREFIX) and "/" in model:
-        # A model on an added server (Settings page, "Give it queue jobs"): that server and model only, no wait.
+        # A model on an added server (Settings page, "Give it queue jobs"), or on the hub one another machine offers
+        # now (<server>@<machine>, #155): that server and model only, no wait.
         pid, name = model[len(PROVIDER_PREFIX):].split("/", 1)
-        p = next((x for x in _providers() if x["id"] == pid), None)
+        p = next((x for x in _all_providers() if x["id"] == pid), None)
         if not p or not provider_ready(p, name):
             raise ValueError(f"model {model!r} isn't set up here" if by == "its sender" else "that model isn't set up here")
         if job.get("task") == "review":
