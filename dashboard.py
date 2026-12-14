@@ -1720,7 +1720,7 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
 <header class="top"><div class="top-in">
   <a class="brand" href="#" aria-label="Model Router: home"><img src="/favicon.svg" width="26" height="26" alt=""><h1>Model Router</h1></a>
   <nav class="views" aria-label="Views">
-    <a href="#" data-view="queue">Queue<span class="nbadge qbadge" id="qbadge" hidden></span></a><a href="#stats" data-view="stats">Stats</a><a href="#server-list" data-view="server-list">Servers</a><a href="#notices" data-view="notices">Notices<span class="nbadge" id="nbadge" hidden></span></a><a href="#settings" data-view="settings">Settings</a><a href="#help" data-view="help">Help</a>
+    <a href="#" data-view="queue">Queue<span class="nbadge qbadge" id="qbadge" hidden></span></a><a href="#stats" data-view="stats">Stats</a><a href="#server-list" data-view="server-list">Servers</a><a href="#notices" data-view="notices">Notices<span class="nbadge" id="nbadge" hidden></span></a><a href="#settings" data-view="settings">Settings</a><a href="#hooks" data-view="hooks" id="nav-hooks">Hooks</a><a href="#help" data-view="help">Help</a>
   </nav>
   <div class="fresh loading" id="fresh">Loading…</div>
   <div class="servers" id="servers">
@@ -1834,6 +1834,25 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
   </div>
   <ul class="notices srvlist" id="srvlist"></ul>
 </main>
+<main id="v-hooks" class="single" hidden>
+  <div class="st-head"><div><h2 class="page">Hooks</h2>
+    <p class="side">Each agent (Claude Code, Codex, Antigravity, oh-my-pi, OpenCode) runs a small hook that reminds it to
+      hand side jobs to the queue. Choose here what it fires on, which agents get it and how often. The hook files
+      and where each goes are in the repo's <code>hooks/</code> folder and the README; the Stats page counts the
+      reminders.</p></div></div>
+  <p class="side" id="hooks-hub" hidden>Reminders follow each machine's own settings, so they are chosen on the GPU PC's own
+    dashboard, not on the hub's.</p>
+  <section class="box" id="set-remind" hidden>
+    <h3 class="h">Reminders</h3>
+    <p class="side">Tick the moments that should get a reminder: the first four are on by default, the rest are
+      suggestions to try. A reminder is one line for the agent; it never stops a tool.</p>
+    <fieldset class="rm-set"><legend>Remind when an agent is</legend><div class="rm-list" id="rm-triggers"></div></fieldset>
+    <fieldset class="rm-set"><legend>Agents to remind</legend><div class="rm-agents" id="rm-agents"></div></fieldset>
+    <div class="set-row rm-every"><label for="rm-every"><b>At most one reminder per chat every</b></label>
+      <select id="rm-every" data-k="rm-every"></select></div>
+    <p class="side" id="rm-note" role="status"></p>
+  </section>
+</main>
 <main id="v-notices" class="single" hidden>
   <div class="st-head">
     <div><h2 class="page">Notices</h2><p class="side">A history of problems: a cloud model that needs signing in, hits a
@@ -1903,17 +1922,6 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
     <p class="side">Cloud tools that run in a locked box on this PC, with your own sign-in. Off means they're skipped in
       every chain.</p>
     <div class="set-backends" id="set-backends"></div>
-  </section>
-  <section class="box set-sec" id="set-remind" hidden>
-    <h3 class="h">Reminders</h3>
-    <p class="side">When an agent's hook reminds it to hand a side job to the queue. Tick the moments that should get a
-      reminder: the first four are on by default, the rest are suggestions to try. A reminder is one line for the
-      agent; it never stops a tool.</p>
-    <fieldset class="rm-set"><legend>Remind when an agent is</legend><div class="rm-list" id="rm-triggers"></div></fieldset>
-    <fieldset class="rm-set"><legend>Agents to remind</legend><div class="rm-agents" id="rm-agents"></div></fieldset>
-    <div class="set-row rm-every"><label for="rm-every"><b>At most one reminder per chat every</b></label>
-      <select id="rm-every" data-k="rm-every"></select></div>
-    <p class="side" id="rm-note" role="status"></p>
   </section>
   <section class="box set-sec">
     <h3 class="h">Recent changes</h3>
@@ -2909,7 +2917,7 @@ function alertBanner(msg) { fetchMsg = msg; showBanner(); }
 function actionError(msg) { actMsg = msg; clearTimeout(actTimer); actTimer = setTimeout(() => { actMsg = ""; showBanner(); }, 10000); showBanner(); }
 function fromHash() {
   const [h, q] = location.hash.slice(1).split(/&(.*)/s), p = new URLSearchParams(q || "");
-  if (h === "stats" || h === "help" || h === "notices" || h === "settings" || h === "server-list") view = h;
+  if (h === "stats" || h === "help" || h === "notices" || h === "settings" || h === "server-list" || h === "hooks") view = h;
   else { view = "queue"; tab = (h === "finished" || h === "all") ? h : "active";
     filt = {who: (p.get("who") || "").slice(0, 80), status: FILTER_STATUS.includes(p.get("status")) ? p.get("status") : "",
       type: p.get("type") in MODEL_TYPE ? p.get("type") : "", model: (p.get("model") || "").slice(0, 120),
@@ -2938,7 +2946,8 @@ function renderAll(force) {
   const fh = view === "queue" ? filterHash() : "";
   const hash = view !== "queue" ? view : (tab === "active" && !fh ? "" : tab + (fh ? "&" + fh : ""));
   if (location.hash.slice(1) !== hash) history.replaceState(null, "", hash ? "#" + hash : location.pathname + location.search);
-  for (const v of ["queue", "stats", "help", "notices", "settings", "server-list"]) $("v-" + v).hidden = view !== v;
+  for (const v of ["queue", "stats", "help", "notices", "settings", "server-list", "hooks"]) $("v-" + v).hidden = view !== v;
+  $("nav-hooks").hidden = !(data && data.remind_choices);      // the hub's dashboard: reminders are chosen on each machine
   for (const a of document.querySelectorAll(".views a"))
     if (a.dataset.view === view) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
   renderServers();
@@ -2948,6 +2957,7 @@ function renderAll(force) {
   else if (view === "notices") renderNotices();
   else if (view === "server-list") renderServerList();
   else if (view === "settings") renderSettings();
+  else if (view === "hooks") renderRemind();
   else renderHelp();
   renderNoticeBadge(); renderQueueBadge(); renderPop();
 }
@@ -3315,6 +3325,7 @@ function remindSave(body, what) {
 function renderRemind() {
   const rc = data.remind_choices, sec = $("set-remind");
   sec.hidden = !rc;
+  $("hooks-hub").hidden = !!rc;
   if (!rc || sec.contains(document.activeElement)) return;     // keep focus where it is while someone is using it
   const on = data.settings.remind_on || [], agents = data.settings.remind_agents || [];
   $("rm-triggers").replaceChildren(...rc.triggers.map(t => {
@@ -3341,7 +3352,6 @@ function renderRemind() {
 function renderSettings() {
   renderProviders();          // skipped while the provider dialog is open, so the 4-second refresh never disturbs it
   renderHistory();
-  renderRemind();
   if (!chainBusy) renderLocal();
   const be = $("set-backends"); be.replaceChildren();
   for (const k of ["codex", "opencode"]) {
