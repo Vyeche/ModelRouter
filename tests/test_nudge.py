@@ -255,6 +255,16 @@ class Nudge(unittest.TestCase):
         self.assertEqual(dashboard.stats_for([], now, nudges)["day"]["nudged_agent"],
                          [["OpenCode", 2], ["not recorded", 1]])
 
+    def test_the_hooks_page_saves_what_is_ticked_on_screen(self):
+        """Ticking boxes one after another kept only the last: each save sent the list from the page's last drawing,
+        and the page isn't redrawn while a box has focus. Each save now reads the boxes when it runs, one at a time."""
+        page = dashboard.page_html()
+        self.assertIn('remindSave(() => ({remind_on: remindTicked("rm-t-"', page)
+        self.assertIn('remindSave(() => ({remind_agents: remindTicked("rm-a-"', page)
+        self.assertIn("remindQueue = remindQueue.then(", page)
+        self.assertNotIn("on.includes(k))}", page)
+        self.assertNotIn("agents.includes(a))}", page)
+
 
 class HookFiles(unittest.TestCase):
     def test_the_example_hooks_call_the_command_for_their_agent(self):
