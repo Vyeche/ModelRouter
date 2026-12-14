@@ -41,15 +41,65 @@ class Nudge(unittest.TestCase):
         self.assertEqual(self.kind("write", {"path": "/p/notes.txt", "content": "hi"}), "doc")
         self.assertEqual(mr.nudge_kind({"toolCall": {"name": "write_file", "args": {"Path": "/p/a.md", "Content": "x"}}}),
                          "doc")
-        self.assertEqual(self.kind("Edit", {"file_path": "/p/README.md", "new_string": DOC}), "doc")
+        self.assertEqual(self.kind("Edit", {"file_path": "/p/README.md", "new_string": DOC}), "doc_edit")
         self.assertEqual(self.kind("WebFetch", {"url": "https://example.com"}), "page")
         self.assertEqual(self.kind("mcp__searxng__fetch_content", {"url": "https://example.com"}), "page")
         self.assertEqual(self.kind("read", {"path": "https://example.com/x"}), "page")
         # OpenCode's own tool and argument names
         self.assertEqual(self.kind("write", {"filePath": "/p/docs/A.md", "content": "hi"}), "doc")
-        self.assertEqual(self.kind("edit", {"filePath": "/p/README.md", "oldString": "a", "newString": DOC}), "doc")
+        self.assertEqual(self.kind("edit", {"filePath": "/p/README.md", "oldString": "a", "newString": DOC}), "doc_edit")
         self.assertIsNone(self.kind("edit", {"filePath": "/p/README.md", "oldString": "a", "newString": "b"}))
         self.assertEqual(self.kind("webfetch", {"url": "https://example.com"}), "page")
+
+    def test_the_suggested_triggers(self):
+        long_doc = "cat > /p/posts/hub.md <<'EOF'\n" + DOC + "\nEOF"
+        self.assertEqual(self.kind("Bash", {"command": long_doc}), "shell_doc")
+        self.assertIsNone(self.kind("Bash", {"command": "echo hi > /p/a.md"}))            # short: not worth a job
+        self.assertIsNone(self.kind("Bash", {"command": "cat > /h/.claude/memory/a.md <<'EOF'\n" + DOC}))
+        self.assertIsNone(self.kind("Bash", {"command": "python3 build.py > out.log " + DOC}))
+        self.assertEqual(self.kind("Bash", {"command": "gh pr create --body '" + DOC + "'"}), "issue")
+        self.assertEqual(self.kind("mcp__gitea__issue_write", {"method": "create", "body": DOC}), "issue")
+        self.assertIsNone(self.kind("mcp__gitea__issue_write", {"method": "add_labels", "labels": [1]}))
+        self.assertEqual(self.kind("WebSearch", {"query": "x"}), "search")
+        self.assertEqual(self.kind("mcp__searxng__search", {"query": "x"}), "search")
+        self.assertIsNone(self.kind("mcp__gitea__search_issues", {"query": "x"}))
+        self.assertEqual(self.kind("Read", {"file_path": "/p/run.log"}), "log")
+        self.assertEqual(self.kind("Read", {"file_path": "/p/shot.PNG"}), "image")
+        self.assertIsNone(self.kind("Read", {"file_path": "/p/app.py"}))
+        self.assertEqual(self.kind("mcp__claude-in-chrome__computer", {"action": "type", "text": DOC}), "browser_text")
+        self.assertEqual(self.kind("mcp__claude-in-chrome__browser_batch",
+                                   {"actions": [{"action": "click"}, {"action": "type", "text": DOC}]}), "browser_text")
+        self.assertIsNone(self.kind("mcp__claude-in-chrome__computer", {"action": "type", "text": "hello"}))
+        ask = {"hook_event_name": "UserPromptSubmit", "session_id": "s"}
+        self.assertEqual(mr.nudge_kind(dict(ask, prompt="Can you draft the release notes?")), "prompt")
+        self.assertIsNone(mr.nudge_kind(dict(ask, prompt="fix the failing test in hub.py")))
+        self.assertIsNone(mr.nudge_kind(dict(ask, prompt="/ship summarise")))              # a slash command
+        self.assertEqual([t[0] for t in mr.REMIND_TRIGGERS], list(mr.REMIND_KEYS))
+        self.assertEqual(mr.REMIND_DEFAULT, ("agent", "doc", "doc_edit", "page"))
+
+    def test_the_settings_page_chooses_triggers_agents_and_spacing(self):
+        import batch_queue as bq
+        ask = {"hook_event_name": "UserPromptSubmit", "prompt": "summarise this log", "session_id": "p1", "cwd": "/p/x"}
+        web = {"tool_name": "WebFetch", "tool_input": {"url": "https://example.com"}, "session_id": "w1", "cwd": "/p/x"}
+        self.assertIsNone(mr.nudge_output(ask, "claude", now=10, state_dir=self.dir))       # off by default
+        try:
+            bq.set_queue_settings(remind_on=["prompt", "agent"], remind_agents=["claude"], remind_every=900)
+            out = json.loads(mr.nudge_output(ask, "claude", now=10, state_dir=self.dir))
+            self.assertEqual(out["hookSpecificOutput"]["hookEventName"], "UserPromptSubmit")
+            self.assertIsNone(mr.nudge_output(web, "claude", now=10, state_dir=self.dir))   # page now off
+            self.assertIsNone(mr.nudge_output(dict(ask, session_id="p2"), "codex", now=10, state_dir=self.dir))
+            self.assertIsNone(mr.nudge_output(ask, "claude", now=10 + 600, state_dir=self.dir))   # 15 min apart now
+            self.assertIsNotNone(mr.nudge_output(ask, "claude", now=10 + 901, state_dir=self.dir))
+            for bad in ({"remind_on": ["nope"]}, {"remind_on": "agent"}, {"remind_agents": ["someone"]},
+                        {"remind_every": 7}, {"remind_every": True}):
+                with self.assertRaises(ValueError):
+                    bq.set_queue_settings(**bad)
+            st = dashboard.state()
+            self.assertEqual([t["key"] for t in st["remind_choices"]["triggers"]], list(mr.REMIND_KEYS))
+            self.assertEqual(st["settings"]["remind_on"], ["agent", "prompt"])             # the page's order
+        finally:
+            bq.set_queue_settings(remind_on=list(mr.REMIND_DEFAULT), remind_agents=list(mr.NUDGE_AGENTS),
+                                  remind_every=300)
 
     def test_code_small_edits_and_own_notes_are_left_alone(self):
         self.assertIsNone(self.kind("Write", {"file_path": "/p/app.py", "content": DOC}))
@@ -66,7 +116,7 @@ class Nudge(unittest.TestCase):
         self.assertEqual(self.kind("apply_patch", {"command": add}), "doc")
         self.assertIsNone(self.kind("apply_patch", {"command": upd}))
         big = "*** Begin Patch\n*** Update File: docs/OLD.md\n@@\n-a\n+" + DOC + "\n*** End Patch"
-        self.assertEqual(self.kind("apply_patch", {"command": big}), "doc")
+        self.assertEqual(self.kind("apply_patch", {"command": big}), "doc_edit")
         self.assertIsNone(self.kind("apply_patch", {"command": code}))
         # only what the patch adds to a doc counts: not a big code change beside it, not context lines
         mixed = ("*** Begin Patch\n*** Update File: README.md\n@@\n-a\n+b\n*** Update File: src/app.py\n@@\n+"
@@ -168,6 +218,11 @@ class HookFiles(unittest.TestCase):
                 text = f.read()
             json.loads(text)
             self.assertIn(f"model-router nudge --agent {agent}", text, name)
+        with open(os.path.join(d, "claude-code.json")) as f:
+            hooks = json.load(f)["hooks"]
+        self.assertIn("UserPromptSubmit", hooks)                     # a message that asks for a side job
+        for tool in ("Bash", "Read", "WebSearch", "Write", "Agent"):   # every trigger's tools reach the command
+            self.assertIn(tool, hooks["PreToolUse"][0]["matcher"].split("|"))
         with open(os.path.join(d, "omp-model-router-nudge.ts")) as f:
             ts = f.read()
         self.assertIn('"nudge", "--agent", "omp"', ts)

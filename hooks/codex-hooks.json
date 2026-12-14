@@ -3,7 +3,7 @@
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "spawn_agent|Agent|apply_patch|mcp__.*fetch_content",
+        "matcher": "spawn_agent|Agent|apply_patch|Bash|shell|exec_command|web_search|mcp__.*",
         "hooks": [
           { "type": "command", "command": "model-router nudge --agent codex", "timeout": 5 }
         ]

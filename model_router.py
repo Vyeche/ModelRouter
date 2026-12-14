@@ -643,11 +643,43 @@ NUDGE_TEXT = ("Model Router reminder: if this is a self-contained side job (a fi
               "tools or live judgment, holds secrets, is a code review, or is only a few tool calls.")
 NUDGE_DOCS = (".md", ".txt", ".rst")
 NUDGE_AGENTS = ("claude", "codex", "agy", "omp", "opencode")
+# What a hook can remind on, in the order the Settings page lists them: (key, name, one line, on by default).
+# The first four are the long-standing ones; the rest are suggestions to switch on.
+REMIND_TRIGGERS = (
+    ("agent", "Starting a subagent", "A helper agent for a self-contained task could be a queue job instead.", True),
+    ("doc", "Writing a new doc", "A new .md, .txt or .rst file (never the agent's own notes or memory).", True),
+    ("doc_edit", "A big edit to a doc", "1,500 characters or more of a doc changed at once.", True),
+    ("page", "Reading a web page", "Fetching a page to read or sum up.", True),
+    ("prompt", "A message that asks for a side job",
+     "Your message asks for a draft, summary, rewrite, translation, outline or the like. Comes before the agent "
+     "starts. Claude Code only for now.", False),
+    ("shell_doc", "A shell command that writes a doc", "A long text written into a .md, .txt or .rst file from the "
+     "shell, as some agents do instead of using their write tool.", False),
+    ("search", "A web search", "Searching the web to gather or sum up results.", False),
+    ("issue", "A long issue, pull request or comment", "800 characters or more of text, through an MCP tool or gh.",
+     False),
+    ("browser_text", "Long text typed into a web page", "1,500 characters or more typed into a page, like a blog post "
+     "in an editor.", False),
+    ("log", "Reading a log or data file", "A .log, .jsonl or .csv file: summing one up is a good queue job.", False),
+    ("image", "Looking at an image file", "A narrow yes/no check of an image can run on a local model.", False),
+)
+REMIND_KEYS = tuple(t[0] for t in REMIND_TRIGGERS)
+REMIND_DEFAULT = tuple(t[0] for t in REMIND_TRIGGERS if t[3])
+REMIND_EVERYS = (60, 300, 900, 1800, 3600)       # the Settings page's choices for the time between reminders
 # Tool names in Claude Code, Codex, Antigravity CLI (agy), oh-my-pi (omp) and OpenCode
 _SUBAGENT = {"Agent", "Task", "task", "spawn_agent", "invoke_subagent"}
 _WRITE = {"Write", "write", "write_file"}
 _EDIT = {"Edit", "MultiEdit", "edit", "edit_file"}
+_READ = {"Read", "read", "read_file", "view_file", "view"}
+_SHELL = {"Bash", "bash", "shell", "exec_command", "run_shell_command", "run_command"}
+_SEARCH = {"WebSearch", "websearch", "web_search", "google_web_search", "search_web"}
 _PATCH_FILE = re.compile(r"^\*\*\* (Add|Update) File: (.+)$", re.M)
+_SHELL_DOC = re.compile(r"(?:>>?|\btee\b(?:\s+-a)?)\s*[\"']?([^\s\"'|;&<>]+\.(?:md|txt|rst))\b", re.I)
+_GH_TEXT = re.compile(r"\bgh\s+(?:issue|pr)\s+(?:create|comment|edit|review)\b")
+_ISSUE_TOOL = ("issue_write", "pull_request_write", "create_issue", "create_pull_request", "add_issue_comment",
+               "create_comment", "pull_request_review_write")
+_SIDE_ASK = re.compile(r"\b(?:draft|summari[sz]e|summary|rewrite|re-?word|translate|proof-?read|outline|shot list|"
+                       r"alt text|captions?|release notes|blog post|write (?:up|me|a|an)\b|plain[- ]words)", re.I)
 
 
 def _tool_call(event):
@@ -687,8 +719,24 @@ def _patch_docs(patch):
     return sizes, added
 
 
+def _long_text(v, n, depth=0):
+    """True when v holds a "text" or "value" string of n characters or more (browser tools nest their steps)."""
+    if depth > 4:
+        return False
+    if isinstance(v, dict):
+        return any((k in ("text", "value") and isinstance(x, str) and len(x) >= n) or _long_text(x, n, depth + 1)
+                   for k, x in v.items())
+    if isinstance(v, list):
+        return any(_long_text(x, n, depth + 1) for x in v[:50])
+    return False
+
+
 def nudge_kind(event):
-    """What kind of side job a tool call looks like ("agent", "doc", "page"), or None."""
+    """Which of REMIND_TRIGGERS a hook event looks like, or None. Most are tool calls; "prompt" is a message the
+    person sent (Claude Code's UserPromptSubmit) that asks for a side job."""
+    if isinstance(event, dict) and event.get("hook_event_name") == "UserPromptSubmit":
+        p = event.get("prompt")
+        return "prompt" if isinstance(p, str) and not p.lstrip().startswith("/") and _SIDE_ASK.search(p) else None
     name, args = _tool_call(event)
     if not name:
         return None
@@ -696,22 +744,61 @@ def nudge_kind(event):
         return "agent"
     path = args.get("file_path") or args.get("filePath") or args.get("path") or args.get("Path") or ""
     path = path if isinstance(path, str) else ""
+    low = path.lower()
     if name in ("WebFetch", "webfetch") or name.endswith("__fetch_content") or (name == "read" and path.startswith(("http://",
                                                                                                     "https://"))):
         return "page"
     if name == "call_mcp_tool" and "fetch" in json.dumps(args)[:400].lower():
         return "page"
+    if name in _SEARCH or name.endswith("__search"):
+        return "search"
     if name == "apply_patch":                       # Codex: the patch text names the files
         sizes, added = _patch_docs(str(args.get("command") or args.get("patch") or args.get("input") or ""))
-        if added or any(n >= 1500 for n in sizes.values()):
+        if added:
             return "doc"
-        return None
-    if (name in _WRITE or name in _EDIT) and path.lower().endswith(NUDGE_DOCS) and not _is_notes(path):
+        return "doc_edit" if any(n >= 1500 for n in sizes.values()) else None
+    if (name in _WRITE or name in _EDIT) and low.endswith(NUDGE_DOCS) and not _is_notes(path):
         size = len(str(args.get("content") or args.get("Content") or args.get("new_string") or args.get("newString")
                        or args.get("Replacement") or args.get("edits") or ""))
-        if name in _WRITE or size >= 1500:          # a small fix to a doc isn't worth a job
+        if name in _WRITE:
             return "doc"
+        return "doc_edit" if size >= 1500 else None   # a small fix to a doc isn't worth a job
+    if name in _READ and not _is_notes(path):
+        if low.endswith((".log", ".jsonl", ".csv")):
+            return "log"
+        if low.endswith((".png", ".jpg", ".jpeg", ".gif", ".webp")):
+            return "image"
+        return None
+    if name in _SHELL:
+        cmd = args.get("command") or args.get("cmd") or args.get("CommandLine") or ""
+        cmd = " ".join(map(str, cmd)) if isinstance(cmd, list) else str(cmd)
+        if len(cmd) >= 800 and _GH_TEXT.search(cmd):
+            return "issue"
+        m = _SHELL_DOC.search(cmd)
+        if m and len(cmd) >= 1500 and not _is_notes(m.group(1)):
+            return "shell_doc"
+        return None
+    if name.endswith(_ISSUE_TOOL):
+        text = args.get("body") or args.get("content") or args.get("comment") or ""
+        return "issue" if isinstance(text, str) and len(text) >= 800 else None
+    if ("chrome" in name or "browser" in name or name.endswith(("__computer", "form_input"))) and _long_text(args, 1500):
+        return "browser_text"
     return None
+
+
+def remind_settings():
+    """(triggers on, agents reminded, seconds between reminders) as set on the Settings page. Read only once a
+    tool call looks like a side job, so most hook calls never open the queue's settings. Defaults if unreadable."""
+    try:
+        sys.path.insert(0, HERE)
+        import batch_queue
+        s = batch_queue.queue_settings()
+    except Exception:
+        s = {}
+    on, agents, every = s.get("remind_on"), s.get("remind_agents"), s.get("remind_every")
+    return (tuple(on) if isinstance(on, list) else REMIND_DEFAULT,
+            tuple(agents) if isinstance(agents, list) else NUDGE_AGENTS,
+            every if isinstance(every, int) and every in REMIND_EVERYS else 300)
 
 
 def _session(event):
@@ -772,20 +859,26 @@ def _record_nudge(state_dir, now, who, kind, agent=None):
             f.write(json.dumps(rec) + "\n")
 
 
-def _nudge_every(every):
-    return float(os.environ.get("MODEL_ROUTER_NUDGE_EVERY", 300)) if every is None else every
+def _nudge_every(every, setting=300):
+    if every is not None:
+        return every
+    return float(os.environ["MODEL_ROUTER_NUDGE_EVERY"]) if os.environ.get("MODEL_ROUTER_NUDGE_EVERY") else setting
 
 
 def nudge(event, now=None, every=None, state_dir=None, defer=False, agent=None):
-    """The reminder for this tool call, or None. At most one per session every `every` seconds (default 300,
-    MODEL_ROUTER_NUDGE_EVERY). Each reminder is recorded in nudges.jsonl beside decisions.jsonl when it is shown, so
+    """The reminder for this tool call, or None. Only for the triggers and agents switched on on the Settings page,
+    and at most one per session every `every` seconds (the Settings page's time, 5 minutes by default;
+    MODEL_ROUTER_NUDGE_EVERY overrides it). Each reminder is recorded in nudges.jsonl beside decisions.jsonl when it is shown, so
     the dashboard can show who is reminded and who sends jobs. defer (agy): only mark it pending; it is timed and
     recorded when nudge_output delivers it at the session's next step."""
     kind = nudge_kind(event)
     if not kind:
         return None
+    on, agents, setting = remind_settings()
+    if kind not in on or (agent is not None and agent not in agents):
+        return None
     now = time.time() if now is None else now
-    every = _nudge_every(every)
+    every = _nudge_every(every, setting)
     state_dir = state_dir or os.path.dirname(LOG)
     os.makedirs(state_dir, exist_ok=True)
     session, who = _session(event), _nudge_who(event)
@@ -821,7 +914,7 @@ def nudge_output(event, agent="claude", now=None, state_dir=None, every=None):
                 if p is None:
                     return None
                 last = st["seen"].get(session)
-                due = not (isinstance(last, (int, float)) and now - last < _nudge_every(every))
+                due = not (isinstance(last, (int, float)) and now - last < _nudge_every(every, remind_settings()[2]))
                 if due:
                     st["seen"][session] = now
                 _save_nudge_state(state_dir, st, now)
@@ -836,7 +929,8 @@ def nudge_output(event, agent="claude", now=None, state_dir=None, every=None):
         return None
     if agent in ("omp", "opencode"):
         return line
-    return json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": line}})
+    hook = "UserPromptSubmit" if event.get("hook_event_name") == "UserPromptSubmit" else "PreToolUse"
+    return json.dumps({"hookSpecificOutput": {"hookEventName": hook, "additionalContext": line}})
 
 
 def main(argv=None):
