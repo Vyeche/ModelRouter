@@ -326,7 +326,10 @@ class HookFiles(unittest.TestCase):
         with open(os.path.join(d, "opencode-model-router-nudge.ts")) as f:
             ts = f.read()
         self.assertIn('"nudge", "--agent", "opencode"', ts)
-        self.assertIn('"tool.execute.after"', ts)
+        self.assertIn('"tool.execute.after"', ts)                  # older OpenCode
+        self.assertIn('hook("execute.after"', ts)                  # OpenCode 2 calls only plugins with a setup
+        self.assertIn("export default", ts)
+        self.assertIn("event.result.content", ts)                  # what the model sees when there is any
         with open(os.path.join(d, "model-router-first.md")) as f:              # the standing rule for any agent
             rule = f.read()
         for word in ("advise", "submit", "result", "rate", "cloud_ok"):

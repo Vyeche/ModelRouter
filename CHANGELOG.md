@@ -38,6 +38,9 @@ servers, and chats on other machines can use the queue.
 
 - **Antigravity's reminders:** its example hooks file wrapped the step-start hook the way Claude Code does, so
   Antigravity rejected the whole file and never reminded. The hook is now a plain command.
+- **OpenCode's reminders:** OpenCode 2 calls only plugins that register through its new `setup`, so the reminder
+  plugin loaded but never ran, and older versions never passed it the tool's arguments. It now registers both ways,
+  and its note reaches the model.
 - **Writing about reviews:** a job that asks for a draft, like a PR description or release notes, is no longer
   refused as a code review just because it mentions reviews. "A review of this PR" now counts as a review.
 - Cloud models are no longer stopped while they are still answering, and an error is never taken as an answer.
