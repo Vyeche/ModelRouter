@@ -35,6 +35,8 @@ servers, and chats on other machines can use the queue.
 
 ### Fixed
 
+- **Writing about reviews:** a job that asks for a draft, like a PR description or release notes, is no longer
+  refused as a code review just because it mentions reviews. "A review of this PR" now counts as a review.
 - Cloud models are no longer stopped while they are still answering, and an error is never taken as an answer.
 - A cloud reply that only says "I'll do it" is no longer taken as the answer.
 - Cut-off answers are marked as cut off.
