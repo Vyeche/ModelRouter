@@ -430,6 +430,60 @@ class Providers(unittest.TestCase):
             prov.chat(dict(p, base_url="http://api.example.com/v1"), "m", [{"role": "user", "content": "x"}], 5)
 
 
+class RefusedAddress(unittest.TestCase):
+    """A server that refuses the connection: say whether the address is this PC's own (often the server listens
+    only on 127.0.0.1) and suggest that address."""
+
+    def free_port(self):
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            return s.getsockname()[1]
+
+    def test_refused_on_loopback_asks_if_it_runs(self):
+        ok, models, why = prov.check(f"http://127.0.0.1:{self.free_port()}/v1", timeout=2)
+        self.assertFalse(ok)
+        self.assertEqual(why, "connection refused: is it running?")
+
+    def test_this_pcs_own_address_suggests_127(self):
+        old = prov._own_address
+        prov._own_address = lambda host: host == "100.64.0.1"
+        try:
+            why = prov.refused_why("http://100.64.0.1:8160/v1")
+            self.assertIn("100.64.0.1 is this PC", why)
+            self.assertIn("http://127.0.0.1:8160/v1", why)
+            other = prov.refused_why("http://192.168.1.50:8160/v1")      # another machine on the home network
+            self.assertIn("listening on that address", other)
+            self.assertIn("127.0.0.1 of their own machine", other)
+            self.assertIn("listening on that address", prov.refused_why("http://100.64.0.2:1234/v1"))   # Tailscale
+        finally:
+            prov._own_address = old
+
+    def test_the_hub_offers_no_strata_or_lemonade_address(self):
+        import dashboard
+        old = os.environ.get("MODEL_ROUTER_HUB")
+        os.environ["MODEL_ROUTER_HUB"] = "on"
+        try:
+            b = {x["id"]: x for x in dashboard.builtin_servers()}
+            self.assertFalse(b["strata"]["edit"])
+            self.assertFalse(b["lemonade"]["edit"])
+            self.assertIn("GPU PC", b["strata"]["note"])
+            self.assertTrue(b["ollama"]["edit"])                  # the hub reaches the Ollama box itself
+            for which in ("strata", "lemonade"):
+                with self.assertRaises(ValueError):
+                    dashboard.provider_action({"action": which, "url": "http://192.168.1.50:8160/v1"})
+        finally:
+            if old is None:
+                os.environ.pop("MODEL_ROUTER_HUB", None)
+            else:
+                os.environ["MODEL_ROUTER_HUB"] = old
+        self.assertTrue(all(x["edit"] for x in dashboard.builtin_servers()))   # a PC's own dashboard: all three
+
+    def test_own_address_never_counts_loopback_or_names(self):
+        self.assertFalse(prov._own_address("127.0.0.1"))
+        self.assertFalse(prov._own_address("localhost"))
+        self.assertFalse(prov._own_address("192.0.2.1"))       # a documentation address: never this machine's
+
+
 class ProviderLane(unittest.TestCase):
     """Which added server takes a waiting job (batch_queue.provider_for): a pure function, no servers."""
 

@@ -394,7 +394,12 @@ The GIF and both screenshots use demo data.
   in `/etc/environment` for everyone on the PC; then restart `model-router-dashboard`. `STRATA_URL` also wins over
   `strata_url` for where the queue reads Strata's state, so both point at the same place. **Add a provider** adds any OpenAI-style server (LM Studio, a
   llama.cpp server, vLLM, or a cloud API): a name, its base URL (e.g. `http://192.168.1.50:1234/v1`), an optional
-  API key, and the models to use, typed in or picked after **Test** lists them. The address decides what it is: this
+  API key, and the models to use, typed in or picked after **Test** lists them. If **Test** is refused at one of
+  this PC's own addresses (its home network or Tailscale IP), it says so and suggests `127.0.0.1` with the same port:
+  many servers, Strata among them, listen only on this PC itself. Refused at another machine's home network or
+  Tailscale address, it asks whether the server listens on that address, not only on its own `127.0.0.1`. On the hub's dashboard, Strata and Lemonade have no
+  **Change address**: the hub reaches them through the GPU PC, which dials in, so their addresses are set on the
+  PC's own dashboard. The address decides what it is: this
   PC, the home network or Tailscale (an IP, or localhost) is local; any other address is cloud, must use https, and
   only ever gets jobs whose sender allowed the cloud. A cloud name that turns out to lead to this PC or a private
   network is refused when it is contacted: for a server of your own, type its IP address. A provider at Strata's, Lemonade's or the Ollama box's address
