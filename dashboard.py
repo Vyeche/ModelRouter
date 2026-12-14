@@ -3321,9 +3321,16 @@ async function undoChange(e) {
     await refresh();
   } catch (err) { actionError("Couldn't undo " + e.what + ": " + err.message); }
 }
+// Saves go one after another, each sending the boxes ticked on screen when it runs: the page isn't redrawn while a
+// box has focus, so a list remembered from the last drawing would undo the tick before it.
+let remindQueue = Promise.resolve();
+const remindTicked = (prefix, keys) => keys.filter(k => { const b = $(prefix + k); return b && b.checked; });
 function remindSave(body, what) {
+  remindQueue = remindQueue.then(() => remindSend(typeof body === "function" ? body() : body, what));
+}
+function remindSend(body, what) {
   $("rm-note").textContent = "Saving…";
-  fetch("/api/settings", {method: "POST", headers: {"Content-Type": "application/json", "X-Batch-Dashboard": "1"},
+  return fetch("/api/settings", {method: "POST", headers: {"Content-Type": "application/json", "X-Batch-Dashboard": "1"},
     body: JSON.stringify(body)}).then(async (r) => {
     if (r.status === 401 || r.status === 403) { location.href = "/login"; return; }
     if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.status);
@@ -3342,7 +3349,7 @@ function renderRemind() {
     const id = "rm-t-" + t.key, live = !t.needs || ready[t.needs];
     return el("label", {for: id},
       el("input", {type: "checkbox", id, "data-k": id, checked: on.includes(t.key) ? "" : null,
-        onchange: (ev) => remindSave({remind_on: rc.triggers.map(x => x.key).filter(k => k === t.key ? ev.target.checked : on.includes(k))},
+        onchange: (ev) => remindSave(() => ({remind_on: remindTicked("rm-t-", rc.triggers.map(x => x.key))}),
           t.name.toLowerCase() + " " + (ev.target.checked ? "on" : "off"))}),
       el("span", {}, el("b", {text: t.name}), t.default ? el("span", {class: "rm-tag", text: "default"}) : null,
         t.needs ? el("span", {class: "rm-tag" + (live ? " rm-live" : ""), text: live ? "ready now" : "quiet now"}) : null,
@@ -3356,7 +3363,7 @@ function renderRemind() {
     const id = "rm-a-" + k;
     return el("label", {for: id},
       el("input", {type: "checkbox", id, "data-k": id, checked: agents.includes(k) ? "" : null,
-        onchange: (ev) => remindSave({remind_agents: rc.agents.map(a => a[0]).filter(a => a === k ? ev.target.checked : agents.includes(a))},
+        onchange: (ev) => remindSave(() => ({remind_agents: remindTicked("rm-a-", rc.agents.map(a => a[0]))}),
           name + " " + (ev.target.checked ? "reminded" : "not reminded"))}),
       el("span", {text: name}));
   }));
