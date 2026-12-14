@@ -103,12 +103,13 @@ class Nudge(unittest.TestCase):
         try:
             bq.set_queue_settings(remind_on=["code_new", "agent"])
             mr.loaded_good = lambda task, state=None: asked.append(task) or True
-            self.assertEqual(mr.nudge(dict(ev, session_id="g1"), now=1, state_dir=self.dir), mr.NUDGE_TEXT)
+            self.assertEqual(mr.nudge(dict(ev, session_id="g1"), now=1, state_dir=self.dir),
+                             mr.nudge_text("code_new"))
             self.assertEqual(asked, ["code"])
             mr.loaded_good = lambda task, state=None: False
             self.assertIsNone(mr.nudge(dict(ev, session_id="g2"), now=1, state_dir=self.dir))   # nothing good loaded
             # a coding subagent, with only "any subagent" ticked, counts as any subagent: no model check
-            self.assertEqual(mr.nudge(dict(sub, session_id="g3"), now=1, state_dir=self.dir), mr.NUDGE_TEXT)
+            self.assertEqual(mr.nudge(dict(sub, session_id="g3"), now=1, state_dir=self.dir), mr.nudge_text("agent"))
             bq.set_queue_settings(remind_on=["code_agent"])
             self.assertIsNone(mr.nudge(dict(sub, session_id="g4"), now=1, state_dir=self.dir))
         finally:
@@ -180,10 +181,10 @@ class Nudge(unittest.TestCase):
     def test_once_per_session_every_few_minutes_and_recorded_without_content(self):
         ev = {"tool_name": "Agent", "tool_input": {"prompt": "secret plan"}, "session_id": "s1",
               "cwd": "/work/SomeProject"}
-        self.assertEqual(mr.nudge(ev, now=1000, state_dir=self.dir), mr.NUDGE_TEXT)
+        self.assertEqual(mr.nudge(ev, now=1000, state_dir=self.dir), mr.nudge_text("agent"))
         self.assertIsNone(mr.nudge(ev, now=1100, state_dir=self.dir))                 # too soon
-        self.assertEqual(mr.nudge(dict(ev, session_id="s2"), now=1100, state_dir=self.dir), mr.NUDGE_TEXT)
-        self.assertEqual(mr.nudge(ev, now=1400, state_dir=self.dir), mr.NUDGE_TEXT)  # 300 s later
+        self.assertEqual(mr.nudge(dict(ev, session_id="s2"), now=1100, state_dir=self.dir), mr.nudge_text("agent"))
+        self.assertEqual(mr.nudge(ev, now=1400, state_dir=self.dir), mr.nudge_text("agent"))  # 300 s later
         with open(os.path.join(self.dir, "nudges.jsonl")) as f:
             text = f.read()
         recs = [json.loads(x) for x in text.splitlines()]
@@ -195,12 +196,12 @@ class Nudge(unittest.TestCase):
         ev = {"tool_name": "Agent", "tool_input": {}, "session_id": "a", "cwd": "/w/p"}
         out = json.loads(mr.nudge_output(ev, "claude", now=10, state_dir=self.dir))
         self.assertEqual(out["hookSpecificOutput"]["hookEventName"], "PreToolUse")
-        self.assertEqual(out["hookSpecificOutput"]["additionalContext"], mr.NUDGE_TEXT)
+        self.assertEqual(out["hookSpecificOutput"]["additionalContext"], mr.nudge_text("agent"))
         out = json.loads(mr.nudge_output(dict(ev, session_id="b"), "codex", now=10, state_dir=self.dir))
-        self.assertEqual(out["hookSpecificOutput"]["additionalContext"], mr.NUDGE_TEXT)
-        self.assertEqual(mr.nudge_output(dict(ev, session_id="c"), "omp", now=10, state_dir=self.dir), mr.NUDGE_TEXT)
+        self.assertEqual(out["hookSpecificOutput"]["additionalContext"], mr.nudge_text("agent"))
+        self.assertEqual(mr.nudge_output(dict(ev, session_id="c"), "omp", now=10, state_dir=self.dir), mr.nudge_text("agent"))
         self.assertEqual(mr.nudge_output(dict(ev, session_id="d"), "opencode", now=10, state_dir=self.dir),
-                         mr.NUDGE_TEXT)
+                         mr.nudge_text("agent"))
         with open(os.path.join(self.dir, "nudges.jsonl")) as f:                     # which agent got each one
             self.assertEqual([json.loads(x).get("agent") for x in f], ["claude", "codex", "omp", "opencode"])
 
@@ -211,7 +212,7 @@ class Nudge(unittest.TestCase):
         self.assertIsNone(mr.nudge_output(step, "agy", now=5, state_dir=self.dir))      # nothing waiting
         self.assertIsNone(mr.nudge_output(tool, "agy", now=10, state_dir=self.dir))     # never blocks or decides
         out = json.loads(mr.nudge_output(step, "agy", now=11, state_dir=self.dir))
-        self.assertEqual(out["injectSteps"][0]["systemMessage"]["systemMessage"], mr.NUDGE_TEXT)
+        self.assertEqual(out["injectSteps"][0]["systemMessage"]["systemMessage"], mr.nudge_text("agent"))
         self.assertIsNone(mr.nudge_output(step, "agy", now=12, state_dir=self.dir))     # only once
         with open(os.path.join(self.dir, "nudges.jsonl")) as f:
             self.assertEqual([(json.loads(x)["t"], json.loads(x)["agent"]) for x in f.read().splitlines()],
@@ -224,10 +225,35 @@ class Nudge(unittest.TestCase):
         with open(os.path.join(self.dir, "nudges.jsonl")) as f:
             self.assertEqual(len(f.readlines()), 1)
 
+    def test_each_trigger_names_its_own_job(self):
+        """A general reminder let agents decide no side job existed; each trigger now names one concrete step,
+        and the shared tail asks them to hand work over wherever it saves tokens."""
+        keys = [k for k, _n, _a, _d in mr.REMIND_TRIGGERS]
+        self.assertEqual(set(mr.NUDGE_HINTS), set(keys))
+        texts = {k: mr.nudge_text(k) for k in keys}
+        self.assertEqual(len(set(texts.values())), len(set(mr.NUDGE_HINTS.values())))
+        for k, t in texts.items():
+            self.assertTrue(t.startswith("Model Router reminder: "), k)
+            self.assertIn(mr.NUDGE_HINTS[k], t)
+            self.assertIn("saves your tokens", t)
+            self.assertIn("code review", t)                       # still never handed over
+            self.assertNotIn("few tool calls", t)                 # no easy way out of a named job
+        self.assertIn("git diff --staged", texts["commit_msg"])
+        self.assertEqual(mr.nudge_text("unknown"), mr.NUDGE_TEXT)
+        ev = {"tool_name": "Bash", "tool_input": {"command": "git commit -m '" + "x" * 600 + "'"}, "session_id": "m1"}
+        bq_settings = __import__("batch_queue").set_queue_settings
+        old, mr.loaded_good = mr.loaded_good, lambda task, state=None: True
+        try:
+            bq_settings(remind_on=["commit_msg"])
+            self.assertEqual(mr.nudge(ev, now=1, state_dir=self.dir), mr.nudge_text("commit_msg"))
+        finally:
+            mr.loaded_good = old
+            bq_settings(remind_on=list(mr.REMIND_DEFAULT))
+
     def test_a_record_that_fails_still_reminds(self):
         os.mkdir(os.path.join(self.dir, "nudges.jsonl"))                   # can't be written as a file
         ev = {"tool_name": "Agent", "tool_input": {}, "session_id": "r1"}
-        self.assertEqual(mr.nudge(ev, now=1000, state_dir=self.dir), mr.NUDGE_TEXT)
+        self.assertEqual(mr.nudge(ev, now=1000, state_dir=self.dir), mr.nudge_text("agent"))
 
     def test_the_command_never_fails(self):
         import io
