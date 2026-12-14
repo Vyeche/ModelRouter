@@ -36,6 +36,8 @@ servers, and chats on other machines can use the queue.
 
 ### Fixed
 
+- **Antigravity's reminders:** its example hooks file wrapped the step-start hook the way Claude Code does, so
+  Antigravity rejected the whole file and never reminded. The hook is now a plain command.
 - **Writing about reviews:** a job that asks for a draft, like a PR description or release notes, is no longer
   refused as a code review just because it mentions reviews. "A review of this PR" now counts as a review.
 - Cloud models are no longer stopped while they are still answering, and an error is never taken as an answer.

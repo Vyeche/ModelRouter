@@ -312,6 +312,13 @@ class HookFiles(unittest.TestCase):
         self.assertIn("UserPromptSubmit", hooks)                     # a message that asks for a side job
         for tool in ("Bash", "Read", "WebSearch", "Write", "Agent"):   # every trigger's tools reach the command
             self.assertIn(tool, hooks["PreToolUse"][0]["matcher"].split("|"))
+        # agy rejects the whole file if a PreInvocation entry isn't a command itself (it takes no matcher wrapper)
+        with open(os.path.join(d, "agy-hooks.json")) as f:
+            agy = json.load(f)["model-router-nudge"]
+        for h in agy["PreInvocation"]:
+            self.assertEqual((h.get("type"), "nudge --agent agy" in h.get("command", "")), ("command", True), h)
+        for h in agy["PreToolUse"]:
+            self.assertTrue(h.get("matcher") and all(x.get("command") for x in h["hooks"]), h)
         with open(os.path.join(d, "omp-model-router-nudge.ts")) as f:
             ts = f.read()
         self.assertIn('"nudge", "--agent", "omp"', ts)

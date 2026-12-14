@@ -9,11 +9,7 @@
       }
     ],
     "PreInvocation": [
-      {
-        "hooks": [
-          { "type": "command", "command": "model-router nudge --agent agy", "timeout": 5 }
-        ]
-      }
+      { "type": "command", "command": "model-router nudge --agent agy", "timeout": 5 }
     ]
   }
 }
