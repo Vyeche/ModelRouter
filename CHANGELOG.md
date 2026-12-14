@@ -27,8 +27,8 @@ servers, and chats on other machines can use the queue.
 - **The cloud:** backup models when one times out, a chain you arrange on the Settings page, providers used side by
   side, your own limits and retries, and a model that is sitting out says why and until when.
 - **Reminders for agents:** Claude Code, Codex, Antigravity, oh-my-pi and OpenCode get a short reminder to hand
-  side jobs to the queue, and the Stats page shows which agents get reminded. A Reminders section on the Settings
-  page chooses what they fire on, from a list of suggestions, which agents get them and how often.
+  side jobs to the queue, and the Stats page shows which agents get reminded. A Hooks page in the
+  dashboard's menu chooses what they fire on, from a list of suggestions, which agents get them and how often.
 
 ### Fixed
 

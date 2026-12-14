@@ -353,7 +353,7 @@ The GIF and both screenshots use demo data.
   the next model and goes back to waiting. A local answer that was cut off or came back empty isn't
   handed to the cloud, and guided mode's cloud reviewer is skipped. The Limits number for the cloud is kept for
   when it's off again.
-- **Reminders:** what makes agents' hooks remind them to use the queue, which agents and how often (see
+- **Hooks (menu):** what makes agents' hooks remind them to use the queue, which agents and how often (see
   [Reminders to use the queue](#reminders-to-use-the-queue)). Not on the hub's dashboard.
 - **Recent changes:** the Settings page lists the last 20 changes made there (newest first, kept in
   `settings-history.json`, owner-only) with what each was before and after. Undo puts one queue setting or server
@@ -550,7 +550,7 @@ reminds them at the moment it matters: by default, just before they start a help
 blocked. The reminder comes at most once every 5 minutes per session. Code files and the agent's own memory notes
 never trigger it.
 
-**Choose what it fires on:** the Settings page's **Reminders** section lists every trigger with a tick box, the first
+**Choose what it fires on:** the dashboard's **Hooks** page (in the top menu) lists every trigger with a tick box, the first
 four on by default and the rest as suggestions to try:
 
 - a message you send that asks for a side job (a draft, summary, rewrite, translation, outline...), before the agent
@@ -562,9 +562,9 @@ four on by default and the rest as suggestions to try:
 - reading a log or data file (`.log`, `.jsonl`, `.csv`);
 - looking at an image file.
 
-The same section picks which agents get reminders and how far apart they come (1 minute to an hour;
+The same page picks which agents get reminders and how far apart they come (1 minute to an hour;
 `MODEL_ROUTER_NUDGE_EVERY`, in seconds, overrides it). Changes apply from the agents' next tool call and show under
-**Recent changes**, where they can be undone. The hub's dashboard has no Reminders section: reminders come from each
+**Recent changes** on the Settings page, where they can be undone. The hub's dashboard has no Hooks page: reminders come from each
 machine's own settings. The example hooks in `hooks/` pass every tool a trigger needs; an older install with a narrower
 matcher only reminds on the tools it passes.
 
