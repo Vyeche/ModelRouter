@@ -1862,7 +1862,7 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
       <select id="rm-every" data-k="rm-every"></select></div>
     <div class="set-row rm-every"><label for="rm-ask"><b>Ask me about batch jobs every</b>
       <span class="side rm-ask-note">The agent asks you, before it starts, whether part of your request should go to the queue,
-      and waits for your answer (Claude Code only)</span></label>
+      and waits for your answer (Claude Code and oh-my-pi)</span></label>
       <select id="rm-ask" data-k="rm-ask"></select></div>
     <p class="side" id="rm-note" role="status"></p>
   </section>

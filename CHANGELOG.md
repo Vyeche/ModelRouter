@@ -34,7 +34,7 @@ servers, and chats on other machines can use the queue.
   while the loaded model is good at that kind of job. Each reminder names the job to hand over (getting ready to
   commit: send the saved diff and ask for a draft, before writing the message), and asks agents to hand work over
   wherever it saves tokens. The Hooks page can also have the agent ask you every few messages whether part of your
-  request should be a batch job, and wait for your answer.
+  request should be a batch job, and wait for your answer (Claude Code and oh-my-pi).
 
 ### Fixed
 
