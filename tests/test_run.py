@@ -131,6 +131,33 @@ class RunOutcomes(unittest.TestCase):
         self.assertGreater(j["provider_not_before"], time.time())
         self.assertNotIn("not_before", j)
 
+    def test_a_down_server_is_skipped_by_its_job_chain_after_three_tries(self):
+        self.running(task="chat")
+        j, _ = self.run_job("provider", "lms/small", raises=self.bq.Retry("down"))
+        self.assertEqual(list(j["prov_down"]), ["lms"])                    # that server only
+        pf, now = self.bq.provider_for, time.time()
+        lms = {"id": "lms", "name": "LM Studio", "base_url": "http://192.168.1.50:1234/v1", "on": True, "kind": "local",
+               "models": ["small"], "jobs": True, "status": True}
+        box = dict(lms, id="box", name="Box", base_url="http://192.168.1.51:8080/v1")
+        j = dict(j, created=now - 3600)
+        with mock.patch.object(self.bq, "provider_ready", lambda p, m=None: True), \
+                mock.patch.object(self.bq, "provider_fits", lambda *a: True):
+            self.assertEqual(pf(j, [lms, box], set(), now, False), ("box", "small"))   # another server takes it now
+            self.assertIsNone(pf(j, [lms], set(), now, False))                         # the one that failed waits
+            self.assertEqual(pf(j, [lms], set(), j["prov_down"]["lms"] + 1, False), ("lms", "small"))
+            old = dict(j, prov_down=None)                     # a job from older code: the whole lane waits, as before
+            self.assertIsNone(pf(old, [lms, box], set(), now, False))
+        for _ in range(2):                                  # three failures in all: that server is skipped for good
+            self.bq.update(JID, status="running")
+            j, _ = self.run_job("provider", "lms/small", raises=self.bq.Retry("down"))
+        self.assertEqual((j["prov_fails"], j["prov_down"]["lms"]), ({"lms": 3}, self.bq.PROVIDER_GAVE_UP))
+        self.assertIn("failed 3 times in this job chain, so the chain skips it now", j["last_retry"])
+        with mock.patch.object(self.bq, "provider_ready", lambda p, m=None: True), \
+                mock.patch.object(self.bq, "provider_fits", lambda *a: True):
+            later = dict(j, created=now - 3600)
+            self.assertIsNone(pf(later, [lms], set(), now + 30 * 86400, False))       # never again for this job
+            self.assertEqual(pf(later, [lms, box], set(), now + 30 * 86400, False), ("box", "small"))
+
     def test_the_cloud_chain_failing_waits_for_another_round(self):
         self.running(cloud_ok=True)
         j, _ = self.run_job("nvidia", "", raises=self.bq.CloudBusy("all busy"))
@@ -181,6 +208,13 @@ class RunOutcomesForTheHub(RunOutcomes):
     """The same outcomes, with the job run the way a machine runs one for the hub (run_given): its store is held in
     memory, this queue's files are untouched while it runs, and the changes it sends are applied afterwards, as
     the hub will apply them. Every test above must end with the same saved job."""
+
+    def test_a_down_server_is_skipped_by_its_job_chain_after_three_tries(self):
+        """In a run for the hub the hub keeps its own pause (its names for servers aren't the machine's)."""
+        self.running(task="chat")
+        j, _ = self.run_job("provider", "lms/small", raises=self.bq.Retry("down"))
+        self.assertEqual(j["status"], "waiting")
+        self.assertNotIn("prov_down", j)
 
     def run_job(self, where="strata", model="m", answer=("an answer", "m-used"), raises=None, during=None):
         bq = self.bq

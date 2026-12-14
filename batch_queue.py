@@ -79,6 +79,8 @@ KEEP_S = 24 * 3600
 KEEP_CHAIN_S = 7 * 24 * 3600   # jobs with a handoff note, or in a chain
 NOTE_TOKENS = 600
 CHAIN_ANSWER_CHARS = 8000      # the earlier answer, trimmed, that a follow-up job gets
+PROVIDER_TRIES = 3             # an added server that fails a job this many times is skipped for that job
+PROVIDER_GAVE_UP = 4102444800  # the "skipped for good" mark in a job's prov_down (year 2100)
 SPLIT_MAX = 5                  # parts one split job may have (#210): with its joining step, within MAX_OPEN
 SPLIT_PART_CHARS = 24000       # about 6,000 tokens: a part fits an added server's small window, with room to answer
 SPLIT_ANSWER_CHARS = 6000      # each part's answer, trimmed, that the joining step gets
@@ -1572,11 +1574,15 @@ def provider_for(job, provs, running, now, pc_busy, spare=True, skip=None):
     spare: the Spare servers switch; off, no job goes to an added server (one that named it waits)."""
     if not spare or job.get("status") != "waiting" or not provider_job_ok(job):
         return None
-    if job.get("not_before", 0) > now or job.get("provider_not_before", 0) > now:
+    # prov_down: the added servers that didn't answer this job lately, each paused on its own, so one that is off
+    # never keeps the job from the others. A job without it (from older code) pauses the whole lane, as it did.
+    down = job.get("prov_down") if isinstance(job.get("prov_down"), dict) else {}
+    if job.get("not_before", 0) > now or (job.get("provider_not_before", 0) > now and not down):
         return None
 
     def free(p):
-        return p["id"] not in running and not (pc_busy and on_pc_lane(p))
+        return (p["id"] not in running and not (pc_busy and on_pc_lane(p))
+                and not (isinstance(down.get(p["id"]), (int, float)) and down[p["id"]] > now))
     picked = provider_pick(job, provs)
     if picked is not None:
         p, model = picked
@@ -2236,7 +2242,8 @@ def submit(prompt, who, think=False, yesno=False, files=(), images=(), max_token
         job.update(combine="check", other_than=_check_of)
     if _parts:
         job.update(split="join", parts=list(_parts))
-    job["waiting_for"] = waiting_for(job, policy, provs=provs)
+    job["waiting_for"] = (f"{len(_parts)} of {len(_parts)} parts to finish" if _parts
+                          else waiting_for(job, policy, provs=provs))
     save(job)
     ensure_dispatcher()
     return load(job["id"])
@@ -2420,8 +2427,31 @@ def split_lines(job):
             said.append(f"part {k} {p['status']}")
         else:
             missing.append(str(k))
-    return [f"[split into {len(parts)} parts, run side by side: " + (", ".join(said) or "none finished")
+    return [f"[split into {len(parts)} parts: " + (", ".join(said) or "none finished")
             + (f"; part {', '.join(missing)} missing, so the answer is incomplete" if missing else "") + "]"]
+
+
+def chain_key(job):
+    """The job chain a job belongs to: a split job's parts and join, a follow-up chain (a two-model job's two
+    steps are one), else the job alone."""
+    return job.get("split_of") or job.get("chain") or job.get("id")
+
+
+def provider_failed(job, pid, pause):
+    """An added server didn't answer the job: note it on every open job of its chain, each job pausing that server
+    until pause, and for good after PROVIDER_TRIES failures in the chain. Returns (failures, the pause given)."""
+    key = chain_key(job)
+    mates = [job] + [j for j in all_jobs() if j.get("id") != job.get("id") and j.get("status") in OPEN
+                     and chain_key(j) == key]
+    count = 1 + max(int((m.get("prov_fails") or {}).get(pid) or 0) for m in mates)
+    value = PROVIDER_GAVE_UP if count >= PROVIDER_TRIES else pause
+    for m in mates:
+        fails = dict(m.get("prov_fails") or {}, **{pid: count})
+        down = {k: v for k, v in (m.get("prov_down") or {}).items() if isinstance(v, (int, float))
+                and (v > time.time() or v >= PROVIDER_GAVE_UP)}
+        down[pid] = max(value, down.get(pid, 0))
+        update(m["id"], prov_fails=fails, prov_down=down)
+    return count, value
 
 
 COMBINE_WAIT_S = 600              # how long the checking step waits for a model other than the one that drafted
@@ -4107,8 +4137,18 @@ def _run(job_id, where, model_id, think, inside_turn=None):
         n = load(job_id).get("retries", 0) + 1
         pause = time.time() + min(RETRY_S * 2 ** (n - 1), 600)
         # An added server that isn't answering pauses only its own lane: this PC and the Ollama box may still take it.
-        update(job_id, status="waiting", retries=n, pid=None, last_retry=str(e)[:300], ran_on=None,
-               **({"provider_not_before": pause} if where == "provider" else {"not_before": pause}))
+        if where == "provider" and _GIVEN is None:
+            # Only that server pauses: the job's other ones may take it at once. After PROVIDER_TRIES failures in
+            # the job's chain it is skipped for the whole chain for good, so a server that is off never keeps it
+            # waiting. Counted per chain only: other jobs still try that server.
+            pid = str(model_id).split("/", 1)[0]
+            count, value = provider_failed(load(job_id), pid, pause)
+            update(job_id, status="waiting", retries=n, pid=None, ran_on=None, provider_not_before=pause,
+                   last_retry=(str(e)[:250] + (f"; it failed {count} times in this job chain, so the chain skips it now"
+                                                if value >= PROVIDER_GAVE_UP else "")))
+        else:
+            update(job_id, status="waiting", retries=n, pid=None, last_retry=str(e)[:300], ran_on=None,
+                   **({"provider_not_before": pause} if where == "provider" else {"not_before": pause}))
     except Exception as e:
         err = f"{type(e).__name__}: {e}"[:500]
         back = isinstance(e, HandBack)      # an added server turned the job down itself (too big for its model)
@@ -4247,7 +4287,8 @@ def _model_change(job, model, allow_cloud, policy, by):
     """The changes set_model (by "the dashboard") or submit (by "its sender") make to a job for one model choice;
     ValueError when the rules refuse it."""
     auto = job["fits_auto"] if "fits_auto" in job else job.get("fits")      # the lab's own picks, kept on first override
-    ch = {"not_before": 0, "cloud_not_before": 0, "provider_not_before": 0, "cloud_given_up": False, "fits_auto": auto}
+    ch = {"not_before": 0, "cloud_not_before": 0, "provider_not_before": 0, "prov_down": {}, "cloud_given_up": False,
+          "fits_auto": auto}
     if not model:
         ch.update(fits=auto, override=None, cloud_first=None)
     elif model in local_models(policy):

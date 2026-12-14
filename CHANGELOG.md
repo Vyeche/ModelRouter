@@ -47,6 +47,9 @@ servers, and chats on other machines can use the queue.
 
 ### Fixed
 
+- **A down added server no longer holds a job:** the job tries the other added servers at once, and after 3
+  failures within one job chain the chain skips that server for good (other jobs still try it). Before, a job kept
+  going back to the first server in the list while it was off, and never reached one that was on.
 - **Strata maintenance holds everywhere:** the hub no longer gets this PC's models, turns or its servers on the PC
   itself while it's on; a Lemonade turn that waited for its gate turn touches nothing; a job handed over just
   before goes back to waiting; guided mode won't switch Strata; `advise` says so; a malformed page request can't end

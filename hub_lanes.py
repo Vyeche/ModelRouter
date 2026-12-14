@@ -39,6 +39,9 @@ RUN_FIELDS = frozenset({
     "difficulty_by", "difficulty_why", "draft", "error", "finished", "fits", "handed_back_at", "handoff",
     "handoff_pending", "helpers_off", "last_retry", "not_before", "override", "partial_answer", "prov_live",
     "provider_skipped", "ran_on", "retries", "second_look", "status", "tool_calls"})
+# Written by a run on a job's own queue only, never in a run for the hub (_GIVEN set): there the hub keeps its own
+# pauses (PAUSE_FIELD), and a machine's server ids aren't the hub's names for them.
+OWN_QUEUE_FIELDS = frozenset({"prov_down", "prov_fails", "provider_not_before"})
 STATUSES = frozenset({"waiting", "running", "done", "failed", "cancelled"})
 NOTICE_KINDS = frozenset({"failed", "limit", "login", "timeout"})   # the kinds a run raises (batch_queue.notify calls)
 TURN_MAX_BYTES = 12 << 20      # one turn's jobs, about: the hub sends replies of up to 16 MB, the PC reads 32

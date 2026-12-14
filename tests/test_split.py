@@ -65,7 +65,8 @@ class SplitJobs(unittest.TestCase):
             self.assertEqual(p["copies"][0]["name"], f"part {k} of 3")
             self.assertTrue(p["description"].startswith(f"Part {k} of 3: "))
             self.assertIn(f"this is part {k}/3", bq.describe(p))
-        self.assertIn("split into 3 parts, run side by side", bq.describe(join))
+        self.assertIn("split into 3 parts: part 1 waiting", bq.describe(join))
+        self.assertEqual(join["waiting_for"], "3 of 3 parts to finish")
         self.assertIn("waiting", bq.describe(join))
         self.assertIn("It is a split job", mcp_server.tool_submit({
             "prompt": "Count the lines.", "description": "Count", "split": 2, "cloud_ok": True,
@@ -165,6 +166,23 @@ class SplitJobs(unittest.TestCase):
         self.assertEqual(turns, [])                                          # no Lemonade turn beside Strata
         self.assertIsNone(self.lane(started, 9))
         self.assertEqual(self.bq.load(f"{9:012x}")["waiting_for"], "3 of 3 parts to finish")
+
+    def test_an_added_server_that_fails_is_skipped_by_the_whole_chain_only(self):
+        """Three failures of one added server among a split job's parts: every part skips it for good; another
+        job keeps trying it."""
+        bq = self.bq
+        join = self.split(3)
+        a, b, c = join["parts"]
+        other = bq.submit("Explain the rotation.", who="someone", description="d", cloud_ok=True)
+        for pid in (a, b, a):
+            count, _ = bq.provider_failed(bq.load(pid), "lms", time.time() + 60)
+        self.assertEqual(count, 3)
+        for pid in (a, b, c, join["id"]):
+            self.assertEqual(bq.load(pid)["prov_down"]["lms"], bq.PROVIDER_GAVE_UP, pid)
+        self.assertNotIn("prov_down", bq.load(other["id"]))                    # not global
+        bq.provider_failed(bq.load(other["id"]), "box", time.time() + 60)
+        self.assertNotIn("box", bq.load(a)["prov_down"])                      # nor the other way round
+        self.assertEqual(bq.load(other["id"])["prov_fails"], {"box": 1})
 
     def test_the_hub_sends_a_join_with_its_parts(self):
         import hub_lanes as hl
