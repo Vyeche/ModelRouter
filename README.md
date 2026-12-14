@@ -192,6 +192,21 @@ To keep jobs off it, turn it off under **Limits** on the dashboard, or (for exam
 Turn it off for good with `"enabled": false` in policy.json's `ollama` section. The tests set `MODEL_ROUTER_OLLAMA=off`,
 so they never reach the real Ollama box.
 
+## The hub and other machines
+An always-on box such as a home server can hold a queue of its own: the **hub**. Chats send it jobs while the PC is off, and
+the PC runs them when it is back. Other machines can lend their model servers to it too. Each machine dials in to the
+hub; the hub never reaches into a machine. It is off until you switch it on.
+
+![A short tour of the hub on demo data. The hub's dashboard has a Hub server badge by its title. Its Servers page lists each machine that dials in: the GPU PC with Strata, Lemonade and an LM Studio server, and a second machine offering its own small model. A finished job says it ran on that second machine's model, in 9 seconds. Last, the PC's own dashboard, marked This PC.](docs/images/hub-tour.gif)
+
+- A chat adds the hub as a second MCP server, `model-router-hub`, with a token of its own. On the hub, files go as
+  copies (`file_copies`), never paths, and there are no tools jobs.
+- Another machine's servers take a job when the job names one (`prov-<server>@<machine>/<model>`), or when nothing
+  local has started it within 60 seconds. Code reviews, tools jobs and images never go there. Turn on
+  **Spare servers** on that machine and on the hub's dashboard.
+- Setting it up: [docs/HUB-SETUP.md](docs/HUB-SETUP.md), with the home server dataset steps tested on TrueNAS. How it all
+  fits: the wiki's [Hub and Other Machines](../../wiki/Hub-and-Other-Machines).
+
 ## Marks, and real-world numbers for AI Model Lab
 
 Lab scores say how a model did on tests. The queue also keeps how it did on your real jobs:
@@ -512,7 +527,7 @@ The GIF and both screenshots use demo data.
 |---|---|---|
 | **Claude Code, OMP, OpenCode** | The MCP server `mcp_server.py` (name `model-router`): `advise`, `submit`, `result`, `queue`, `cancel` (details: wiki [Clients](../../wiki/Clients)) | A job id at once; the answer later from `result`. |
 | **Chats on other machines** | The front door on the home server (`front_door.py`, MCP over HTTP with a token per machine) and a worker on the GPU PC (`remote_worker.py`), with the rules for such callers in `remote_calls.py`: [docs/REMOTE.md](docs/REMOTE.md) | The same tools; the queue stays on the GPU PC. |
-| **The hub (being built)** | `hub.py` (the hub's service for machines, off unless `MR_HUB=on`), `hub_lanes.py`, and the worker's `HubClient` and `HubRunner` (off unless `MR_HUB_URL` and `MR_HUB_LANES=on`): the PC's lanes as the home server will see them: [docs/HUB-PLAN.md](docs/HUB-PLAN.md), set up with [docs/HUB-SETUP.md](docs/HUB-SETUP.md) | Nothing yet: reviewed (#151), but nothing runs it until the owner's yes. |
+| **The hub** | `hub.py` (the hub's service for machines, off unless `MR_HUB=on`), `hub_lanes.py`, and the worker's `HubClient` and `HubRunner` (off unless `MR_HUB_URL` and `MR_HUB_LANES=on`): the PC's lanes as the home server sees them: [docs/HUB-PLAN.md](docs/HUB-PLAN.md), set up with [docs/HUB-SETUP.md](docs/HUB-SETUP.md) | A second MCP server, `model-router-hub`, with its own queue on the home server: jobs wait there while the PC is off. See [The hub and other machines](#the-hub-and-other-machines). |
 | **Reminder hooks** | Before a side-job-shaped tool call, the agent's hook runs `model-router nudge`: see [Reminders to use the queue](#reminders-to-use-the-queue) | A one-line reminder to the agent at most every 5 minutes, or nothing. |
 | **A prompt hook** | Your agent's start-of-turn hook runs `model-router suggest` | One line before the model starts, or nothing. |
 | **Your own scripts** | `model-router hint` / `suggest` / `advise --json` | One line, or full advice as JSON. |
@@ -614,11 +629,13 @@ The [wiki](../../wiki) has the how-to pages, for you and for the AI agents that 
 - [Clients](../../wiki/Clients): connecting Claude Code, OMP and OpenCode; caller names; strict arguments.
 - [Strata Gate and Activity](../../wiki/Strata-Gate-and-Activity): turns, "using" vs "in line", history.
 - [Dashboard](../../wiki/Dashboard): URLs, sign-in, service commands, what it shows.
+- [Hub and Other Machines](../../wiki/Hub-and-Other-Machines): the front door and the hub on a home server, other machines
+  lending their servers, and the home server datasets as tested on TrueNAS.
 - [Troubleshooting](../../wiki/Troubleshooting): symptoms and what to check.
 
 In the repo: [docs/REMOTE.md](docs/REMOTE.md) (using the queue from other machines),
 [docs/REMOTE-PLAN.md](docs/REMOTE-PLAN.md) (why it's split that way),
-[docs/HUB-PLAN.md](docs/HUB-PLAN.md) (the next step: the home server holds the queue and dashboard, every machine adds its models)
+[docs/HUB-PLAN.md](docs/HUB-PLAN.md) (the plan behind the hub: the home server holds a queue and dashboard, every machine adds its models)
 and [docs/HUB-SETUP.md](docs/HUB-SETUP.md) (setting the hub up on a home server).
 
 ## Tests
