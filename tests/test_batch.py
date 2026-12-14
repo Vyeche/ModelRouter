@@ -1725,6 +1725,22 @@ class Dashboard(unittest.TestCase):
             mr.CONFIG = old
             bq.set_queue_settings(chains={"default": None})
 
+    def test_odd_settings_bodies_and_reminder_lines_never_break_the_page(self):
+        import dashboard
+        status, _, cookie, _ = self.req("POST", "/login", "token=" + self.tok, {"Content-Type": "application/x-www-form-urlencoded"})
+        jar = {"Cookie": cookie.split(";")[0]}
+        ok = dict(jar, **{"X-Batch-Dashboard": "1", "Origin": f"http://127.0.0.1:{self.port}"})
+        for body in ('{"models": [[]]}', '{"models": [{}]}', '{"remind_every": 60.0}', '{"remind_ask_every": 3.0}'):
+            self.assertEqual(self.req("POST", "/api/settings", body, ok)[0], 400, body)
+        path = os.environ["MODEL_ROUTER_NUDGES"]
+        try:
+            with open(path, "w") as f:                      # a damaged line, as a hand edit might leave
+                f.write(json.dumps({"t": time.time(), "who": "x", "agent": [], "kind": {}}) + "\n")
+            st = json.loads(self.req("GET", "/api/state", headers=jar)[3])
+            self.assertIn("stats", st)
+        finally:
+            os.remove(path)
+
     def test_a_reply_that_only_announces_the_work_is_not_an_answer(self):
         import batch_queue as bq
         job = {"yesno": False}
@@ -2536,6 +2552,9 @@ class StatsLedger(unittest.TestCase):
         self.assertEqual([(m["server"], m["task"], m["rated"], m["avg"]) for m in day["models"]],
                          [("ollama", "chat", 3, 5.7), ("cloud", "review", 1, 8.0)])
         self.assertEqual(al["rated"], 6)                    # "all" adds the older mark and the line with no times
+        self.assertEqual(day["finished"], 7)                # every finished job in range, marked or not
+        failed = dict(rec(1, "wrong"), status="failed")
+        self.assertEqual(dashboard.stats_for([failed], now)["day"]["marks"]["finished"], 1)   # a failed job can be marked
         self.assertEqual(dashboard.stats_for([], now)["all"]["marks"]["avg"], None)
 
     def test_a_connector_older_than_the_code_on_disk_says_so(self):

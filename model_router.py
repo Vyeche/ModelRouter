@@ -693,7 +693,7 @@ NUDGE_TAIL = ("Handing it over saves your tokens, so do it wherever you can: gat
 
 
 # The check-in: every few messages the person sends, the agent asks them whether part of the request should be a
-# batch job, and waits for the answer. 0 = off. Claude Code and oh-my-pi, whose hooks see the person's messages.
+# batch job, and waits for the answer. 0 = off. Claude Code, Codex and oh-my-pi, whose hooks see the person's messages.
 ASK_EVERYS = (0, 3, 5, 10)
 ASK_TEXT = ("Model Router check-in (the user asked for this every few requests): before you start on this request, ask "
             "the user one short question: should any part of it go to the Model Router queue as a batch job? Name the "
@@ -708,17 +708,19 @@ def nudge_text(kind):
 
 
 NUDGE_DOCS = (".md", ".txt", ".rst")
+DOC_MIN = 400                                       # a new doc shorter than this (characters) is quicker to write
 NUDGE_AGENTS = ("claude", "codex", "agy", "omp", "opencode")
 # What a hook can remind on, in the order the Settings page lists them: (key, name, one line, on by default).
 # The first four are the long-standing ones; the rest are suggestions to switch on.
 REMIND_TRIGGERS = (
     ("agent", "Starting a subagent", "A helper agent for a self-contained task could be a queue job instead.", True),
-    ("doc", "Writing a new doc", "A new .md, .txt or .rst file (never the agent's own notes or memory).", True),
+    ("doc", "Writing a new doc", "A new .md, .txt or .rst file of 400 characters or more (never the agent's own notes "
+     "or memory, or files like requirements.txt).", True),
     ("doc_edit", "A big edit to a doc", "1,500 characters or more of a doc changed at once.", True),
     ("page", "Reading a web page", "Fetching a page to read or sum up.", True),
     ("prompt", "A message that asks for a side job",
      "Your message asks for a draft, summary, rewrite, translation, outline or the like. Comes before the agent "
-     "starts. Claude Code and oh-my-pi only for now.", False),
+     "starts. Claude Code, Codex and oh-my-pi only for now.", False),
     ("shell_doc", "A shell command that writes a doc", "A long text written into a .md, .txt or .rst file from the "
      "shell, as some agents do instead of using their write tool.", False),
     ("search", "A web search", "Searching the web to gather or sum up results.", False),
@@ -740,7 +742,7 @@ REMIND_TRIGGERS = (
      "written, or a long commit message (500 characters or more): a local model can draft it from the diff.", False),
     ("code_ask", "A message that asks for coding work", "Your message asks for a polish pass, a refactor, a new "
      "feature, tests and the like. Comes before the agent starts, so it can split off a piece for the queue. Claude "
-     "Code and oh-my-pi only for now.", False),
+     "Code, Codex and oh-my-pi only for now.", False),
     ("code_agent", "Starting a coding subagent", "A helper agent sent to write or fix code. Without this ticked, it "
      "counts as any subagent.", False),
 )
@@ -768,12 +770,24 @@ _CODE_EXT = (".py", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".go", ".rs", 
              ".cc", ".cpp", ".hpp", ".cs", ".rb", ".php", ".sh", ".bash", ".lua", ".sql", ".css", ".scss", ".html", ".vue",
              ".svelte")
 _TEST_FILE = re.compile(r"(?:^|/)(?:tests?/[^/]+$|test_[^/]+$|[^/]+_test\.[a-z]+$|[^/]+\.(?:test|spec)\.[a-z]+$)")
-_TEST_RUN = re.compile(r"\b(?:pytest|py\.test|unittest|tox|nox|jest|vitest|mocha|ctest|gradle|mvn|make|"
-                       r"(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:test|build)|(?:cargo|go)\s+(?:test|build))\b")
-_GIT_COMMIT = re.compile(r"\bgit\s+(?:-\S+\s+\S+\s+)*commit\b")
+# Shell commands are matched only where a command starts (the start, or after ; && || | ( or a newline, past any
+# VAR=value, sudo, env, time or nohup), so `grep make src/` or `echo "git diff"` don't count.
+_TEST_RUN = re.compile(r"^(?:(?:\S*/)?(?:pytest|py\.test|tox|nox|jest|vitest|mocha|ctest|gradlew?|mvnw?|make)|"
+                       r"python3?(?:\.\d+)?\s+(?:-\S+\s+)*-m\s+(?:pytest|unittest)|(?:uv|poetry|pipenv)\s+run\s+pytest|"
+                       r"npx\s+(?:jest|vitest|mocha)|(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:test|build)|"
+                       r"(?:cargo|go)\s+(?:test|build))(?=\s|$)")
+_GIT_OPTS = r"^git\s+(?:-\S+(?:\s+[^-\s]\S*)??\s+)*?"
+_GIT_COMMIT = re.compile(_GIT_OPTS + r"commit(?=\s|$)")
 # Staging or reading the changes comes before the message is written: the moment a draft can still be handed over.
 # By the time a long `git commit -m` runs, the agent has already written it (often in the same command as `git add`).
-_GIT_STAGE = re.compile(r"\bgit\s+(?:-\S+\s+\S+\s+)*(?:add|diff)\b")
+_GIT_STAGE = re.compile(_GIT_OPTS + r"(?:add|diff)(?=\s|$)")
+_CMD_SPLIT = re.compile(r"&&|\|\||[;|&(\n]")
+_CMD_PREFIX = re.compile(r"^(?:(?:\w+=\S*|sudo|env|time|nohup|command|exec|then|do|else)\s+)+")
+
+
+def _commands(cmd):
+    """Each command in a shell line, with VAR=value and sudo-like words in front removed."""
+    return [_CMD_PREFIX.sub("", part.strip()) for part in _CMD_SPLIT.split(cmd) if part.strip()]
 _CODE_ASK = re.compile(r"\b(?:implement|write (?:the )?code|refactor|fix (?:the |a )?(?:bug|test)|add (?:a )?(?:test|function|"
                        r"class|endpoint)|unit tests?|function|class|module)\b", re.I)
 _SIDE_ASK = re.compile(r"\b(?:draft|summari[sz]e|summary|rewrite|re-?word|translate|proof-?read|outline|shot list|"
@@ -796,6 +810,26 @@ def _tool_call(event):
     name = tc.get("name") if tc else event.get("tool_name")
     args = tc.get("args") if tc else event.get("tool_input")
     return (name if isinstance(name, str) else None), (args if isinstance(args, dict) else {})
+
+
+_NOT_PROSE = re.compile(r"(?:^|/)(?:requirements[^/]*|constraints[^/]*|cmakelists|robots|license[^/]*|copying|notice|"
+                        r"agents|claude|gemini|llms(?:-full)?)\.(?:md|txt|rst)$")
+
+
+def _not_prose(path):
+    """Config and agent-instruction files that happen to end in .txt or .md, and anything in a temp folder."""
+    p = path.replace("\\", "/").lower()
+    return bool(_NOT_PROSE.search(p)) or p.startswith(("/tmp/", "/var/tmp/"))
+
+
+def _new_text(args):
+    """How much new text a write or edit puts in: the content, the replacement, or the new side of each edit."""
+    edits = args.get("edits")
+    if isinstance(edits, list):
+        return sum(len(str(e.get("new_string") or e.get("newString") or e.get("newText") or "")) if isinstance(e, dict)
+                   else len(str(e)) for e in edits)
+    return len(str(args.get("content") or args.get("Content") or args.get("new_string") or args.get("newString")
+                   or args.get("Replacement") or args.get("CodeContent") or edits or ""))
 
 
 def _is_notes(path):
@@ -836,82 +870,103 @@ def _long_text(v, n, depth=0):
     return False
 
 
+_NOT_PERSON = re.compile(r"^\s*(?:/|<(?:task-notification|system-reminder|local-command|command-)|\[SYSTEM NOTIFICATION)",
+                         re.I)
+
+
+def _from_person(p):
+    """A message the person typed: not a slash command, and not a note the agent's own tools send (a background
+    task finishing, a system reminder), which some agents pass to the same hook."""
+    return isinstance(p, str) and bool(p.strip()) and not _NOT_PERSON.match(p)
+
+
 def nudge_kind(event):
-    """Which of REMIND_TRIGGERS a hook event looks like, or None. Most are tool calls; "prompt" is a message the
-    person sent (Claude Code's UserPromptSubmit) that asks for a side job."""
+    """The first of REMIND_TRIGGERS a hook event looks like, or None (nudge_kinds lists them all)."""
+    kinds = nudge_kinds(event)
+    return kinds[0] if kinds else None
+
+
+def nudge_kinds(event):
+    """Every one of REMIND_TRIGGERS a hook event looks like, most specific first, so a trigger that is switched off
+    never hides one that is on (`git add -A && pytest` is both getting ready to commit and a test run). Most are tool
+    calls; "prompt" and "code_ask" are a message the person sent (UserPromptSubmit)."""
     if isinstance(event, dict) and event.get("hook_event_name") == "UserPromptSubmit":
         p = event.get("prompt")
-        if not isinstance(p, str) or p.lstrip().startswith("/"):
-            return None
-        return "prompt" if _SIDE_ASK.search(p) else "code_ask" if _CODING_ASK.search(p) else None
+        if not _from_person(p):
+            return []
+        return [k for k, rx in (("prompt", _SIDE_ASK), ("code_ask", _CODING_ASK)) if rx.search(p)]
     name, args = _tool_call(event)
     if not name:
-        return None
+        return []
     if name in _SUBAGENT:
         ask = " ".join(str(args.get(k) or "") for k in ("prompt", "description", "message", "task", "subagent_type"))
-        return "code_agent" if _CODE_ASK.search(ask) else "agent"
+        return ["code_agent", "agent"] if _CODE_ASK.search(ask) else ["agent"]
     path = args.get("file_path") or args.get("filePath") or args.get("path") or args.get("Path") or ""
     path = path if isinstance(path, str) else ""
     low = path.lower()
     if name in ("WebFetch", "webfetch") or name.endswith("__fetch_content") or (name == "read" and path.startswith(("http://",
                                                                                                     "https://"))):
-        return "page"
+        return ["page"]
     if name == "call_mcp_tool" and "fetch" in json.dumps(args)[:400].lower():
-        return "page"
+        return ["page"]
     if name in _SEARCH or name.endswith("__search"):
-        return "search"
+        return ["search"]
     if name == "apply_patch":                       # Codex: the patch text names the files
-        patch = str(args.get("command") or args.get("patch") or args.get("input") or "")
+        patch = args.get("command") or args.get("patch") or args.get("input") or ""
+        patch = "\n".join(map(str, patch)) if isinstance(patch, list) else str(patch)
         sizes, added = _patch_docs(patch)
+        added = {f for f in added if not _not_prose(f)}
+        sizes = {f: n for f, n in sizes.items() if not _not_prose(f)}
         if added:
-            return "doc"
+            return ["doc"]
         if any(n >= 1500 for n in sizes.values()):
-            return "doc_edit"
+            return ["doc_edit"]
         files = [(m.group(1), m.group(2).strip()) for m in _PATCH_FILE.finditer(patch)]
         code = [(how, f) for how, f in files if f.lower().endswith(_CODE_EXT) and not _is_notes(f)]
         if any(how == "Add" and _TEST_FILE.search(f) for how, f in code):
-            return "test_new"
+            return ["test_new"]
         if any(how == "Add" for how, _f in code):
-            return "code_new"
-        return "code_change" if len(code) >= 3 or (code and len(patch) >= 3000) else None
+            return ["code_new"]
+        return ["code_change"] if len(code) >= 3 or (code and len(patch) >= 3000) else []
     if (name in _WRITE or name in _EDIT) and low.endswith(NUDGE_DOCS) and not _is_notes(path):
-        size = len(str(args.get("content") or args.get("Content") or args.get("new_string") or args.get("newString")
-                       or args.get("Replacement") or args.get("edits") or ""))
+        if _not_prose(path):
+            return []
+        size = _new_text(args)
         if name in _WRITE:
-            return "doc"
-        return "doc_edit" if size >= 1500 else None   # a small fix to a doc isn't worth a job
+            return ["doc"] if size >= DOC_MIN else []   # a few lines aren't worth a job
+        return ["doc_edit"] if size >= 1500 else []     # a small fix to a doc isn't worth a job
     if (name in _WRITE or name in _EDIT) and low.endswith(_CODE_EXT) and not _is_notes(path):
         if name in _WRITE:
-            return "test_new" if _TEST_FILE.search(path.replace("\\", "/")) else "code_new"
+            return ["test_new" if _TEST_FILE.search(path.replace("\\", "/")) else "code_new"]
         edits = args.get("edits")
-        size = len(str(args.get("new_string") or args.get("newString") or args.get("Replacement") or edits or ""))
         many = isinstance(edits, list) and len(edits) >= 5
-        return "code_change" if size >= 3000 or many else None
+        return ["code_change"] if _new_text(args) >= 3000 or many else []
     if name in _READ and not _is_notes(path):
         if low.endswith((".log", ".jsonl", ".csv")):
-            return "log"
+            return ["log"]
         if low.endswith((".png", ".jpg", ".jpeg", ".gif", ".webp")):
-            return "image"
-        return None
+            return ["image"]
+        return []
     if name in _SHELL:
         cmd = args.get("command") or args.get("cmd") or args.get("CommandLine") or ""
         cmd = " ".join(map(str, cmd)) if isinstance(cmd, list) else str(cmd)
+        out, cmds = [], _commands(cmd)
         if len(cmd) >= 800 and _GH_TEXT.search(cmd):
-            return "issue"
+            out.append("issue")
         m = _SHELL_DOC.search(cmd)
-        if m and len(cmd) >= 1500 and not _is_notes(m.group(1)):
-            return "shell_doc"
-        if _GIT_COMMIT.search(cmd):
-            return "commit_msg" if len(cmd) >= 500 else None
-        if _GIT_STAGE.search(cmd):
-            return "commit_msg"
-        return "test_run" if _TEST_RUN.search(cmd) else None
+        if m and len(cmd) >= 1500 and not _is_notes(m.group(1)) and not _not_prose(m.group(1)):
+            out.append("shell_doc")
+        if (any(_GIT_COMMIT.search(c) for c in cmds) and len(cmd) >= 500) or any(_GIT_STAGE.search(c) for c in cmds):
+            out.append("commit_msg")                # a short commit already holds its message: nothing to hand over
+        if any(_TEST_RUN.search(c) for c in cmds):
+            out.append("test_run")
+        return out
     if name.endswith(_ISSUE_TOOL):
         text = args.get("body") or args.get("content") or args.get("comment") or ""
-        return "issue" if isinstance(text, str) and len(text) >= 800 else None
+        return ["issue"] if isinstance(text, str) and len(text) >= 800 else []
     if ("chrome" in name or "browser" in name or name.endswith(("__computer", "form_input"))) and _long_text(args, 1500):
-        return "browser_text"
-    return None
+        return ["browser_text"]
+    return []
 
 
 def loaded_good(task, state=None):
@@ -1002,7 +1057,10 @@ def _record_nudge(state_dir, now, who, kind, agent=None):
 def _nudge_every(every, setting=300):
     if every is not None:
         return every
-    return float(os.environ["MODEL_ROUTER_NUDGE_EVERY"]) if os.environ.get("MODEL_ROUTER_NUDGE_EVERY") else setting
+    try:
+        return float(os.environ["MODEL_ROUTER_NUDGE_EVERY"]) if os.environ.get("MODEL_ROUTER_NUDGE_EVERY") else setting
+    except ValueError:
+        return setting                              # a typo there must not silence every reminder
 
 
 def nudge(event, now=None, every=None, state_dir=None, defer=False, agent=None):
@@ -1011,21 +1069,30 @@ def nudge(event, now=None, every=None, state_dir=None, defer=False, agent=None):
     MODEL_ROUTER_NUDGE_EVERY overrides it). Each reminder is recorded in nudges.jsonl beside decisions.jsonl when it is shown, so
     the dashboard can show who is reminded and who sends jobs. defer (agy): only mark it pending; it is timed and
     recorded when nudge_output delivers it at the session's next step."""
-    kind = nudge_kind(event)
-    if not kind:
+    kinds = nudge_kinds(event)
+    if not kinds:
         return None
     on, agents, setting = remind_settings()
-    if kind == "code_agent" and "code_agent" not in on:
-        kind = "agent"                              # not ticked on its own: it is any subagent
-    if kind not in on or (agent is not None and agent not in agents):
+    if agent is not None and agent not in agents:
         return None
-    if kind in REMIND_NEEDS and not loaded_good(REMIND_NEEDS[kind]):
-        return None                                 # no loaded model is good at it now: stay quiet
+    if "code_agent" in kinds and "code_agent" not in on:
+        kinds = [k for k in kinds if k != "code_agent"]   # not ticked on its own: it is any subagent
+    kinds = [k for k in kinds if k in on]
+    if not kinds:
+        return None
     now = time.time() if now is None else now
     every = _nudge_every(every, setting)
     state_dir = state_dir or os.path.dirname(LOG)
     os.makedirs(state_dir, exist_ok=True)
     session, who = _session(event), _nudge_who(event)
+    last = _nudge_state(state_dir)["seen"].get(session)
+    if isinstance(last, (int, float)) and now - last < every:
+        return None                                 # reminded lately: no need to ask the model servers anything
+    good = {}
+    kind = next((k for k in kinds if k not in REMIND_NEEDS
+                 or good.setdefault(REMIND_NEEDS[k], loaded_good(REMIND_NEEDS[k]))), None)
+    if kind is None:
+        return None                                 # no loaded model is good at it now: stay quiet
     with _nudge_lock(state_dir):
         st = _nudge_state(state_dir)
         last = st["seen"].get(session)
@@ -1058,7 +1125,7 @@ def check_in(event, now=None, state_dir=None, agent="claude"):
     if not isinstance(event, dict) or event.get("hook_event_name") != "UserPromptSubmit":
         return None
     p = event.get("prompt")
-    if not isinstance(p, str) or not p.strip() or p.lstrip().startswith("/"):
+    if not _from_person(p):                             # commands and automatic notices aren't counted
         return None
     n = ask_every()
     if not n or agent not in remind_settings()[1]:
@@ -1108,7 +1175,7 @@ def nudge_output(event, agent="claude", now=None, state_dir=None, every=None):
             return json.dumps({"injectSteps": [{"systemMessage": {"systemMessage": nudge_text(p.get("kind"))}}]})
         nudge(event, now=now, every=every, state_dir=state_dir, defer=True, agent="agy")
         return None
-    if agent in ("claude", "omp"):                      # the agents that pass on the person's messages
+    if agent in ("claude", "codex", "omp"):             # the agents whose hooks see the person's messages
         ask = check_in(event, now=now, state_dir=state_dir, agent=agent)
         if ask and agent == "omp":
             return ask
