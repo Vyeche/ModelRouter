@@ -569,6 +569,11 @@ AI Model Lab's scores (code, or long logs for test and build output), the same c
 one "ready now" or "quiet now". A coding subagent counts as any subagent unless its own box is ticked. Code reviews
 are never suggested: they stay off local models.
 
+Each reminder names the job for its trigger instead of giving general advice. A long commit message, for example,
+gets "save the staged diff to a file, submit it and ask for a commit message draft". After that, every reminder says
+the same thing: handing work over saves tokens, so do it wherever possible; gathering the input with the agent's own
+tools is fine. It also says what stays with the agent: secrets, code review and live judgment.
+
 The same page picks which agents get reminders and how far apart they come (1 minute to an hour;
 `MODEL_ROUTER_NUDGE_EVERY`, in seconds, overrides it). Changes apply from the agents' next tool call and show under
 **Recent changes** on the Settings page, where they can be undone. The hub's dashboard has no Hooks page: reminders come from each

@@ -641,6 +641,50 @@ NUDGE_TEXT = ("Model Router reminder: if this is a self-contained side job (a fi
               "extracting or classifying text, or reading a page to sum it up), hand it to the model-router MCP tools "
               "instead: advise, submit, then result; check the answer and rate it. Keep it yourself if it needs your "
               "tools or live judgment, holds secrets, is a code review, or is only a few tool calls.")
+# What to hand over, for each trigger: one concrete step, so the reminder names the job instead of leaving the agent
+# to decide whether some side job exists. The same tail follows each one (nudge_text).
+NUDGE_HINTS = {
+    "agent": "Before starting this subagent, see whether its task is a self-contained job the queue can run instead: "
+             "submit it with the files it needs as file_paths.",
+    "doc": "Have the queue write the first draft of this doc: submit what it should say and the files it draws on, "
+           "then edit the draft.",
+    "doc_edit": "Have the queue draft this rewrite: submit the doc as a file_path with what to change, then check and "
+                "apply the draft.",
+    "page": "Have the queue read this page and sum up only what you need, so the whole page never enters your context.",
+    "prompt": "This message asks for a side job: have the queue write the draft, then check and finish it.",
+    "shell_doc": "Have the queue write the first draft of this doc: submit what it should say and the files it draws "
+                 "on, then edit the draft.",
+    "search": "Have the queue run this search and sum up the results; ask only for the facts you need.",
+    "issue": "Have the queue draft this text from your notes, then check it and post it yourself.",
+    "browser_text": "Have the queue draft this text first, then check it and type it in.",
+    "log": "Submit this file as a file_path and ask only for the lines or numbers you need, so the whole file never "
+           "enters your context.",
+    "image": "If you only need a yes/no answer about this image, submit it as an image_path with the question.",
+    "code_new": "Have the queue write the first draft of this file: submit what it should do, with the files it builds "
+                "on as file_paths, then review and fix the draft.",
+    "test_new": "Have the queue draft these tests: submit the code under test as file_paths and say what to cover, "
+                "then review and run them.",
+    "code_change": "Have the queue draft the mechanical part of this change: submit the files and the change you want, "
+                   "then review the draft before you apply it.",
+    "test_run": "Save the output to a file, then submit it and ask for the failures and their likely causes, so the "
+                "long output never enters your context.",
+    "commit_msg": "Save the staged diff to a file (git diff --staged), submit it as a file_path and ask for a commit "
+                  "message draft; keep working while it runs.",
+    "code_agent": "Before starting this coding subagent, see whether the queue can write the first draft: submit the "
+                  "task with the files it needs as file_paths.",
+}
+NUDGE_TAIL = ("Handing it over saves your tokens, so do it wherever you can: gathering the input with your own tools "
+              "is fine, hand the writing or reading over. Use advise, submit, then result; keep working meanwhile, "
+              "check the answer and rate it. Keep it yourself only if it holds secrets, is a code review, or needs "
+              "live judgment.")
+
+
+def nudge_text(kind):
+    """The reminder for one trigger: its own step, then the shared tail. An unknown kind gets the general one."""
+    hint = NUDGE_HINTS.get(kind)
+    return f"Model Router reminder: {hint} {NUDGE_TAIL}" if hint else NUDGE_TEXT
+
+
 NUDGE_DOCS = (".md", ".txt", ".rst")
 NUDGE_AGENTS = ("claude", "codex", "agy", "omp", "opencode")
 # What a hook can remind on, in the order the Settings page lists them: (key, name, one line, on by default).
@@ -953,7 +997,7 @@ def nudge(event, now=None, every=None, state_dir=None, defer=False, agent=None):
         _save_nudge_state(state_dir, st, now)
     if not defer:
         _record_nudge(state_dir, now, who, kind, agent)
-    return NUDGE_TEXT
+    return nudge_text(kind)
 
 
 def nudge_output(event, agent="claude", now=None, state_dir=None, every=None):
@@ -980,7 +1024,7 @@ def nudge_output(event, agent="claude", now=None, state_dir=None, every=None):
             if not due:
                 return None
             _record_nudge(state_dir, now, p.get("who") or "?", p.get("kind") or "?", "agy")
-            return json.dumps({"injectSteps": [{"systemMessage": {"systemMessage": NUDGE_TEXT}}]})
+            return json.dumps({"injectSteps": [{"systemMessage": {"systemMessage": nudge_text(p.get("kind"))}}]})
         nudge(event, now=now, every=every, state_dir=state_dir, defer=True, agent="agy")
         return None
     line = nudge(event, now=now, every=every, state_dir=state_dir, agent=agent)
