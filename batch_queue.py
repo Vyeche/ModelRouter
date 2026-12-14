@@ -4692,6 +4692,8 @@ def main(argv=None):
     mt.add_argument("state", choices=("on", "off", "status"))
     mt.add_argument("--reason", help="what is being done, shown to everyone who sends a job")
     mt.add_argument("--for", dest="minutes", type=int, metavar="MINUTES", help="end on its own after this many minutes")
+    mt.add_argument("--who", default=os.environ.get("MODEL_ROUTER_WHO") or os.path.basename(os.getcwd()) or "terminal",
+                    help="who is working on Strata (default: this folder's name, as submit names jobs)")
     mv = sub.add_parser("move", help="reorder a waiting job")
     mv.add_argument("id")
     mv.add_argument("where", choices=("top", "up", "down", "bottom"))
@@ -4765,7 +4767,7 @@ def main(argv=None):
             return 0
         if a.cmd == "maintenance":
             if a.state != "status":
-                set_strata_maintenance(a.state == "on", os.environ.get("MODEL_ROUTER_WHO") or "terminal",
+                set_strata_maintenance(a.state == "on", a.who,
                                        a.reason, a.minutes)
             print(maint_text() or "Strata isn't in maintenance.")
             return 0
