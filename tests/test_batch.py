@@ -1732,6 +1732,21 @@ class Dashboard(unittest.TestCase):
         ok = dict(jar, **{"X-Batch-Dashboard": "1", "Origin": f"http://127.0.0.1:{self.port}"})
         for body in ('{"models": [[]]}', '{"models": [{}]}', '{"remind_every": 60.0}', '{"remind_ask_every": 3.0}'):
             self.assertEqual(self.req("POST", "/api/settings", body, ok)[0], 400, body)
+        import batch_queue as bq                            # marking an answer from the page, like rate does
+        jid = bq.submit("mark me", "tester")["id"]
+        try:
+            rate = lambda b: self.req("POST", "/api/job", json.dumps(dict(b, id=jid, action="rate")), ok)[0]
+            self.assertEqual(rate({"score": 8}), 400)       # still waiting: nothing to mark yet
+            bq.update(jid, status="done", ran_on={"server": "strata", "model": "m1"}, finished=time.time(), answer="a")
+            for bad in ({"score": 11}, {"score": "8"}, {"score": True}, {"score": 7.0}, {"score": 5, "reason": "nope"}):
+                self.assertEqual(rate(bad), 400, bad)
+            self.assertEqual(rate({"score": 4, "reason": "cut_off"}), 200)
+            st = json.loads(self.req("GET", "/api/state", headers=jar)[3])
+            mine = [x for x in st["jobs"] if x["id"] == jid][0]
+            self.assertEqual(mine["mark"], {"score": 4, "reason": ["cut_off"]})
+            self.assertEqual(bq.load(jid)["rating"]["by"], "the person watching the queue (on the dashboard)")
+        finally:
+            os.remove(bq._path(jid))
         path = os.environ["MODEL_ROUTER_NUDGES"]
         try:
             with open(path, "w") as f:                      # a damaged line, as a hand edit might leave

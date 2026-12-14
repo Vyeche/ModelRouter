@@ -509,7 +509,12 @@ The GIF and both screenshots use demo data.
   jobs in this order, among those the loaded model can run); running jobs have **Cancel**; finished jobs have
   **Run again** (submits a copy). It never switches models.
 - **Answers** are shown formatted (a safe Markdown subset: headings, lists, tables, code, quotes; HTML is never run).
-  **Show as plain text** gives the exact answer for copying.
+  **Copy** puts the answer on the clipboard; **Show as plain text** gives the exact answer.
+- **Finding jobs:** finished jobs are grouped by day; each row shows its mark and, for a failed job, why it
+  failed. The line at the top links straight to failed jobs, <kbd>/</kbd> jumps to the search box, and
+  **Copy link** in a job's details gives a link that opens that job (`#all&job=<id>`).
+- **Marks from the page:** a finished job's details have **Mark this answer**: 1 to 10 and an optional reason, the
+  same as `rate` from a chat. A new mark replaces the old one.
 - **Live progress:** a job running on Strata shows what Strata is doing right now (reading the prompt, thinking,
   or writing the answer, with tokens and speed).
 - **Request checks:** the Host header must be one of this PC's own names; cancel also needs a matching Origin and

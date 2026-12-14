@@ -747,6 +747,16 @@ def servers_page(st, hub, providers, nas, jobs, stats=None, now=None):
     return nodes
 
 
+def _mark_of(job):
+    """A job's mark for its row: the score and the fixed reason words, never free text."""
+    r = job.get("rating") if isinstance(job.get("rating"), dict) else {}
+    score = r.get("score")
+    if not isinstance(score, int) or isinstance(score, bool) or not 1 <= score <= 10:
+        return None
+    why = [w for w in str(r.get("reason") or "").split(",") if w in bq.RATING_REASONS]
+    return {"score": score, "reason": why}
+
+
 def _safe(fn, fallback):
     """fn(), or fallback if it fails: one page's data never breaks the state every view reads."""
     try:
@@ -784,6 +794,7 @@ def state():
             "error": j.get("error"), "last_retry": j.get("last_retry"), "cloud_ok": bool(j.get("cloud_ok")),
             "override": j.get("override"), "tools_job": bool(j.get("tools")), "has_images": bool(j.get("images")),
             "difficulty": j.get("difficulty"), "look": [ln.strip("[]") for ln in bq.look_lines(j)],
+            "mark": _mark_of(j),
             "files": [os.path.basename(p) for p in j.get("files") or []] + [f"{c['name']} (copy)" for c in j.get("copies") or []],
             "images": [os.path.basename(p) for p in j.get("images") or []],
             "think": bool(j.get("think")), "yesno": bool(j.get("yesno")),
@@ -970,6 +981,9 @@ class Handler(BaseHTTPRequestHandler):
                 job = bq.move(job_id, action)
             elif action == "retry":
                 job = bq.retry(job_id)
+            elif action == "rate":
+                job = bq.rate(job_id, body.get("score"), "the person watching the queue (on the dashboard)",
+                              body.get("reason") or None)
             elif action == "model":
                 job = bq.set_model(job_id, str(body.get("model") or ""), allow_cloud=body.get("allow_cloud") is True)
             else:
@@ -1193,7 +1207,7 @@ h2 { margin: 0 0 10px; font-size: .95rem; font-weight: 600; color: var(--text); 
   border-radius: 8px; padding: 4px 8px; width: 220px; max-width: 100%; }
 ::placeholder { color: var(--muted); opacity: 1; }
 .filter.search { flex: 1 1 260px; max-width: 340px; } .filter.search input { flex: 1; min-width: 0; }
-.match-n { margin: 0 0 10px; }
+.match-n { margin: 0; padding: 10px 16px; }   /* inside the list box: lined up with the rows */
 .filter select { font: inherit; color: var(--text); background: var(--panel-2); border: 1px solid var(--line-2);
   border-radius: 8px; padding: 4px 8px; max-width: 220px; }
 .tab[aria-selected="true"] { color: var(--text); border-bottom-color: var(--accent); }
@@ -1244,6 +1258,13 @@ button.title { display: block; max-width: 100%; padding: 0; border: 0; backgroun
 h3.h { margin: 0 0 10px; font-size: .95rem; font-weight: 600; color: var(--text); }
 .title.from-prompt { font-weight: 400; color: var(--muted); }
 .meta .chain { color: var(--accent-text); }
+.meta .mark { font-variant-numeric: tabular-nums; font-weight: 600; }
+.meta .m-good { color: var(--ok); } .meta .m-mixed { color: var(--switch); } .meta .m-poor { color: var(--bad); }
+.row-err { margin-top: 4px; font-size: .8rem; color: var(--bad); overflow-wrap: anywhere; }
+.jobs h3.day { margin: 0; padding: 10px 16px 6px; font-size: .74rem; font-weight: 600; color: var(--muted);
+  text-transform: uppercase; letter-spacing: .05em; background: var(--panel-2); border-top: 1px solid var(--line); }
+.jobs h3.day:first-child { border-top: 0; }
+.ans-tools { display: inline-flex; gap: 14px; }
 .live { margin-top: 6px; font-size: .8rem; color: var(--accent-text); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .live .track { height: 3px; margin-top: 4px; max-width: 320px; }
 .live .fill { background: var(--accent); }
@@ -1284,6 +1305,7 @@ pre { margin: 0; padding: 12px 14px; background: var(--bg); border: 1px solid va
 .linkish:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 3px; }
 .note { margin: 0; font-size: .84rem; color: var(--muted); overflow-wrap: anywhere; }
 .err, .note.err { color: var(--bad); }
+.today .bad-link { color: var(--bad); }
 .calls { margin: 0; padding-left: 1.4em; display: grid; gap: 4px; font-size: .84rem; }
 .calls .mono { overflow-wrap: anywhere; min-width: 0; }
 .meta > span, .banner { overflow-wrap: anywhere; min-width: 0; }
@@ -1346,6 +1368,7 @@ h4.mk-h { margin: 0 0 8px; font-size: .84rem; font-weight: 600; color: var(--mut
 .mark .tag { flex: none; white-space: nowrap; }
 .mark .held { margin-top: 5px; font-size: .78rem; color: var(--bad-text); }
 .side { font-size: .84rem; color: var(--muted); margin: 0; }
+.side, .note, .empty { text-wrap: pretty; }   /* no lone word on a last line */
 .list { margin: 0; padding: 0; list-style: none; display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; font-size: .82rem; }
 .list li { display: flex; justify-content: space-between; gap: 8px; }
 .list .mono { color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -1502,6 +1525,7 @@ pre .nh.first { margin-top: 0; }
 @media (max-width: 640px) { .prow { grid-template-columns: 1fr; } }
 .override { border-top: 1px solid var(--line); padding-top: 10px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
 .ov-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.mark-box .ov-row select { flex: 0 1 220px; }
 .ov-row select { flex: 1 1 280px; min-width: 0; max-width: 100%; font: inherit; font-size: .84rem; color: var(--text); background: var(--panel-2);
   border: 1px solid var(--line-2); border-radius: 8px; padding: 6px 8px; }
 .ov-cloud { display: flex; gap: 8px; align-items: flex-start; font-size: .84rem; color: var(--muted); }
@@ -2015,7 +2039,7 @@ model-router batch result &lt;job id&gt;</pre>
         <dt><span class="pill s-expired">expired</span></dt><dd>Waited too long without a model.</dd>
       </dl>
       <h3 class="h" style="margin-top:18px">Keys</h3>
-      <p class="side"><kbd>?</kbd> help, <kbd>1</kbd>–<kbd>3</kbd> stats range, arrow keys move between tabs,
+      <p class="side"><kbd>?</kbd> help, <kbd>/</kbd> search the queue, <kbd>1</kbd>–<kbd>3</kbd> stats range, arrow keys move between tabs,
         <kbd>Esc</kbd> back to the queue.</p></section>
   </div>
   <section class="box faq"><h3 class="h">Questions</h3><div id="faq"></div></section>
@@ -2304,7 +2328,7 @@ function renderFilters() {
   box.classList.toggle("shut", !filtOpen);
   box.replaceChildren(
     el("label", {class: "filter search"}, el("span", {class: "k", text: "Search"}),
-      el("input", {type: "search", "data-k": "filter:q", value: filt.q, maxlength: "80", placeholder: "model, task, caller, words…",
+      el("input", {type: "search", "data-k": "filter:q", value: filt.q, maxlength: "80", placeholder: "model, task, caller, words…", "aria-keyshortcuts": "/", title: "Press / to jump here",
         "aria-label": "Search jobs by model, task, caller, description or text", autocomplete: "off", spellcheck: "false",
         oninput: (e) => { filt.q = e.target.value; render(true); }})),
     el("button", {class: "btn filt-more", type: "button", "data-k": "filter:toggle", "aria-expanded": filtOpen ? "true" : "false", "aria-controls": "filters",
@@ -2358,6 +2382,39 @@ function localStatus(e) {      // [rank, tag] for the picker: can it run now?
   return e.server === "lemonade" ? [1, "Lemonade turn"] : [2, "not loaded"];
 }
 const modelPick = {};      // job id -> {model, cloud}: what's chosen in an open job, kept across the 4 s refresh
+const REASON_NAME = {correct: "correct", partly: "partly right", wrong: "wrong", made_things_up: "made things up",
+  missed_the_point: "missed the point", false_finding: "a false finding", empty: "empty", cut_off: "cut off",
+  too_slow: "too slow", not_verified: "couldn't check it"};
+const markPick = {};            // a reason chosen before the score, per job
+function markBox(j) {
+  // Mark the answer from here, like a chat does with rate: marks steer which helper model gets which kind of job.
+  const p = markPick[j.id] || (markPick[j.id] = {reason: (j.mark && j.mark.reason[0]) || ""});
+  const note = el("p", {class: "note", role: "status", text: j.mark ? "Marked " + j.mark.score + " of 10. A new mark replaces it." : "Not marked yet."});
+  const send = async (score) => {
+    note.textContent = "Saving…";
+    try {
+      const r = await fetch("/api/job", {method: "POST", headers: {"Content-Type": "application/json", "X-Batch-Dashboard": "1"},
+        body: JSON.stringify({id: j.id, action: "rate", score, reason: p.reason || null})});
+      if (r.status === 401 || r.status === 403) { location.href = "/login"; return; }
+      const d = await r.json();
+      if (!r.ok) throw new Error(d.error || r.status);
+      delete markPick[j.id];
+    } catch (err) { note.textContent = "Not saved: " + err.message; return; }
+    refresh();
+  };
+  const score = el("select", {"data-k": "mark:" + j.id, "aria-label": "Your mark for this answer, 1 to 10",
+      onchange: (ev) => { if (ev.target.value) send(parseInt(ev.target.value, 10)); }},
+    el("option", {value: "", text: j.mark ? j.mark.score + " of 10" : "Mark…", selected: ""}),
+    ...[10, 9, 8, 7, 6, 5, 4, 3, 2, 1].map(n => el("option", {value: String(n),
+      text: n + (n === 10 ? " · used as it was" : n === 1 ? " · useless" : n === 5 ? " · needed a lot of work" : "")})));
+  const why = el("select", {"data-k": "mark-why:" + j.id, "aria-label": "Why (optional)",
+      onchange: (ev) => { p.reason = ev.target.value; if (j.mark) send(j.mark.score); }},
+    el("option", {value: "", text: "No reason", selected: !p.reason ? "" : null}),
+    ...Object.entries(REASON_NAME).map(([k, v]) => el("option", {value: k, text: v, selected: p.reason === k ? "" : null})));
+  return el("div", {class: "override mark-box", onclick: (e) => e.stopPropagation()},
+    el("h3", {text: "Mark this answer"}),
+    el("div", {class: "ov-row"}, score, why), note);
+}
 function modelChoice(j) {
   const open = OPEN.has(j.status), cur = (j.override || {}).model || "";
   const p = modelPick[j.id] || (modelPick[j.id] = {model: cur, cloud: false});
@@ -2587,12 +2644,22 @@ function mdView(text, key) {
   flush();
   return box;
 }
+function copyText(text, btn, label) {
+  // The clipboard API needs a secure page (localhost or https); over plain http on the tailnet, copy the old way.
+  const done = (ok) => { btn.textContent = ok ? "Copied" : "Couldn't copy"; setTimeout(() => { btn.textContent = label || "Copy"; }, 1600); };
+  if (navigator.clipboard && window.isSecureContext) { navigator.clipboard.writeText(text).then(() => done(true), () => done(false)); return; }
+  const t = el("textarea", {class: "sr-only", "aria-hidden": "true"}); t.value = text; document.body.append(t); t.select();
+  let ok = false; try { ok = document.execCommand("copy"); } catch (err) { ok = false; }
+  t.remove(); done(ok);
+}
 function answerView(j) {
   const raw = rawIds.has(j.id);
   const toggle = el("button", {class: "linkish", type: "button", "data-k": "raw:" + j.id, "aria-pressed": String(raw),
     onclick: (e) => { e.stopPropagation(); raw ? rawIds.delete(j.id) : rawIds.add(j.id); render(true); }},
     raw ? "Show formatted" : "Show as plain text");
-  return el("div", {}, el("div", {class: "ans-head"}, el("h3", {text: "Answer"}), toggle),
+  const copy = el("button", {class: "linkish", type: "button", "data-k": "copy:" + j.id,
+    onclick: (e) => { e.stopPropagation(); copyText(j.answer, e.target); }}, "Copy");
+  return el("div", {}, el("div", {class: "ans-head"}, el("h3", {text: "Answer"}), el("span", {class: "ans-tools"}, copy, toggle)),
     raw ? el("pre", {text: j.answer, "data-k": "answer:" + j.id, tabindex: "0", "aria-label": "Answer as plain text"}) : mdView(j.answer, "answer:" + j.id));
 }
 const NOTE_HEADS = /^(task|done|key results|files|left to do|open questions)\s*:?\s*$/i;
@@ -2640,7 +2707,12 @@ function jobRow(j) {
           el("span", {class: "k"}, "step " + (j.step || 2) + " · continues "),
           jumpLink(j.continue_from, j.parent_description || j.continue_from)) : null,
         j.continued_by.length ? el("span", {class: "chain"}, el("span", {class: "k"}, "continued by "),
-          j.continued_by.flatMap((id, i) => [i ? ", " : "", jumpLink(id, (data.jobs.find(x => x.id === id) || {}).description || id, true)])) : null),
+          j.continued_by.flatMap((id, i) => [i ? ", " : "", jumpLink(id, (data.jobs.find(x => x.id === id) || {}).description || id, true)])) : null,
+        j.mark ? el("span", {class: "mark m-" + (j.mark.score >= 8 ? "good" : j.mark.score >= 5 ? "mixed" : "poor"),
+          title: "The chat that sent it marked the answer " + j.mark.score + " of 10" + (j.mark.reason.length ? ": " + j.mark.reason.join(", ").replace(/_/g, " ") : "")},
+          el("span", {class: "k"}, "marked "), j.mark.score + "/10") : null),
+      (j.status === "failed" || j.status === "expired") && j.error && !isOpen
+        ? el("div", {class: "row-err", text: j.error.length > 160 ? j.error.slice(0, 157) + "…" : j.error}) : null,
       progress(j)),
     el("div", {class: "right"}, el("span", {text: time, title: timeTip || null, class: long ? "long" : ""}), actions(j)));
   const box = el("div", {class: "job" + (isOpen ? " open" : "") + (flashId === j.id ? " flash" : ""), id: "job-" + j.id}, row);
@@ -2649,7 +2721,9 @@ function jobRow(j) {
     parts.push(el("div", {}, el("h3", {text: "Prompt"}), el("pre", {text: j.prompt, "data-k": "prompt:" + j.id, tabindex: "0", "aria-label": "Prompt"})));
     const extra = [j.files.length ? "files: " + j.files.join(", ") : "", j.images.length ? "images: " + j.images.join(", ") : "",
       j.think ? "thinking on" : "", j.yesno ? "yes/no" : "", j.why ? "guess: " + j.why : "", "id " + j.id].filter(Boolean);
-    parts.push(el("p", {class: "note", text: extra.join(" · ")}));
+    parts.push(el("p", {class: "note"}, extra.join(" · ") + " · ",
+      el("button", {class: "linkish", type: "button", "data-k": "link:" + j.id, onclick: (e) => { e.stopPropagation();
+        copyText(location.origin + location.pathname + "#all&job=" + j.id, e.target, "Copy link"); }}, "Copy link")));
     if (j.tool_calls.length) parts.push(el("div", {},
       el("h3", {text: "Tool calls (read-only, " + j.tools + ")"}),
       el("ol", {class: "calls"}, j.tool_calls.map(c => el("li", {},
@@ -2664,6 +2738,7 @@ function jobRow(j) {
         el("code", {text: "continue_from " + j.id}), ".")));
     else if (j.handoff_pending) parts.push(el("p", {class: "note", text: "The handoff note is being written."}));
     if (j.error) parts.push(el("p", {class: "note err", text: j.error}));
+    if (!OPEN.has(j.status) && j.ran_on && j.ran_on.model && !j.external) parts.push(markBox(j));
     if (j.status !== "refused" && !j.external) parts.push(modelChoice(j));
     if (j.status === "waiting" && j.last_retry) parts.push(el("p", {class: "note", text: "Last try: " + j.last_retry}));
     if (j.ran_on && j.ran_on.notes && j.ran_on.notes.length) parts.push(el("p", {class: "note", text: j.ran_on.notes.join("; ")}));
@@ -2714,7 +2789,20 @@ function fillJobs(box) {
           " Finished jobs are kept 24 hours, or 7 days with a handoff note."}));
     return;
   }
-  for (const j of list) box.append(jobRow(j));
+  let day = null;
+  for (const j of list) {
+    const t = !OPEN.has(j.status) && (j.finished || j.created);
+    if (t && tab !== "active") {                 // finished jobs: a heading each time the day changes
+      const d = dayName(t);
+      if (d !== day) { day = d; box.append(el("h3", {class: "day", text: d})); }
+    }
+    box.append(jobRow(j));
+  }
+}
+function dayName(t) {
+  const d = new Date(t * 1000), now = new Date(serverNow() * 1000), start = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate());
+  const days = Math.round((start(now) - start(d)) / 86400000);
+  return days <= 0 ? "Today" : days === 1 ? "Yesterday" : d.toLocaleDateString(undefined, {weekday: "long", month: "short", day: "numeric"});
 }
 
 const shortWho = (w) => (w || "").replace(/ \(batch(, [^)]*)?\)$/, "").replace(/^AI Gitbot\b/i, "AI Git Bot");
@@ -2952,7 +3040,15 @@ function fromHash() {
   else { view = "queue"; tab = (h === "finished" || h === "all") ? h : "active";
     filt = {who: (p.get("who") || "").slice(0, 80), status: FILTER_STATUS.includes(p.get("status")) ? p.get("status") : "",
       type: p.get("type") in MODEL_TYPE ? p.get("type") : "", model: (p.get("model") || "").slice(0, 120),
-      task: (p.get("task") || "").slice(0, 20), q: (p.get("q") || "").slice(0, 80)}; }
+      task: (p.get("task") || "").slice(0, 20), q: (p.get("q") || "").slice(0, 80)};
+    linkedJob = /^[0-9a-f]{12}$/.test(p.get("job") || "") ? p.get("job") : null; }
+}
+let linkedJob = null;          // #all&job=<id>: a link straight to one job, opened once it's in the list
+function openLinked() {
+  if (!linkedJob || !data || view !== "queue") return;
+  const id = linkedJob; linkedJob = null;
+  if (data.jobs.some(j => j.id === id)) jumpTo(id);
+  else actionError("Job " + id + " isn't kept any more: finished jobs are kept 24 hours, or 7 days with a handoff note.");
 }
 const FILTER_STATUS = ["waiting", "running", "done", "failed", "cancelled", "expired", "refused"];
 function filterHash() {
@@ -3642,7 +3738,7 @@ $("pop-ok").addEventListener("click", () => {
   hidePop();
   if (n) postNotices({ids: [n.id]});
 });
-window.addEventListener("hashchange", () => { hideTip(); fromHash(); openIds.clear(); if (data) render(true); scrollTo(0, 0); });
+window.addEventListener("hashchange", () => { hideTip(); fromHash(); openIds.clear(); if (data) render(true); scrollTo(0, 0); openLinked(); });
 fromHash();
 
 // ---------------------------------------------------------------- stats
@@ -3801,12 +3897,22 @@ function renderToday() {
   if (!w) { $("today").replaceChildren(); return; }
   if (!w.total) { $("today").textContent = "No jobs in the last 24 h."; return; }
   $("today").replaceChildren("Last 24 h: ", el("b", {text: String(w.done)}), " done, ", el("b", {text: pct(w.success)}), " success, ",
-    el("b", {text: dur2(w.handed_off)}), el("span", {title: "Model time spent on done jobs while the chats that sent them kept working. Not a measured saving."}, " of work handed off. "), el("a", {href: "#stats", text: "See stats"}));
+    el("b", {text: dur2(w.handed_off)}), el("span", {title: "Model time spent on done jobs while the chats that sent them kept working. Not a measured saving."}, " of work handed off. "),
+    failedLink(), el("a", {href: "#stats", text: "See stats"}));
+}
+function failedLink() {
+  // Failed jobs are the ones worth a look: one click lists them, wherever the page was.
+  const n = data.jobs.filter(j => j.status === "failed").length;
+  if (!n || (filt.status === "failed" && tab === "all")) return "";
+  return el("span", {}, el("button", {class: "link bad-link", type: "button", "data-k": "show-failed",
+    text: n + " failed " + (n === 1 ? "job" : "jobs"), onclick: () => { filt = noFilt(); filt.status = "failed"; tab = "all"; render(true); }}), " · ");
 }
 
 // ---------------------------------------------------------------- help
 const FAQ = [
   ["How do I send a job to the queue?", "From a chat (Claude Code, OMP, OpenCode), with the model-router MCP tool submit, then result to read the answer. From a terminal: model-router batch submit \"…\"."],
+  ["How do I mark an answer?", "Open a finished job and use Mark this answer: 1 (useless) to 10 (used as it was), with a reason if you like. It's the same mark a chat gives with rate, and a new one replaces the old. Marks decide which helper model gets which kind of job."],
+  ["How do I send someone to one job?", "Open the job and press Copy link next to its id. The link opens the page with that job open, for as long as the job is kept."],
   ["Where does my job run?", "On Strata, the shared local model server, or on Lemonade, a second local server, whichever has a model good enough for the task. Lemonade runs only while Strata has no model, so when several jobs do best on a Lemonade model, the queue takes a short turn: Strata and AI Git Bot wait (at most 10 min), then Strata comes back."],
   ["Why did my job run on Lemonade instead of Strata?", "AI Model Lab scored a Lemonade model best for its task, and enough such jobs were waiting while Strata was idle, so the queue switched to Lemonade for a short turn. Strata came back right after."],
   ["Why is my job waiting?", "Strata answers one request at a time and everyone takes turns: batch jobs, AI Git Bot reviews, other relay clients and model switches. The header shows who is using it; a job may also wait for a model that isn't loaded."],
@@ -3859,6 +3965,7 @@ document.addEventListener("keydown", (e) => {
   if (e.ctrlKey || e.metaKey || e.altKey || /input|textarea|select/i.test(e.target.tagName)) return;
   if (e.key === "Escape") { if (!$("pop").hidden) return hidePop(); if (tipFor) return hideTip(); if (view !== "queue") location.hash = ""; return; }
   if (e.key === "?") { location.hash = view === "help" ? "" : "help"; return; }
+  if (e.key === "/" && view === "queue") { const q = document.querySelector('[data-k="filter:q"]'); if (q) { e.preventDefault(); q.focus(); } return; }
   if (view === "stats" && "123".includes(e.key) && e.key) setRange(RANGES[+e.key - 1][0]);
 });
 
@@ -3915,6 +4022,7 @@ async function refresh() {
     const ids = new Set(d.jobs.map(j => j.id)); for (const id of openIds) if (!ids.has(id)) openIds.delete(id);
     noteFinished(d.jobs);
     render();
+    openLinked();
   } catch (e) {
     alertBanner("Couldn't read the queue: " + e.message + ". Is the dashboard still running?");
   }
