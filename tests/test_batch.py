@@ -307,9 +307,15 @@ class BatchE2E(unittest.TestCase):
             self.assertEqual(mcp_server.handle(odd)["error"]["code"], -32600)
         spec = next(t for t in mcp_server.TOOLS if t["name"] == "submit")
         self.assertEqual(spec["inputSchema"]["required"], ["prompt", "description"])
+        old_dir = os.environ.get("MODEL_ROUTER_BATCH_DIR")
         os.environ["MODEL_ROUTER_BATCH_DIR"] = os.path.join(self.tmp, "jobs")
-        r = mcp_server.call_tool("submit", {"prompt": "Draft a note"})
-        os.environ.pop("MODEL_ROUTER_BATCH_DIR", None)
+        try:
+            r = mcp_server.call_tool("submit", {"prompt": "Draft a note"})
+        finally:      # put the old folder back: without one, later tests would write to the real queue
+            if old_dir is None:
+                os.environ.pop("MODEL_ROUTER_BATCH_DIR", None)
+            else:
+                os.environ["MODEL_ROUTER_BATCH_DIR"] = old_dir
         self.assertTrue(r["isError"])
         self.assertIn("add a description", r["content"][0]["text"])
         msgs = "\n".join(json.dumps(m) for m in (

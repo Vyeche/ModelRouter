@@ -33,6 +33,12 @@ NO_PROXY = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 class FrontDoor(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        # These tests submit jobs in-process. If an earlier test in the same run lost the throwaway queue folder,
+        # they would land in the real queue: stop here instead.
+        queue = os.environ.get("MODEL_ROUTER_BATCH_DIR", "")
+        if not queue or not os.path.realpath(queue).startswith(os.path.realpath(tempfile.gettempdir()) + os.sep):
+            raise AssertionError("MODEL_ROUTER_BATCH_DIR isn't a throwaway folder any more: a test before this one "
+                                 "removed it, so these jobs would go to the real queue")
         cls.tmp = tempfile.mkdtemp()
         cls.clients = os.path.join(cls.tmp, "clients")
         cls.worker_file = os.path.join(cls.tmp, "worker")
