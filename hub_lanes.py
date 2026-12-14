@@ -529,8 +529,7 @@ class RemotePC:
                     break                       # sent without it: the machine refuses, and says why
             job = dict(job, image_data=data)
         jobs, ids = [job], {job["id"]}
-        for k in ("continue_from", "other_than"):
-            jid = job.get(k)
+        for jid in [job.get("continue_from"), job.get("other_than")] + list(job.get("parts") or []):
             if isinstance(jid, str) and bq.ID.fullmatch(jid) and jid not in ids:
                 try:
                     jobs.append(bq.load(jid))

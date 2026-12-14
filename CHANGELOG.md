@@ -40,6 +40,10 @@ servers, and chats on other machines can use the queue.
   commit: send the saved diff and ask for a draft, before writing the message), and asks agents to hand work over
   wherever it saves tokens. The Hooks page can also have the agent ask you every few messages whether part of your
   request should be a batch job, and wait for your answer (Claude Code, Codex and oh-my-pi).
+- **One long job split across servers:** `split` in `submit` (`--split [N]` in the terminal) cuts a long text into
+  2 to 5 parts that run at the same time on different servers, then one model joins their answers. For summing up,
+  pulling out or listing over long text. On the GPU PC, Strata and Lemonade stay one lane, so the parts spread over
+  the Ollama box, added servers, other machines and the cloud (only with `cloud_ok`).
 
 ### Fixed
 

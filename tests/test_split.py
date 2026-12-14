@@ -1,0 +1,179 @@
+"""Split jobs (#210): one long text cut into parts that run at the same time on different servers, then one model
+joins their answers. Nothing real is contacted: the dispatch tests' throwaway queue and stand-ins.
+    python3 -I -m unittest discover -s tests -p test_split.py
+"""
+import os
+import sys
+import time
+import unittest
+from unittest import mock
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import test_dispatch as td  # noqa: E402  (its setup: a throwaway queue and lab, no strata-gate, no real servers)
+
+LOG = "".join(f"line {i}: backup of pool/data{i % 7} finished\n" + ("\n" if i % 10 == 9 else "") for i in range(400))
+
+
+class SplitJobs(unittest.TestCase):
+    setUp = td.DispatchRouting.setUp
+    tearDown = td.DispatchRouting.tearDown
+    waiting = td.DispatchRouting.waiting
+    settings = td.DispatchRouting.settings
+    one_pass = td.DispatchRouting.one_pass
+    lane = td.DispatchRouting.lane
+
+    def split(self, n=3, text=LOG, **kw):
+        kw.setdefault("cloud_ok", True)                 # the test lab has no local model scores: the cloud may take it
+        return self.bq.submit("List every dataset the log names.", who="splitter", description="Datasets in the log",
+                              split=n, copies=[{"name": "backup.log", "text": text}], **kw)
+
+    # ------------------------------------------------------------------ cutting
+
+    def test_the_text_is_cut_at_line_breaks_into_even_parts_that_say_what_they_read(self):
+        bq = self.bq
+        parts = bq.split_text([("a.log", LOG), ("b.txt", "short file\n")], 3)
+        self.assertEqual(len(parts), 3)
+        self.assertTrue(parts[0].startswith("--- a.log ---\n"))
+        self.assertTrue(parts[1].startswith("--- a.log (continued) ---\n"))
+        for p in parts:
+            self.assertTrue(p.endswith("\n"), p[-40:])                       # never cut mid-line
+        whole = "".join(p.split(" (continued) ---\n", 1)[1] if " (continued) ---\n" in p.split("\n", 1)[0] + "\n" else p
+                        for p in parts)
+        self.assertEqual(whole, f"--- a.log ---\n{LOG}--- b.txt ---\nshort file\n")      # nothing lost or doubled
+        sizes = [len(p) for p in parts]
+        self.assertLess(max(sizes) - min(sizes), len(LOG) // 3)              # about even
+        one_line = bq.split_text([("x", "y" * 9000)], 3)                     # one huge line: cut anyway
+        self.assertEqual(len(one_line), 3)
+        self.assertEqual(bq.split_text([("x", "")], 3), [])                  # nothing to cut
+        tiny = bq.split_text([("a", "one\n"), ("b", "two\n"), ("c", "three\n")], 3)
+        self.assertEqual("".join(tiny), "--- a ---\none\n--- b ---\ntwo\n--- c ---\nthree\n")
+        self.assertTrue(all(any(ln and not ln.startswith("--- ") for ln in p.split("\n")) for p in tiny))
+
+    # ---------------------------------------------------------------- submitting
+
+    def test_a_split_job_is_parts_and_a_joining_step(self):
+        import mcp_server
+        bq = self.bq
+        join = self.split(3)
+        self.assertEqual((join["split"], len(join["parts"]), join["status"]), ("join", 3, "waiting"))
+        self.assertTrue(join["prompt"].startswith(bq.SPLIT_JOIN_ASK))
+        self.assertEqual(join["description"], "Datasets in the log")
+        for k, pid in enumerate(join["parts"], 1):
+            p = bq.load(pid)
+            self.assertEqual((p["split"], p["split_of"], p["part"], p["cloud_ok"]), ("part", join["id"], f"{k}/3", True))
+            self.assertIn(f"This is part {k} of 3", p["prompt"])
+            self.assertEqual(p["copies"][0]["name"], f"part {k} of 3")
+            self.assertTrue(p["description"].startswith(f"Part {k} of 3: "))
+            self.assertIn(f"this is part {k}/3", bq.describe(p))
+        self.assertIn("split into 3 parts, run side by side", bq.describe(join))
+        self.assertIn("waiting", bq.describe(join))
+        self.assertIn("It is a split job", mcp_server.tool_submit({
+            "prompt": "Count the lines.", "description": "Count", "split": 2, "cloud_ok": True,
+            "file_copies": [{"name": "l", "text": LOG}]}))
+
+    def test_the_queue_chooses_how_many_parts_within_the_senders_limit(self):
+        bq = self.bq
+        big = "x\n" * (bq.SPLIT_PART_CHARS * 2)               # about four parts' worth
+        self.assertEqual(len(self.split(True, big)["parts"]), 4)
+        for job in bq.all_jobs():
+            bq.cancel(job["id"])
+        self.assertEqual(len(self.split(1, "x\n" * 1500)["parts"]), 2)         # 1 = choose: at least two
+        for job in bq.all_jobs():
+            bq.cancel(job["id"])
+        for i in range(bq.MAX_OPEN - 3):                    # three free jobs left: two parts and the join
+            self.waiting(i + 1, who="splitter")
+        self.assertEqual(len(self.split(True, big)["parts"]), 2)
+        with self.assertRaisesRegex(ValueError, "collect some first"):
+            self.split(2)
+
+    def test_what_a_split_job_doesnt_go_with(self):
+        for bad in ({"tools": "web"}, {"yesno": True}, {"model": "iq3s"}, {"images": [__file__]}, {"combine": True},
+                    {"task": "review"}):
+            with self.assertRaises(ValueError, msg=bad):
+                self.split(2, **bad)
+        for n in (6, -1, "many"):
+            with self.assertRaises(ValueError, msg=n):
+                self.split(n)
+        with self.assertRaisesRegex(ValueError, "needs text"):
+            self.bq.submit("x", who="s", description="d", split=2, cloud_ok=True)
+        with self.assertRaisesRegex(ValueError, "too short"):
+            self.split(3, "one line")
+        self.assertEqual(self.bq.all_jobs(), [])                            # nothing half made
+
+    def test_a_part_that_cant_be_queued_leaves_no_half_job(self):
+        bq = self.bq
+        real, calls = bq.match, []
+
+        def match(*a, **k):                                  # the second part is refused
+            calls.append(1)
+            if len(calls) == 2:
+                raise ValueError("refused: too big for every model")
+            return real(*a, **k)
+        with mock.patch.object(bq, "match", match):
+            failed = self.split(3)
+        self.assertEqual((failed["status"], failed.get("split")), ("refused", None))
+        self.assertFalse([j for j in bq.all_jobs() if j["status"] in bq.OPEN])
+
+    # ------------------------------------------------------------------ joining
+
+    def test_the_join_waits_for_every_part_and_runs_with_those_that_finished(self):
+        bq = self.bq
+        join = self.split(3)
+        a, b, c = join["parts"]
+        self.assertEqual(bq.parent_hold(join), "3 of 3 parts to finish")
+        bq.update(a, status="done", finished=time.time(), answer="pool/data1", ran_on={"server": "ollama", "model": "g"})
+        bq.update(b, status="failed", finished=time.time(), error="x")
+        self.assertEqual(bq.parent_hold(join), "1 of 3 parts to finish")
+        bq.update(c, status="done", finished=time.time(), answer="pool/data3",
+                  ran_on={"server": "provider", "name": "LM Studio", "model": "s"})
+        self.assertIsNone(bq.parent_hold(join))
+        seen = bq.join_prompt(bq.load(join["id"]))
+        self.assertIn("## Part 1 of 3 (by g)\npool/data1", seen)
+        self.assertIn("## Part 2 of 3\n(missing: this part failed", seen)
+        self.assertIn("## Part 3 of 3 (by s)\npool/data3", seen)
+        self.assertTrue(seen.endswith("List every dataset the log names."))
+        said = bq.describe(bq.load(join["id"]))
+        self.assertIn("part 1 on ollama, part 3 on LM Studio; part 2 missing", said)
+
+    def test_a_join_with_no_finished_part_fails(self):
+        bq = self.bq
+        join = self.split(2)
+        for pid in join["parts"]:
+            bq.update(pid, status="failed", finished=time.time(), error="x")
+        self.assertEqual(bq.parent_hold(bq.load(join["id"])), "failed")
+        self.assertEqual(bq.load(join["id"])["status"], "failed")
+
+    def test_cancelling_the_join_stops_its_parts(self):
+        bq = self.bq
+        join = self.split(2)
+        bq.cancel(join["id"])
+        self.assertEqual({bq.load(p)["status"] for p in join["parts"]}, {"cancelled"})
+
+    # ------------------------------------------------------------- where parts run
+
+    def test_parts_spread_over_servers_and_this_pc_takes_one_at_a_time(self):
+        """Strata and Lemonade on this PC are one lane: one part there, the others on the Ollama box and an added
+        server; the join waits."""
+        self.settings(spare=True)
+        ids = [f"{n:012x}" for n in (1, 2, 3)]
+        for n in (1, 2, 3):
+            self.waiting(n, task="chat", created=time.time() - 120, split="part", split_of=f"{9:012x}", part=f"{n}/3")
+        self.waiting(9, task="chat", split="join", parts=ids, prompt=self.bq.SPLIT_JOIN_ASK + "x")
+        started, turns = self.one_pass(ollama=td.OLLAMA, providers=[td.DispatchRouting.SPARE])
+        where = [self.lane(started, n) for n in (1, 2, 3)]
+        self.assertEqual(sorted(where), ["ollama", "provider", "strata"])
+        self.assertEqual(turns, [])                                          # no Lemonade turn beside Strata
+        self.assertIsNone(self.lane(started, 9))
+        self.assertEqual(self.bq.load(f"{9:012x}")["waiting_for"], "3 of 3 parts to finish")
+
+    def test_the_hub_sends_a_join_with_its_parts(self):
+        import hub_lanes as hl
+        join = self.split(2)
+        for pid in join["parts"]:
+            self.bq.update(pid, status="done", finished=time.time(), answer="a")
+        payload = hl.RemotePC("pc-1", hl.SpoolLink("pc-1"))._payload(self.bq.load(join["id"]), "strata", "m", False)
+        self.assertEqual([j["id"] for j in payload["jobs"]], [join["id"]] + join["parts"])
+
+
+if __name__ == "__main__":
+    unittest.main()

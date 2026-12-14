@@ -66,6 +66,7 @@ def tool_submit(args):
                     continue_from=args.get("continue_from") or None, task=args.get("task") or None,
                     tools=args.get("tools") or None, model=args.get("model") or None,
                     difficulty=args.get("difficulty") or None, combine=bool(args.get("combine")),
+                    split=args.get("split") or None,
                     copies=args.get("file_copies") or [], image_copies=args.get("image_copies") or [])
     if job["status"] not in bq.OPEN:
         return bq.describe(job)
@@ -80,6 +81,10 @@ def tool_submit(args):
         chain = (f" It is a combined job: job {job['other_than']} writes a first draft, then a different model checks "
                  f"it against the task and writes the final answer. Collect only this one. Mark both when you have "
                  f"checked the result, so the queue learns whether combining helps.")
+    if job.get("split") == "join":
+        chain = (f" It is a split job: its text was cut into {len(job['parts'])} parts (jobs {', '.join(job['parts'])}) "
+                 f"that run at the same time on different servers, then this job joins their answers. Collect only "
+                 f"this one.")
     room = bq.provider_room(job) if bq.provider_job_ok(job) else ""
     return (f"Queued as job {job['id']}, waiting for {job.get('waiting_for')}.{task}{chain} Keep working; collect it "
             f"with result (job_id {job['id']})." + (" " + room if room else ""))
@@ -157,6 +162,15 @@ TOOLS = [
                                     "jobs of your limit; for hard jobs where one model's answer is not enough. Each "
                                     "step goes only where the job would be allowed anyway (the cloud only with "
                                     "cloud_ok). Not with tools, yesno, images or model."},
+         "split": {"type": "integer", "minimum": 0, "maximum": 5,
+                   "description": "Cut a long text into parts that run at the same time on different servers, then "
+                                  "one model joins their answers: 2 to 5 parts, or 1 to let the queue choose. The "
+                                  "text is the file_paths or file_copies; the prompt is the instruction each part "
+                                  "runs with. Good for summarising, extracting, classifying or listing over long "
+                                  "text; not for jobs that need the whole text at once (reasoning across distant "
+                                  "parts, code that spans files). Uses one job of your limit per part, plus one. "
+                                  "Each part goes only where the job would be allowed anyway (the cloud only with "
+                                  "cloud_ok). Not with tools, yesno, images, model, combine or continue_from."},
          "difficulty": {"type": "string", "enum": list(mr.DIFFICULTIES),
                         "description": "How hard the job is, when you know better than the queue's guess: easy = "
                                        "rewording, a short list, a quick fact; hard = an audit, a root-cause hunt, "
