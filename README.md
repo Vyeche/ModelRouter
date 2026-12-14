@@ -565,14 +565,18 @@ four on by default and the rest as suggestions to try:
 - looking at an image file.
 
 A **Coding** group adds six more, also off by default: writing a new code file, writing a new test file, a big code
-change (3,000 characters or more, or a patch across 3 or more files), running the tests or a build, a long commit
-message, and starting a coding subagent. Each fires only while the loaded model is good enough at that kind of job by
+change (3,000 characters or more, or a patch across 3 or more files), running the tests or a build, getting ready
+to commit, and starting a coding subagent. Each fires only while the loaded model is good enough at that kind of job by
 AI Model Lab's scores (code, or long logs for test and build output), the same check `advise` makes; the page marks each
 one "ready now" or "quiet now". A coding subagent counts as any subagent unless its own box is ticked. Code reviews
 are never suggested: they stay off local models.
 
-Each reminder names the job for its trigger instead of giving general advice. A long commit message, for example,
-gets "save the staged diff to a file, submit it and ask for a commit message draft". After that, every reminder says
+A reminder comes just before a tool runs, so it is most useful before the work is written. "Getting ready to commit"
+fires when the agent reads or stages its changes (`git diff`, `git add`), before it writes the message; a long `git commit -m` still counts, but by then the message is already written. For the same reason, "A
+message that asks for a side job" (Claude Code only) is the earliest reminder of all: it comes before the agent starts.
+
+Each reminder names the job for its trigger instead of giving general advice. Getting ready to commit, for example,
+gets "before you write the commit message, save the staged diff to a file, submit it and ask for a draft". After that, every reminder says
 the same thing: handing work over saves tokens, so do it wherever possible; gathering the input with the agent's own
 tools is fine. It also says what stays with the agent: secrets, code review and live judgment.
 

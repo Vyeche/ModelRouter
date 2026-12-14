@@ -92,6 +92,13 @@ class Nudge(unittest.TestCase):
             self.assertEqual(self.kind("Bash", {"command": cmd}), "test_run", cmd)
         self.assertEqual(self.kind("Bash", {"command": "git commit -m '" + "x" * 600 + "'"}), "commit_msg")
         self.assertIsNone(self.kind("Bash", {"command": "git commit -m 'fix typo'"}))
+        # staging, or reading the staged diff, comes before the message is written: the moment it can be handed over
+        for cmd in ("git add -A", "git add src/a.py && git status", "git diff --staged", "git -C x diff --cached --stat",
+                    "git -c user.name=x add .", "git diff", "git diff; cat stats.py"):
+            self.assertEqual(self.kind("Bash", {"command": cmd}), "commit_msg", cmd)
+        for cmd in ("git status", "git log -p", "git commit -F msg.txt", "git worktree add /tmp/x main",
+                    "git remote add origin u", "git submodule add u", "git stash"):
+            self.assertIsNone(self.kind("Bash", {"command": cmd}), cmd)
         self.assertEqual(self.kind("Agent", {"prompt": "Implement the retry in hub.py"}), "code_agent")
         self.assertEqual(self.kind("Agent", {"prompt": "Look up the release notes"}), "agent")
 

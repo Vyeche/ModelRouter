@@ -678,8 +678,8 @@ NUDGE_HINTS = {
                    "then review the draft before you apply it.",
     "test_run": "Save the output to a file, then submit it and ask for the failures and their likely causes, so the "
                 "long output never enters your context.",
-    "commit_msg": "Save the staged diff to a file (git diff --staged), submit it as a file_path and ask for a commit "
-                  "message draft; keep working while it runs.",
+    "commit_msg": "Before you write the commit message, save the staged diff to a file (git diff --staged > file), "
+                  "submit it as a file_path and ask for a draft; keep working while it runs.",
     "code_agent": "Before starting this coding subagent, see whether the queue can write the first draft: submit the "
                   "task with the files it needs as file_paths.",
 }
@@ -724,8 +724,8 @@ REMIND_TRIGGERS = (
      "more files: a local model can draft the mechanical part.", False),
     ("test_run", "Running the tests or a build", "Going through long output for the failures is a good summary job.",
      False),
-    ("commit_msg", "Writing a long commit message", "500 characters or more: a local model can draft it from the diff.",
-     False),
+    ("commit_msg", "Getting ready to commit", "Staging changes or reading the diff, before the message is "
+     "written, or a long commit message (500 characters or more): a local model can draft it from the diff.", False),
     ("code_agent", "Starting a coding subagent", "A helper agent sent to write or fix code. Without this ticked, it "
      "counts as any subagent.", False),
 )
@@ -756,6 +756,9 @@ _TEST_FILE = re.compile(r"(?:^|/)(?:tests?/[^/]+$|test_[^/]+$|[^/]+_test\.[a-z]+
 _TEST_RUN = re.compile(r"\b(?:pytest|py\.test|unittest|tox|nox|jest|vitest|mocha|ctest|gradle|mvn|make|"
                        r"(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:test|build)|(?:cargo|go)\s+(?:test|build))\b")
 _GIT_COMMIT = re.compile(r"\bgit\s+(?:-\S+\s+\S+\s+)*commit\b")
+# Staging or reading the changes comes before the message is written: the moment a draft can still be handed over.
+# By the time a long `git commit -m` runs, the agent has already written it (often in the same command as `git add`).
+_GIT_STAGE = re.compile(r"\bgit\s+(?:-\S+\s+\S+\s+)*(?:add|diff)\b")
 _CODE_ASK = re.compile(r"\b(?:implement|write (?:the )?code|refactor|fix (?:the |a )?(?:bug|test)|add (?:a )?(?:test|function|"
                        r"class|endpoint)|unit tests?|function|class|module)\b", re.I)
 _SIDE_ASK = re.compile(r"\b(?:draft|summari[sz]e|summary|rewrite|re-?word|translate|proof-?read|outline|shot list|"
@@ -876,6 +879,8 @@ def nudge_kind(event):
             return "shell_doc"
         if _GIT_COMMIT.search(cmd):
             return "commit_msg" if len(cmd) >= 500 else None
+        if _GIT_STAGE.search(cmd):
+            return "commit_msg"
         return "test_run" if _TEST_RUN.search(cmd) else None
     if name.endswith(_ISSUE_TOOL):
         text = args.get("body") or args.get("content") or args.get("comment") or ""
