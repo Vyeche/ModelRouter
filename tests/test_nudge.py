@@ -45,6 +45,11 @@ class Nudge(unittest.TestCase):
         self.assertEqual(self.kind("WebFetch", {"url": "https://example.com"}), "page")
         self.assertEqual(self.kind("mcp__searxng__fetch_content", {"url": "https://example.com"}), "page")
         self.assertEqual(self.kind("read", {"path": "https://example.com/x"}), "page")
+        # OpenCode's own tool and argument names
+        self.assertEqual(self.kind("write", {"filePath": "/p/docs/A.md", "content": "hi"}), "doc")
+        self.assertEqual(self.kind("edit", {"filePath": "/p/README.md", "oldString": "a", "newString": DOC}), "doc")
+        self.assertIsNone(self.kind("edit", {"filePath": "/p/README.md", "oldString": "a", "newString": "b"}))
+        self.assertEqual(self.kind("webfetch", {"url": "https://example.com"}), "page")
 
     def test_code_small_edits_and_own_notes_are_left_alone(self):
         self.assertIsNone(self.kind("Write", {"file_path": "/p/app.py", "content": DOC}))
@@ -98,6 +103,10 @@ class Nudge(unittest.TestCase):
         out = json.loads(mr.nudge_output(dict(ev, session_id="b"), "codex", now=10, state_dir=self.dir))
         self.assertEqual(out["hookSpecificOutput"]["additionalContext"], mr.NUDGE_TEXT)
         self.assertEqual(mr.nudge_output(dict(ev, session_id="c"), "omp", now=10, state_dir=self.dir), mr.NUDGE_TEXT)
+        self.assertEqual(mr.nudge_output(dict(ev, session_id="d"), "opencode", now=10, state_dir=self.dir),
+                         mr.NUDGE_TEXT)
+        with open(os.path.join(self.dir, "nudges.jsonl")) as f:                     # which agent got each one
+            self.assertEqual([json.loads(x).get("agent") for x in f], ["claude", "codex", "omp", "opencode"])
 
     def test_agy_gets_it_before_its_next_step(self):
         tool = {"hookEventName": "PreToolUse", "conversationId": "c1", "cwd": "/w/p",
@@ -109,7 +118,8 @@ class Nudge(unittest.TestCase):
         self.assertEqual(out["injectSteps"][0]["systemMessage"]["systemMessage"], mr.NUDGE_TEXT)
         self.assertIsNone(mr.nudge_output(step, "agy", now=12, state_dir=self.dir))     # only once
         with open(os.path.join(self.dir, "nudges.jsonl")) as f:
-            self.assertEqual([json.loads(x)["t"] for x in f], [11])                      # recorded when shown
+            self.assertEqual([(json.loads(x)["t"], json.loads(x)["agent"]) for x in f.read().splitlines()],
+                             [(11, "agy")])                                       # recorded when shown
         # the spacing counts from when it was shown: a call soon after a long tool doesn't bring another
         self.assertIsNone(mr.nudge_output(tool, "agy", now=200, state_dir=self.dir))
         self.assertIsNone(mr.nudge_output(step, "agy", now=201, state_dir=self.dir))
@@ -144,6 +154,10 @@ class Nudge(unittest.TestCase):
         self.assertEqual(st["day"]["nudged"], [["ProjA", 2], ["ProjB", 1]])
         self.assertEqual(len(st["all"]["nudged"]), 3)
         self.assertEqual(dashboard.stats_for([], now)["day"]["nudged"], [])
+        # and per agent; older records without one are counted, not dropped
+        nudges[0]["agent"], nudges[1]["agent"] = "opencode", "opencode"
+        self.assertEqual(dashboard.stats_for([], now, nudges)["day"]["nudged_agent"],
+                         [["OpenCode", 2], ["not recorded", 1]])
 
 
 class HookFiles(unittest.TestCase):
@@ -158,6 +172,14 @@ class HookFiles(unittest.TestCase):
             ts = f.read()
         self.assertIn('"nudge", "--agent", "omp"', ts)
         self.assertIn("additionalContext", ts)
+        with open(os.path.join(d, "opencode-model-router-nudge.ts")) as f:
+            ts = f.read()
+        self.assertIn('"nudge", "--agent", "opencode"', ts)
+        self.assertIn('"tool.execute.after"', ts)
+        with open(os.path.join(d, "model-router-first.md")) as f:              # the standing rule for any agent
+            rule = f.read()
+        for word in ("advise", "submit", "result", "rate", "cloud_ok"):
+            self.assertIn(word, rule)
 
 
 if __name__ == "__main__":

@@ -642,8 +642,8 @@ NUDGE_TEXT = ("Model Router reminder: if this is a self-contained side job (a fi
               "instead: advise, submit, then result; check the answer and rate it. Keep it yourself if it needs your "
               "tools or live judgment, holds secrets, is a code review, or is only a few tool calls.")
 NUDGE_DOCS = (".md", ".txt", ".rst")
-NUDGE_AGENTS = ("claude", "codex", "agy", "omp")
-# Tool names in Claude Code, Codex, Antigravity CLI (agy) and oh-my-pi (omp)
+NUDGE_AGENTS = ("claude", "codex", "agy", "omp", "opencode")
+# Tool names in Claude Code, Codex, Antigravity CLI (agy), oh-my-pi (omp) and OpenCode
 _SUBAGENT = {"Agent", "Task", "task", "spawn_agent", "invoke_subagent"}
 _WRITE = {"Write", "write", "write_file"}
 _EDIT = {"Edit", "MultiEdit", "edit", "edit_file"}
@@ -694,9 +694,9 @@ def nudge_kind(event):
         return None
     if name in _SUBAGENT:
         return "agent"
-    path = args.get("file_path") or args.get("path") or args.get("Path") or ""
+    path = args.get("file_path") or args.get("filePath") or args.get("path") or args.get("Path") or ""
     path = path if isinstance(path, str) else ""
-    if name == "WebFetch" or name.endswith("__fetch_content") or (name == "read" and path.startswith(("http://",
+    if name in ("WebFetch", "webfetch") or name.endswith("__fetch_content") or (name == "read" and path.startswith(("http://",
                                                                                                     "https://"))):
         return "page"
     if name == "call_mcp_tool" and "fetch" in json.dumps(args)[:400].lower():
@@ -707,8 +707,8 @@ def nudge_kind(event):
             return "doc"
         return None
     if (name in _WRITE or name in _EDIT) and path.lower().endswith(NUDGE_DOCS) and not _is_notes(path):
-        size = len(str(args.get("content") or args.get("Content") or args.get("new_string") or args.get("Replacement")
-                       or args.get("edits") or ""))
+        size = len(str(args.get("content") or args.get("Content") or args.get("new_string") or args.get("newString")
+                       or args.get("Replacement") or args.get("edits") or ""))
         if name in _WRITE or size >= 1500:          # a small fix to a doc isn't worth a job
             return "doc"
     return None
@@ -761,19 +761,22 @@ def _nudge_who(event):
     return str(who)[:60]
 
 
-def _record_nudge(state_dir, now, who, kind):
-    """One line in nudges.jsonl (time, caller, kind; never the prompt or a file's text). A failure here never
-    keeps the reminder from the agent."""
+def _record_nudge(state_dir, now, who, kind, agent=None):
+    """One line in nudges.jsonl (time, caller, kind and which agent; never the prompt or a file's text). A failure
+    here never keeps the reminder from the agent."""
+    rec = {"t": round(now), "who": who, "kind": kind}
+    if agent in NUDGE_AGENTS:
+        rec["agent"] = agent
     with contextlib.suppress(OSError):
         with open(os.path.join(state_dir, "nudges.jsonl"), "a") as f:
-            f.write(json.dumps({"t": round(now), "who": who, "kind": kind}) + "\n")
+            f.write(json.dumps(rec) + "\n")
 
 
 def _nudge_every(every):
     return float(os.environ.get("MODEL_ROUTER_NUDGE_EVERY", 300)) if every is None else every
 
 
-def nudge(event, now=None, every=None, state_dir=None, defer=False):
+def nudge(event, now=None, every=None, state_dir=None, defer=False, agent=None):
     """The reminder for this tool call, or None. At most one per session every `every` seconds (default 300,
     MODEL_ROUTER_NUDGE_EVERY). Each reminder is recorded in nudges.jsonl beside decisions.jsonl when it is shown, so
     the dashboard can show who is reminded and who sends jobs. defer (agy): only mark it pending; it is timed and
@@ -792,19 +795,19 @@ def nudge(event, now=None, every=None, state_dir=None, defer=False):
         if isinstance(last, (int, float)) and now - last < every:
             return None
         if defer:
-            st["pending"][session] = {"t": now, "who": who, "kind": kind}
+            st["pending"][session] = {"t": now, "who": who, "kind": kind, "agent": agent}
         else:
             st["seen"][session] = now
         _save_nudge_state(state_dir, st, now)
     if not defer:
-        _record_nudge(state_dir, now, who, kind)
+        _record_nudge(state_dir, now, who, kind, agent)
     return NUDGE_TEXT
 
 
 def nudge_output(event, agent="claude", now=None, state_dir=None, every=None):
     """What the `nudge` command prints for each agent, or None to print nothing (the tool always goes ahead).
-    claude, codex: PreToolUse JSON with additionalContext. omp: the plain line (our extension adds it to the tool's
-    result). agy: its PreToolUse can't add a note, so the reminder waits for its next PreInvocation as injectSteps;
+    claude, codex: PreToolUse JSON with additionalContext. omp, opencode: the plain line (our extension adds it to
+    the tool's result). agy: its PreToolUse can't add a note, so the reminder waits for its next PreInvocation as injectSteps;
     the 5-minute spacing and the record both count from then."""
     if agent == "agy":
         state_dir = state_dir or os.path.dirname(LOG)
@@ -824,14 +827,14 @@ def nudge_output(event, agent="claude", now=None, state_dir=None, every=None):
                 _save_nudge_state(state_dir, st, now)
             if not due:
                 return None
-            _record_nudge(state_dir, now, p.get("who") or "?", p.get("kind") or "?")
+            _record_nudge(state_dir, now, p.get("who") or "?", p.get("kind") or "?", "agy")
             return json.dumps({"injectSteps": [{"systemMessage": {"systemMessage": NUDGE_TEXT}}]})
-        nudge(event, now=now, every=every, state_dir=state_dir, defer=True)
+        nudge(event, now=now, every=every, state_dir=state_dir, defer=True, agent="agy")
         return None
-    line = nudge(event, now=now, every=every, state_dir=state_dir)
+    line = nudge(event, now=now, every=every, state_dir=state_dir, agent=agent)
     if not line:
         return None
-    if agent == "omp":
+    if agent in ("omp", "opencode"):
         return line
     return json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": line}})
 
