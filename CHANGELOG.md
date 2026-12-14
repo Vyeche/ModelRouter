@@ -43,8 +43,8 @@ servers, and chats on other machines can use the queue.
 
 ### What is still early
 
-- The GPU PC's queue has done 465 jobs in the week its ledger covers: 41 more failed and 10 were refused, so about
-  92% of the jobs that ran succeeded. 314 ran on local models and 151 in the cloud.
+- The GPU PC's queue has done 466 jobs in the week its ledger covers: 5 more failed and 10 were refused, so about
+  99% of the jobs that ran succeeded. 315 ran on local models and 151 in the cloud.
 - 229 answers were marked, averaging 5.9 out of 10 (65 good, 108 mixed, 56 poor): local answers still often need
   fixing.
 - The hub has run on one home server since 2026-12-13, with one other machine lending its servers. Both the hub and other
