@@ -1,5 +1,52 @@
 # Changelog
 
+## 0.2.0 (2026-12-14): the hub, and Model Router from other machines
+
+Jobs can now wait in a queue on an always-on home server while the GPU PC is off, other machines can lend their model
+servers, and chats on other machines can use the queue.
+
+### New
+
+- **The hub:** a queue of its own on an always-on home server, in an encrypted dataset. Jobs wait there while the GPU PC is
+  off and run when it is back. Each machine dials in; the hub never reaches into one. Off until you switch it on;
+  `docs/HUB-SETUP.md` has the steps, tested on TrueNAS.
+- **Other machines' servers:** a machine on the tailnet can offer its added servers (for example a llama.cpp box)
+  to the hub. They take jobs while Spare servers is on, and a chat can ask for one by name.
+- **From other machines:** a front door on the home server lets chats on other machines use the GPU PC's queue. Jobs can
+  carry copies of files and images, so they work from anywhere.
+- **Added servers and spares:** servers like LM Studio, added on the Settings page, can take queue jobs. One
+  **Spare servers** switch lets them, and the Ollama box, take idle jobs; each gets only jobs that fit its context.
+- **Dashboard:** a Servers page for every machine; a Settings page for model orders, servers and addresses, with an
+  undo list; a **Local only** switch; search and filters; each job marked Local or Cloud; a badge that says
+  **Hub server** or **This PC**; and an easier time on phones and with a keyboard.
+- **Marks:** a chat marks each answer 1 to 10. Marks are counted per model, kind of job and difficulty, and a model
+  that keeps getting poor marks for one kind of job stops being sent it.
+- **Difficulty:** every job is easy, normal or hard, guessed or given by the sender, and kept with its marks.
+- **Two models, one job:** one model drafts and a different one checks it and writes the final answer. If the check
+  fails, you still get the draft. Helper models' answers also get a second look.
+- **The cloud:** backup models when one times out, a chain you arrange on the Settings page, providers used side by
+  side, your own limits and retries, and a model that is sitting out says why and until when.
+- **Reminders for agents:** Claude Code, Codex, Antigravity, oh-my-pi and OpenCode get a short reminder to hand
+  side jobs to the queue, and the Stats page shows which agents get reminded.
+
+### Fixed
+
+- Cloud models are no longer stopped while they are still answering, and an error is never taken as an answer.
+- A cloud reply that only says "I'll do it" is no longer taken as the answer.
+- Cut-off answers are marked as cut off.
+- A cloud server whose name points at your own network, or at a private address, is refused before anything is
+  sent to it.
+- Running the tests no longer leaves stray jobs in the real queue.
+
+### What is still early
+
+- The GPU PC's queue has done 465 jobs in the week its ledger covers: 41 more failed and 10 were refused, so about
+  92% of the jobs that ran succeeded. 314 ran on local models and 151 in the cloud.
+- 229 answers were marked, averaging 5.9 out of 10 (65 good, 108 mixed, 56 poor): local answers still often need
+  fixing.
+- The hub has run on one home server since 2026-12-13, with one other machine lending its servers. Both the hub and other
+  machines' servers are off by default.
+
 ## 0.1.0 (2026-12-08): first public version
 
 ModelRouter picks a local model for a job from measured lab scores, and runs side jobs on it without switching
