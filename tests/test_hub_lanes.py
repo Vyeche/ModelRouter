@@ -403,6 +403,19 @@ class MoreMachines(unittest.TestCase):
             self.assertTrue(bq.provider_could_take(dict(self.job(1, task="chat"), fits={}), bq._all_providers()))
         self.assertEqual(bq._all_providers(), [])                                  # off the hub: none
 
+    def test_a_sender_may_name_another_machines_server(self):
+        bq = self.bq
+        self.settings(spare=True)
+        hl.SpoolLink("box").put_report({"running": [], "servers": [self.SERVER]})
+        with mock.patch.dict(os.environ, {"MODEL_ROUTER_HUB": "on", "MODEL_ROUTER_HUB_MACHINE": "gpu-pc"}):
+            j = bq.submit("Say hi", "unit", description="d", task="chat", model="prov-lm@box/qwen-small")
+            self.assertEqual(j["override"]["provider"], "lm@box")
+            self.assertEqual(j["fits"], {})
+            with self.assertRaisesRegex(ValueError, "isn't set up here"):     # a model that server doesn't list
+                bq.submit("Say hi", "unit", description="d", task="chat", model="prov-lm@box/other")
+        with self.assertRaisesRegex(ValueError, "isn't set up here"):         # off the hub: no machines' servers
+            bq.submit("Say hi", "unit", description="d", task="chat", model="prov-lm@box/qwen-small")
+
     # ---- the GPU PC's own added servers (decision 7)
 
     def home_pass(self, servers, running_on_pc=False):

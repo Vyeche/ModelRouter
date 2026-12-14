@@ -93,7 +93,8 @@ Any other machine on the tailnet can offer its added servers (for example a llam
 4. Turn on Spare servers on the hub's dashboard too: the hub sends jobs to added servers only while it is on there.
 
 The hub uses only those servers from it: never its Strata, Lemonade or cloud. They show up as
-`<server>@<machine>`, after the ones on the hub's own Settings page. A machine that is off simply has its servers
+`<server>@<machine>`, after the ones on the hub's own Settings page. A chat can ask for one by name: `model` set to
+`prov-<server>@<machine>/<model>`. A machine that is off simply has its servers
 missing, and its running jobs go back to waiting. Only the GPU PC (`MODEL_ROUTER_HUB_MACHINE`) sends the model
 scores.
 
