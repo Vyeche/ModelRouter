@@ -662,7 +662,24 @@ REMIND_TRIGGERS = (
      "in an editor.", False),
     ("log", "Reading a log or data file", "A .log, .jsonl or .csv file: summing one up is a good queue job.", False),
     ("image", "Looking at an image file", "A narrow yes/no check of an image can run on a local model.", False),
+    # Coding: each fires only while a loaded local model is good enough at its kind of job (REMIND_NEEDS)
+    ("code_new", "Writing a new code file", "A first draft of scaffolding or boilerplate a local code model can write.",
+     False),
+    ("test_new", "Writing a new test file", "A first draft of tests for code that already exists.", False),
+    ("code_change", "A big code change", "3,000 characters or more of code changed at once, or a patch across 3 or "
+     "more files: a local model can draft the mechanical part.", False),
+    ("test_run", "Running the tests or a build", "Going through long output for the failures is a good summary job.",
+     False),
+    ("commit_msg", "Writing a long commit message", "500 characters or more: a local model can draft it from the diff.",
+     False),
+    ("code_agent", "Starting a coding subagent", "A helper agent sent to write or fix code. Without this ticked, it "
+     "counts as any subagent.", False),
 )
+# The kind of job a loaded model must be good enough at, by the lab's scores. A commit message and a coding subagent
+# are code work too: the code score decides (the chat and agent checks favour faster or thinking models).
+REMIND_NEEDS = {"code_new": "code", "test_new": "code", "code_change": "code", "test_run": "long",
+                "commit_msg": "code", "code_agent": "code"}
+REMIND_GROUP = {k: "coding" for k in REMIND_NEEDS}
 REMIND_KEYS = tuple(t[0] for t in REMIND_TRIGGERS)
 REMIND_DEFAULT = tuple(t[0] for t in REMIND_TRIGGERS if t[3])
 REMIND_EVERYS = (60, 300, 900, 1800, 3600)       # the Settings page's choices for the time between reminders
@@ -678,6 +695,15 @@ _SHELL_DOC = re.compile(r"(?:>>?|\btee\b(?:\s+-a)?)\s*[\"']?([^\s\"'|;&<>]+\.(?:
 _GH_TEXT = re.compile(r"\bgh\s+(?:issue|pr)\s+(?:create|comment|edit|review)\b")
 _ISSUE_TOOL = ("issue_write", "pull_request_write", "create_issue", "create_pull_request", "add_issue_comment",
                "create_comment", "pull_request_review_write")
+_CODE_EXT = (".py", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".go", ".rs", ".java", ".kt", ".swift", ".c", ".h",
+             ".cc", ".cpp", ".hpp", ".cs", ".rb", ".php", ".sh", ".bash", ".lua", ".sql", ".css", ".scss", ".html", ".vue",
+             ".svelte")
+_TEST_FILE = re.compile(r"(?:^|/)(?:tests?/[^/]+$|test_[^/]+$|[^/]+_test\.[a-z]+$|[^/]+\.(?:test|spec)\.[a-z]+$)")
+_TEST_RUN = re.compile(r"\b(?:pytest|py\.test|unittest|tox|nox|jest|vitest|mocha|ctest|gradle|mvn|make|"
+                       r"(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:test|build)|(?:cargo|go)\s+(?:test|build))\b")
+_GIT_COMMIT = re.compile(r"\bgit\s+(?:-\S+\s+\S+\s+)*commit\b")
+_CODE_ASK = re.compile(r"\b(?:implement|write (?:the )?code|refactor|fix (?:the |a )?(?:bug|test)|add (?:a )?(?:test|function|"
+                       r"class|endpoint)|unit tests?|function|class|module)\b", re.I)
 _SIDE_ASK = re.compile(r"\b(?:draft|summari[sz]e|summary|rewrite|re-?word|translate|proof-?read|outline|shot list|"
                        r"alt text|captions?|release notes|blog post|write (?:up|me|a|an)\b|plain[- ]words)", re.I)
 
@@ -741,7 +767,8 @@ def nudge_kind(event):
     if not name:
         return None
     if name in _SUBAGENT:
-        return "agent"
+        ask = " ".join(str(args.get(k) or "") for k in ("prompt", "description", "message", "task", "subagent_type"))
+        return "code_agent" if _CODE_ASK.search(ask) else "agent"
     path = args.get("file_path") or args.get("filePath") or args.get("path") or args.get("Path") or ""
     path = path if isinstance(path, str) else ""
     low = path.lower()
@@ -753,16 +780,32 @@ def nudge_kind(event):
     if name in _SEARCH or name.endswith("__search"):
         return "search"
     if name == "apply_patch":                       # Codex: the patch text names the files
-        sizes, added = _patch_docs(str(args.get("command") or args.get("patch") or args.get("input") or ""))
+        patch = str(args.get("command") or args.get("patch") or args.get("input") or "")
+        sizes, added = _patch_docs(patch)
         if added:
             return "doc"
-        return "doc_edit" if any(n >= 1500 for n in sizes.values()) else None
+        if any(n >= 1500 for n in sizes.values()):
+            return "doc_edit"
+        files = [(m.group(1), m.group(2).strip()) for m in _PATCH_FILE.finditer(patch)]
+        code = [(how, f) for how, f in files if f.lower().endswith(_CODE_EXT) and not _is_notes(f)]
+        if any(how == "Add" and _TEST_FILE.search(f) for how, f in code):
+            return "test_new"
+        if any(how == "Add" for how, _f in code):
+            return "code_new"
+        return "code_change" if len(code) >= 3 or (code and len(patch) >= 3000) else None
     if (name in _WRITE or name in _EDIT) and low.endswith(NUDGE_DOCS) and not _is_notes(path):
         size = len(str(args.get("content") or args.get("Content") or args.get("new_string") or args.get("newString")
                        or args.get("Replacement") or args.get("edits") or ""))
         if name in _WRITE:
             return "doc"
         return "doc_edit" if size >= 1500 else None   # a small fix to a doc isn't worth a job
+    if (name in _WRITE or name in _EDIT) and low.endswith(_CODE_EXT) and not _is_notes(path):
+        if name in _WRITE:
+            return "test_new" if _TEST_FILE.search(path.replace("\\", "/")) else "code_new"
+        edits = args.get("edits")
+        size = len(str(args.get("new_string") or args.get("newString") or args.get("Replacement") or edits or ""))
+        many = isinstance(edits, list) and len(edits) >= 5
+        return "code_change" if size >= 3000 or many else None
     if name in _READ and not _is_notes(path):
         if low.endswith((".log", ".jsonl", ".csv")):
             return "log"
@@ -777,13 +820,25 @@ def nudge_kind(event):
         m = _SHELL_DOC.search(cmd)
         if m and len(cmd) >= 1500 and not _is_notes(m.group(1)):
             return "shell_doc"
-        return None
+        if _GIT_COMMIT.search(cmd):
+            return "commit_msg" if len(cmd) >= 500 else None
+        return "test_run" if _TEST_RUN.search(cmd) else None
     if name.endswith(_ISSUE_TOOL):
         text = args.get("body") or args.get("content") or args.get("comment") or ""
         return "issue" if isinstance(text, str) and len(text) >= 800 else None
     if ("chrome" in name or "browser" in name or name.endswith(("__computer", "form_input"))) and _long_text(args, 1500):
         return "browser_text"
     return None
+
+
+def loaded_good(task, state=None):
+    """True when the model loaded right now is good enough at this kind of job, by the lab's scores (the same check
+    advise makes). False when nothing suits it, Strata can't be read, or anything goes wrong."""
+    try:
+        res = advise(task, None, state=state if state is not None else live_state(timeout=1))
+        return bool(res.get("loaded_ok"))
+    except Exception:
+        return False
 
 
 def remind_settings():
@@ -875,8 +930,12 @@ def nudge(event, now=None, every=None, state_dir=None, defer=False, agent=None):
     if not kind:
         return None
     on, agents, setting = remind_settings()
+    if kind == "code_agent" and "code_agent" not in on:
+        kind = "agent"                              # not ticked on its own: it is any subagent
     if kind not in on or (agent is not None and agent not in agents):
         return None
+    if kind in REMIND_NEEDS and not loaded_good(REMIND_NEEDS[kind]):
+        return None                                 # no loaded model is good at it now: stay quiet
     now = time.time() if now is None else now
     every = _nudge_every(every, setting)
     state_dir = state_dir or os.path.dirname(LOG)
