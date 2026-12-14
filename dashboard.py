@@ -972,9 +972,12 @@ class Handler(BaseHTTPRequestHandler):
                 if body.get("action") == "undo":
                     return self._send(200, json.dumps(undo_change(str(body.get("id") or ""))))
                 if body.get("action") == "maintenance":
-                    mins = body.get("minutes")
-                    m = bq.set_strata_maintenance(body.get("on") is True, "the person watching the queue (on the dashboard)",
-                                                  str(body.get("reason") or "")[:200], mins if mins else None)
+                    if hub_machine():                   # the hub has no Strata of its own to rest
+                        raise ValueError("Strata maintenance is set on the PC's own dashboard")
+                    if not isinstance(body.get("on"), bool):     # never end it on a malformed request
+                        raise ValueError("on must be true or false")
+                    m = bq.set_strata_maintenance(body["on"], "the person watching the queue (on the dashboard)",
+                                                  str(body.get("reason") or "")[:200], body.get("minutes"))
                     return self._send(200, json.dumps({"maintenance": m or False}))
                 if body.get("action") == "unskip":
                     return self._send(200, json.dumps(bq.unskip_cloud(str(body.get("model") or ""))))
@@ -988,6 +991,8 @@ class Handler(BaseHTTPRequestHandler):
             elif action == "retry":
                 job = bq.retry(job_id)
             elif action == "rate":
+                if bq.load(job_id).get("external"):     # a cloud call made outside the queue: nothing the queue ran
+                    raise ValueError("that one ran outside the queue, so it can't be marked here")
                 job = bq.rate(job_id, body.get("score"), "the person watching the queue (on the dashboard)",
                               body.get("reason") or None)
             elif action == "model":
@@ -1461,7 +1466,7 @@ pre .nh.first { margin-top: 0; }
 .rm-list input, .rm-agents input { accent-color: var(--accent); width: 18px; height: 18px; flex: none; margin: 1px 0 0; }
 .rm-every { margin-top: 14px; }
 #set-ask { margin-bottom: 16px; }
-#v-hooks p.side { max-width: 78ch; }   /* a readable line length on wide screens */
+.single p.side, .single .lead, .set-sec p.side { max-width: 68ch; }   /* about 80 letters a line on wide screens */
 .nw { white-space: nowrap; }
 .set-foot { display: flex; gap: 12px; align-items: center; margin-top: 14px; flex-wrap: wrap; }
 .flow { list-style: none; margin: 16px 0 0; padding: 0; display: flex; flex-wrap: wrap; align-items: center; row-gap: 14px; }
@@ -1594,16 +1599,16 @@ pre .nh.first { margin-top: 0; }
   #chain-tasks button, #local-tasks button { min-height: 44px; }
 }
 .notices { list-style: none; margin: 16px 0 0; padding: 0; display: grid; gap: 10px; }
-.notice { border: 1px solid var(--line); border-left: 3px solid var(--wait); border-radius: 10px; background: var(--panel); padding: 12px 14px; display: grid; gap: 4px; }
-.notice.k-login, .notice.k-limit { border-left-color: var(--accent); }
+.notice { border: 1px solid var(--line); border-radius: 10px; background: var(--panel); padding: 12px 14px; display: grid; gap: 4px; }
+.notice.k-login, .notice.k-limit { border-color: var(--accent); }   /* the whole edge, not a side bar */
 .notice.done { opacity: .6; }
 .notice .n-head { display: flex; justify-content: space-between; gap: 12px; align-items: baseline; }
 .notice .n-head .t { color: var(--muted); font-size: .8rem; white-space: nowrap; }
 .notice .n-model { color: var(--faint); font-size: .78rem; overflow-wrap: anywhere; }
 .notice .n-detail { color: var(--muted); font-size: .84rem; overflow-wrap: anywhere; }
-.srvlist .notice { border-left-color: var(--line); }
-.srvlist .notice.up { border-left-color: var(--ok-line); }
-.srvlist .notice.gone { border-left-color: var(--bad-line); }
+.srvlist .notice { border-color: var(--line); }
+.srvlist .notice.up { border-color: var(--ok-line); }
+.srvlist .notice.gone { border-color: var(--bad-line); }
 .srvlist .hosts { list-style: none; margin: 4px 0 0; padding: 0; display: grid; gap: 6px; }
 .srvlist .hosts li { display: grid; gap: 2px; font-size: .86rem; }
 .srvlist .hosts .m { color: var(--faint); font-size: .78rem; overflow-wrap: anywhere; }
@@ -1669,7 +1674,7 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
 .today { margin: 0 0 14px; font-size: .86rem; color: var(--muted); }
 .today b { color: var(--text); font-weight: 500; font-variant-numeric: tabular-nums; }
 .today a { color: var(--accent-text); text-underline-offset: 3px; text-decoration-color: rgba(255,165,61,.35); }
-.foot { margin: 18px 0 0; font-size: .82rem; color: var(--faint); max-width: 72ch; }
+.foot { margin: 18px 0 0; font-size: .82rem; color: var(--faint); max-width: 64ch; }
 .foot a, .help a { color: var(--accent-text); text-underline-offset: 3px; }
 
 /* ---- stats */
@@ -1734,7 +1739,7 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
   .mini:nth-child(3n+1):last-child { grid-column: 1 / -1; } .st-grid { grid-template-columns: minmax(0, 1fr); } }
 
 /* ---- help */
-.help .lead { max-width: 75ch; margin: 6px 0 18px; color: var(--muted); }
+.help .lead { max-width: 68ch; margin: 6px 0 18px; color: var(--muted); }
 .help .lead b { color: var(--text); font-weight: 500; }
 .help-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; align-items: start; }
 @media (max-width: 960px) { .help-grid { grid-template-columns: minmax(0, 1fr); } }
@@ -2415,35 +2420,44 @@ const modelPick = {};      // job id -> {model, cloud}: what's chosen in an open
 const REASON_NAME = {correct: "correct", partly: "partly right", wrong: "wrong", made_things_up: "made things up",
   missed_the_point: "missed the point", false_finding: "a false finding", empty: "empty", cut_off: "cut off",
   too_slow: "too slow", not_verified: "couldn't check it"};
-const markPick = {};            // a reason chosen before the score, per job
+const markPick = {};            // per job: the score and reason picked but not saved yet, and the last save's note
 function markBox(j) {
   // Mark the answer from here, like a chat does with rate: marks steer which helper model gets which kind of job.
-  const p = markPick[j.id] || (markPick[j.id] = {reason: (j.mark && j.mark.reason[0]) || ""});
-  const note = el("p", {class: "note", role: "status", text: j.mark ? "Marked " + j.mark.score + " of 10. A new mark replaces it." : "Not marked yet."});
-  const send = async (score) => {
-    note.textContent = "Saving…";
-    try {
-      const r = await fetch("/api/job", {method: "POST", headers: {"Content-Type": "application/json", "X-Batch-Dashboard": "1"},
-        body: JSON.stringify({id: j.id, action: "rate", score, reason: p.reason || null})});
-      if (r.status === 401 || r.status === 403) { location.href = "/login"; return; }
-      const d = await r.json();
-      if (!r.ok) throw new Error(d.error || r.status);
-      delete markPick[j.id];
-    } catch (err) { note.textContent = "Not saved: " + err.message; return; }
-    refresh();
-  };
+  // Nothing saves until Save mark: a keyboard on a closed list changes it once per arrow press.
+  const p = markPick[j.id] || (markPick[j.id] = {score: "", reason: null, note: ""});
+  const had = j.mark ? j.mark.reason : [];             // a chat may have given up to three reasons: kept unless changed
+  const note = el("p", {class: "note", role: "status", text: p.note || (j.mark ? "Marked " + j.mark.score + " of 10. A new mark replaces it." : "Not marked yet.")});
+  const save = el("button", {class: "btn", type: "button", "data-k": "mark-save:" + j.id, text: "Save mark",
+    disabled: !(p.score || j.mark) || (!p.score && p.reason === null) ? "" : null,
+    onclick: async (e) => {
+      e.stopPropagation();
+      const score = parseInt(p.score || (j.mark && j.mark.score), 10);
+      const reason = p.reason === null ? had : p.reason ? [p.reason] : [];
+      save.disabled = true; note.textContent = "Saving…";
+      try {
+        const r = await fetch("/api/job", {method: "POST", headers: {"Content-Type": "application/json", "X-Batch-Dashboard": "1"},
+          body: JSON.stringify({id: j.id, action: "rate", score, reason: reason.length ? reason : null})});
+        if (r.status === 401 || r.status === 403) { location.href = "/login"; return; }
+        const d = await r.json();
+        if (!r.ok) throw new Error(d.error || r.status);
+        markPick[j.id] = {score: "", reason: null, note: "Saved: " + score + " of 10."};
+      } catch (err) { p.note = "Not saved: " + err.message; note.textContent = p.note; save.disabled = false; return; }
+      await refresh(); render(true);           // a select inside the list may hold focus: redraw anyway
+    }});
   const score = el("select", {"data-k": "mark:" + j.id, "aria-label": "Your mark for this answer, 1 to 10",
-      onchange: (ev) => { if (ev.target.value) send(parseInt(ev.target.value, 10)); }},
-    el("option", {value: "", text: j.mark ? j.mark.score + " of 10" : "Mark…", selected: ""}),
-    ...[10, 9, 8, 7, 6, 5, 4, 3, 2, 1].map(n => el("option", {value: String(n),
+      onchange: (ev) => { p.score = ev.target.value; p.note = ""; render(true); }},
+    el("option", {value: "", text: j.mark ? j.mark.score + " of 10 (saved)" : "Mark…", selected: !p.score ? "" : null}),
+    ...[10, 9, 8, 7, 6, 5, 4, 3, 2, 1].map(n => el("option", {value: String(n), selected: p.score === String(n) ? "" : null,
       text: n + (n === 10 ? " · used as it was" : n === 1 ? " · useless" : n === 5 ? " · needed a lot of work" : "")})));
   const why = el("select", {"data-k": "mark-why:" + j.id, "aria-label": "Why (optional)",
-      onchange: (ev) => { p.reason = ev.target.value; if (j.mark) send(j.mark.score); }},
-    el("option", {value: "", text: "No reason", selected: !p.reason ? "" : null}),
-    ...Object.entries(REASON_NAME).map(([k, v]) => el("option", {value: k, text: v, selected: p.reason === k ? "" : null})));
+      onchange: (ev) => { p.reason = ev.target.value === "=" ? null : ev.target.value; p.note = ""; render(true); }},
+    had.length > 1 ? el("option", {value: "=", text: had.map(w => REASON_NAME[w] || w).join(", "), selected: p.reason === null ? "" : null}) : null,
+    el("option", {value: "", text: "No reason", selected: p.reason === "" || (p.reason === null && !had.length) ? "" : null}),
+    ...Object.entries(REASON_NAME).map(([k, v]) => el("option", {value: k, text: v,
+      selected: p.reason === k || (p.reason === null && had.length === 1 && had[0] === k) ? "" : null})));
   return el("div", {class: "override mark-box", onclick: (e) => e.stopPropagation()},
     el("h3", {text: "Mark this answer"}),
-    el("div", {class: "ov-row"}, score, why), note);
+    el("div", {class: "ov-row"}, score, why, save), note);
 }
 function modelChoice(j) {
   const open = OPEN.has(j.status), cur = (j.override || {}).model || "";
@@ -2678,9 +2692,10 @@ function copyText(text, btn, label) {
   // The clipboard API needs a secure page (localhost or https); over plain http on the tailnet, copy the old way.
   const done = (ok) => { btn.textContent = ok ? "Copied" : "Couldn't copy"; setTimeout(() => { btn.textContent = label || "Copy"; }, 1600); };
   if (navigator.clipboard && window.isSecureContext) { navigator.clipboard.writeText(text).then(() => done(true), () => done(false)); return; }
-  const t = el("textarea", {class: "sr-only", "aria-hidden": "true"}); t.value = text; document.body.append(t); t.select();
+  const t = el("textarea", {class: "sr-only", "aria-hidden": "true", style: "position: fixed; top: 0; left: 0"});
+  t.value = text; document.body.append(t); t.select();
   let ok = false; try { ok = document.execCommand("copy"); } catch (err) { ok = false; }
-  t.remove(); done(ok);
+  t.remove(); btn.focus({preventScroll: true}); done(ok);
 }
 function answerView(j) {
   const raw = rawIds.has(j.id);
@@ -2739,7 +2754,7 @@ function jobRow(j) {
         j.continued_by.length ? el("span", {class: "chain"}, el("span", {class: "k"}, "continued by "),
           j.continued_by.flatMap((id, i) => [i ? ", " : "", jumpLink(id, (data.jobs.find(x => x.id === id) || {}).description || id, true)])) : null,
         j.mark ? el("span", {class: "mark m-" + (j.mark.score >= 8 ? "good" : j.mark.score >= 5 ? "mixed" : "poor"),
-          title: "The chat that sent it marked the answer " + j.mark.score + " of 10" + (j.mark.reason.length ? ": " + j.mark.reason.join(", ").replace(/_/g, " ") : "")},
+          title: "Marked " + j.mark.score + " of 10" + (j.mark.reason.length ? ": " + j.mark.reason.join(", ").replace(/_/g, " ") : "")},
           el("span", {class: "k"}, "marked "), j.mark.score + "/10") : null),
       (j.status === "failed" || j.status === "expired") && j.error && !isOpen
         ? el("div", {class: "row-err", text: j.error.length > 160 ? j.error.slice(0, 157) + "…" : j.error}) : null,
@@ -2768,7 +2783,7 @@ function jobRow(j) {
         el("code", {text: "continue_from " + j.id}), ".")));
     else if (j.handoff_pending) parts.push(el("p", {class: "note", text: "The handoff note is being written."}));
     if (j.error) parts.push(el("p", {class: "note err", text: j.error}));
-    if (!OPEN.has(j.status) && j.ran_on && j.ran_on.model && !j.external) parts.push(markBox(j));
+    if (!OPEN.has(j.status) && j.status !== "cancelled" && j.ran_on && j.ran_on.model && !j.external) parts.push(markBox(j));
     if (j.status !== "refused" && !j.external) parts.push(modelChoice(j));
     if (j.status === "waiting" && j.last_retry) parts.push(el("p", {class: "note", text: "Last try: " + j.last_retry}));
     if (j.ran_on && j.ran_on.notes && j.ran_on.notes.length) parts.push(el("p", {class: "note", text: j.ran_on.notes.join("; ")}));
@@ -3692,12 +3707,12 @@ function renderNoticeBadge() {
 let noticesMarked = "";
 const gb = (b) => (b / 2 ** 30).toFixed(b < 10 * 2 ** 30 ? 1 : 0);      // bytes as GB, for readings
 function maintLine(m) {
-  const clock = (t) => new Date(t * 1000).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"});
+  const clock = (t) => new Date(t * 1000).toLocaleTimeString([], {hour: "numeric", minute: "2-digit"});
   return [el("b", {text: "Strata in maintenance"}), " by " + m.by + (m.reason ? ": " + m.reason : "") + ", since " + clock(m.since) +
     " (" + secs(serverNow() - m.since) + ")" + (m.until ? ", ends " + clock(m.until) : "") +
     ". Jobs for Strata and Lemonade turns wait; other lanes carry on."];
 }
-let maintBusy = false;
+let maintBusy = false, maintDraft = {reason: "", len: ""};     // what's typed survives the page's redraws
 async function maintSave(body) {
   maintBusy = true; const note = $("maint-note"); if (note) note.textContent = "Saving…";
   try {
@@ -3708,7 +3723,7 @@ async function maintSave(body) {
     if (!r.ok) throw new Error(d.error || r.status);
     if (note) note.textContent = d.maintenance ? "Maintenance is on." : "Maintenance is off: held jobs start in their usual order.";
   } catch (e) { if (note) note.textContent = "Not saved: " + e.message; else actionError("Couldn't change maintenance: " + e.message); }
-  finally { maintBusy = false; refresh(); }
+  finally { maintBusy = false; await refresh(); renderMaintSet(true); }
 }
 function renderMaintQueue() {
   // The Queue page says it first: why jobs for Strata aren't starting.
@@ -3718,10 +3733,12 @@ function renderMaintQueue() {
   box.replaceChildren(el("p", {}, ...maintLine(m)),
     el("button", {class: "btn", type: "button", "data-k": "maint-end-q", text: "End maintenance", onclick: () => maintSave({on: false})}));
 }
-function renderMaintSet() {
+function renderMaintSet(force) {
   const box = $("maint-set"), body = $("maint-body"), m = data.maintenance;
   box.hidden = m === null || m === undefined;          // the hub: there is no Strata of its own
-  if (box.hidden || maintBusy || box.contains(document.activeElement)) return;   // don't redraw under typing
+  const typing = document.activeElement && ["maint-reason", "maint-len"].includes(document.activeElement.id);
+  if (box.hidden || maintBusy || (typing && !force) || body.dataset.on === String(!!m) && !force && !m) return;
+  body.dataset.on = String(!!m);
   if (m) {
     body.replaceChildren(el("p", {class: "side"}, ...maintLine(m)),
       el("div", {class: "maint-row"}, el("button", {class: "btn primary", type: "button", "data-k": "maint-end", text: "End maintenance",
@@ -3729,13 +3746,17 @@ function renderMaintSet() {
     return;
   }
   const reason = el("input", {type: "text", id: "maint-reason", maxlength: "200", "data-k": "maint-reason",
-    placeholder: "What you're doing, e.g. benchmarking two builds", "aria-label": "Reason", "aria-describedby": "maint-about"});
-  const len = el("select", {id: "maint-len", "data-k": "maint-len", "aria-label": "How long"},
+    placeholder: "What you're doing, e.g. benchmarking two builds", "aria-label": "Reason", "aria-describedby": "maint-about",
+    oninput: (e) => { maintDraft.reason = e.target.value; }});
+  reason.value = maintDraft.reason;
+  const len = el("select", {id: "maint-len", "data-k": "maint-len", "aria-label": "How long",
+      onchange: (e) => { maintDraft.len = e.target.value; }},
     ...[["", "Until I end it"], ["30", "30 min"], ["60", "1 hour"], ["120", "2 hours"], ["240", "4 hours"]]
-      .map(([v, t]) => el("option", {value: v, text: t})));
+      .map(([v, t]) => el("option", {value: v, text: t, selected: maintDraft.len === v ? "" : null})));
   body.replaceChildren(el("div", {class: "maint-row"}, reason, len,
     el("button", {class: "btn", type: "button", "data-k": "maint-start", text: "Start maintenance",
-      onclick: () => maintSave({on: true, reason: reason.value.trim(), minutes: len.value ? parseInt(len.value, 10) : null})})));
+      onclick: () => { maintDraft = {reason: "", len: ""};
+        maintSave({on: true, reason: reason.value.trim(), minutes: len.value ? parseInt(len.value, 10) : null}); }})));
 }
 function renderServerList() {
   renderMaintSet();
@@ -3848,7 +3869,7 @@ function svgInfo() { const t = document.createElement("template");
   t.innerHTML = '<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M8 7.2v4M8 4.9v.1"/></svg>'; return t.content.firstChild; }
 function stamp(t, step) {
   const d = new Date(t * 1000);
-  return step === 3600 ? d.toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"}) : d.toLocaleDateString([], {month: "short", day: "numeric"});
+  return step === 3600 ? d.toLocaleTimeString([], {hour: "numeric", minute: "2-digit"}) : d.toLocaleDateString([], {month: "short", day: "numeric"});
 }
 function renderStats() {
   const S = data.stats || {}, w = S[range] || {}, b = w.buckets || {rows: []}, rows = b.rows;
@@ -3980,10 +4001,11 @@ function renderToday() {
 }
 function failedLink() {
   // Failed jobs are the ones worth a look: one click lists them, wherever the page was.
-  const n = data.jobs.filter(j => j.status === "failed").length;
+  const n = data.jobs.filter(j => j.status === "failed" && j.finished && serverNow() - j.finished < 86400).length;
   if (!n || (filt.status === "failed" && tab === "all")) return "";
   return el("span", {}, el("button", {class: "link bad-link", type: "button", "data-k": "show-failed",
-    text: n + " failed " + (n === 1 ? "job" : "jobs"), onclick: () => { filt = noFilt(); filt.status = "failed"; tab = "all"; render(true); }}), " · ");
+    text: n + " failed " + (n === 1 ? "job" : "jobs"), onclick: () => { filt = noFilt(); filt.status = "failed"; tab = "all"; render(true);
+      const t = $("tab-all"); if (t) t.focus(); }}), " · ");        // the link itself is gone now
 }
 
 // ---------------------------------------------------------------- help

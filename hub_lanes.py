@@ -608,7 +608,8 @@ class RemotePC:
         if isinstance(msg.get("refused"), str):
             if job.get("status") == "running":
                 lane = self.lanes.get(attempt) or "strata"
-                skip = {"lemonade_skipped": True} if attempt in self.in_turn else {}   # never planned into a turn again
+                skip = ({"lemonade_skipped": True} if attempt in self.in_turn   # never planned into a turn again,
+                        and not msg["refused"].startswith("Strata in maintenance") else {})   # unless it was only paused
                 bq.update(jid, status="waiting", pid=None, ran_on=None, remote=None, **skip,
                           **{PAUSE_FIELD.get(lane, "pc_not_before"): time.time() + REFUSED_PAUSE_S},
                           last_retry=f"{self.machine} turned it down: {msg['refused'][:200]}")

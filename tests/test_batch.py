@@ -1745,6 +1745,12 @@ class Dashboard(unittest.TestCase):
             mine = [x for x in st["jobs"] if x["id"] == jid][0]
             self.assertEqual(mine["mark"], {"score": 4, "reason": ["cut_off"]})
             self.assertEqual(bq.load(jid)["rating"]["by"], "the person watching the queue (on the dashboard)")
+            bq.update(jid, external=True)
+            self.assertEqual(rate({"score": 5}), 400)        # ran outside the queue: not from the page
+            bq.update(jid, external=False, status="cancelled")
+            self.assertEqual(rate({"score": 5}), 400)        # cancelled: it would never be saved
+            with self.assertRaises(ValueError):
+                bq.rate(jid, 5, "chat")
         finally:
             os.remove(bq._path(jid))
         mt = lambda b: self.req("POST", "/api/settings", json.dumps(dict(b, action="maintenance")), ok)   # Strata (#206)
@@ -1755,6 +1761,9 @@ class Dashboard(unittest.TestCase):
             self.assertEqual(mt({"on": True, "reason": "benchmark", "minutes": 60})[0], 200)
             m = state()
             self.assertEqual((m["by"], m["reason"]), ("the person watching the queue (on the dashboard)", "benchmark"))
+            for bad in ({"on": "true"}, {}, {"on": 1}, {"on": True, "minutes": 0}, {"on": True, "minutes": "30"}):
+                self.assertEqual(mt(bad)[0], 400, bad)
+            self.assertEqual(state()["reason"], "benchmark")    # a malformed request never ends or changes it
             import mcp_server as ms
             self.assertIn("Strata in maintenance", ms.tool_maintenance({"state": "status"}))
             with self.assertRaises(ValueError):

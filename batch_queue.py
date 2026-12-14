@@ -641,6 +641,8 @@ def rate(job_id, rating, who, reason=None):
     job = load(job_id)
     if job.get("status") in OPEN:
         raise ValueError("that job hasn't finished yet")
+    if job.get("status") == "cancelled":                 # its record is never written again (update keeps a cancel)
+        raise ValueError("that job was cancelled, so its answer can't be marked")
     if not (job.get("ran_on") or {}).get("model"):
         raise ValueError("no model ran that job, so there is nothing to rate")
     job = update(job_id, rating={"score": rating, "reason": reason, "by": str(who or "")[:60], "at": time.time()})
@@ -1911,9 +1913,15 @@ def waiting_for(job, policy, qs=None, short=False, provs=None):
             return "an added server that has been removed: choose another model on the dashboard"
         if not qs.get("spare"):
             return f"{p['name']} (an added server), but {SPARE_OFF}: turn it on to send this job there"
+        maint = maint_text() if on_pc_lane(p) else ""        # a server on this PC shares its graphics card
         return (f"{p['name']} (an added server) to be free, for {model}" if provider_ready(p, model) else
-                f"{p['name']} (an added server), which is switched off or no longer lists {model}")
+                f"{p['name']} (an added server), which is switched off or no longer lists {model}") + \
+            ("; " + maint if maint else "")
     fits = job.get("fits")
+    on_pc = lambda keys: isinstance(keys, dict) and any(            # a model on this PC (Strata or Lemonade)
+        (policy["models"].get(k) or {}).get("server", "lemonade" if k.startswith("lemonade-") else "strata")
+        in ("strata", "lemonade") for k in keys)
+    needs_pc = bool(job.get("tools")) or fits is None or on_pc(fits) or on_pc(job.get("fallback"))
     if job.get("tools"):
         what = "Strata (any model: tools jobs run only there)"
     elif fits is None:
@@ -1938,8 +1946,8 @@ def waiting_for(job, policy, qs=None, short=False, provs=None):
                             and (job.get("fallback") or job.get("guessed_chat")) else ""))
         what = " ".join(parts)
     maint = maint_text()
-    if maint:
-        what += "; " + maint
+    if maint:                                       # said only on jobs that wait for this PC's graphics card
+        what += "; " + maint if needs_pc else ""
     elif not qs["pc"]:
         what += " (this PC is turned off in the queue's settings)"
     what += provider_wait_text(job, provs, qs.get("spare"))
@@ -2838,7 +2846,14 @@ EMPTY = ("the model returned an empty answer (thinking may have used the whole b
 NOTE_WAIT = 90      # a handoff note waits this long for Strata's turn, then a plain note is made instead
 
 
+def _not_in_maintenance():
+    """A job that was handed to this PC just before maintenance went on goes back to waiting, untouched."""
+    if strata_maintenance():
+        raise Retry(maint_text())
+
+
 def run_strata(job, model_id, think):
+    _not_in_maintenance()
     g = gate()
     model, _ = g.server_state()
     if model != model_id:
@@ -2898,6 +2913,7 @@ def run_tools(job, model_id, think):
     group = job["tools"]
     calls = []
     started = time.time()
+    _not_in_maintenance()
     with contextlib.ExitStack() as stack:
         try:
             turn = stack.enter_context(g.Turn("job", job["who"] + " (batch, tools)", f"{group} tools job",
@@ -3074,6 +3090,8 @@ def run_provider(job, pid, model):
 
 def run_lemonade(job, model_id, think, inside_turn=None):
     """inside_turn: the end time of the Lemonade turn this runs in (no gate turn of its own), else None."""
+    if not inside_turn:                  # a turn checks for maintenance itself, between its jobs
+        _not_in_maintenance()
     g = gate()
     text = body_text(job, g)
     content = [{"type": "text", "text": text}]
@@ -4434,7 +4452,9 @@ def lemonade_turn(key, wait=True):
             st = mr.live_state(timeout=5)
             lk = mr.loaded_key(st.get("model_id"), policy) if st.get("server") == "strata" else None
             restore = (policy["models"].get(lk) or {}).get("switch") or ""
-            if not restore.startswith("strata-model "):
+            if strata_maintenance():           # switched on while the turn waited: touch nothing (#206)
+                rec["outcome"] = "skipped: " + maint_text()
+            elif not restore.startswith("strata-model "):
                 rec["outcome"] = f"skipped: Strata has {st.get('model_id') or 'no model'}, which strata-model can't restart"
             else:
                 with open(_marker_path(), "w") as f:
@@ -4461,6 +4481,7 @@ def lemonade_turn(key, wait=True):
                     while time.time() < stop_at:
                         now = time.time()
                         if strata_maintenance():           # switched on meanwhile: finish, take no more jobs
+                            rec["paused"] = True
                             break
                         qs = queue_settings()
                         nxt = [j for j in sorted((local_view(x, policy, qs) for x in all_jobs()), key=order_of)
@@ -4477,7 +4498,8 @@ def lemonade_turn(key, wait=True):
                         update(j["id"], in_turn=False)
                         if load(j["id"]).get("status") == "done":
                             rec["ran"].append(j["id"])
-                    rec["outcome"] = "done" if time.time() < stop_at else "time limit"
+                    rec["outcome"] = ("ended early: Strata maintenance" if rec.get("paused")
+                                      else "done" if time.time() < stop_at else "time limit")
                 except BaseException as e:
                     rec["outcome"] = f"failed: {type(e).__name__}: {e}"[:300]
                     if not isinstance(e, Exception):
@@ -4489,8 +4511,9 @@ def lemonade_turn(key, wait=True):
                     rec["held_s"] = round(time.time() - begun)
     except g.Busy as e:
         rec["outcome"] = f"no gate turn: {e}"
-    left = [j for j in all_jobs() if j.get("status") == "waiting" and key in (j.get("fits") or {})]
-    rec["left"] = [j["id"] for j in left]
+    paused = rec.get("paused") or "Strata in maintenance" in str(rec.get("outcome") or "")
+    left = [] if paused else [j for j in all_jobs() if j.get("status") == "waiting" and key in (j.get("fits") or {})]
+    rec["left"] = [j["id"] for j in left]       # maintenance only paused the rest: they keep their chance of a turn
     for j in left:      # these now run on Strata (or NVIDIA) instead of waiting for another turn
         try:
             update(j["id"], lemonade_skipped=True)

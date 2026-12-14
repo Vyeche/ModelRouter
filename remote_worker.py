@@ -230,6 +230,8 @@ def turn_refusal():
     hasn't put Strata back yet, or a turn of its own running (its lock)."""
     if not ms.bq.queue_settings().get("pc"):
         return "this PC's lane is off here"
+    if ms.bq.strata_maintenance():          # someone works on Strata: nothing for the hub on this GPU (#206)
+        return ms.bq.maint_text()
     if os.path.exists(ms.bq._marker_path()):
         return "a Lemonade turn here hasn't put Strata back yet"
     lock = ms.bq._turn_lock(block=False)
@@ -261,9 +263,9 @@ def offered_servers():
     own = ms.bq.queue_settings()
     if not own.get("spare"):
         return []
-    out = []
+    out, rest = [], not own.get("pc") or ms.bq.strata_maintenance()
     for p in ms.bq._providers():
-        if not own.get("pc") and ms.bq.prov.on_this_pc(p["base_url"]):
+        if rest and ms.bq.prov.on_this_pc(p["base_url"]):
             continue                      # this PC's lane is off here: its servers on the PC itself rest with it
         if ms.bq.provider_ready(p):
             out.append({"id": p["id"], "name": str(p.get("name") or p["id"])[:40], "models": list(p["models"])[:50],
@@ -279,7 +281,7 @@ def machine_report(runner):
     running here."""
     rep = ms.bq.LocalPC().report(True)
     own = ms.bq.queue_settings()
-    if not own.get("pc"):          # this PC's lane is off on its own dashboard: offer no Strata or Lemonade model
+    if not own.get("pc") or ms.bq.strata_maintenance():   # lane off here, or Strata in maintenance: offer no model
         rep["state"] = {}
     busy = ms.bq.cloud_slots_used(ms.bq.all_jobs()) + runner.running_on("nvidia")
     return {"state": rep.get("state") or {}, "gate_busy": bool(rep.get("gate_busy")),

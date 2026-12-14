@@ -417,7 +417,11 @@ def strata_free(wait=60):
 
 def strata_load(how, label, timeout=900, expect=None):
     """Load a model on Strata the way the lab's agent_round.sh does: a config path runs serve/server.py, a name runs
-    strata-model NAME; both through strata-gate switch, which waits for running jobs. Returns the served id."""
+    strata-model NAME; both through strata-gate switch, which waits for running jobs. Returns the served id.
+    Never while Strata is in maintenance (#206): someone is working on it."""
+    import batch_queue as bq
+    if bq.strata_maintenance():
+        raise RuntimeError(bq.maint_text() + ": guided mode won't switch Strata's model now")
     if os.path.isfile(how):
         cmd = (f"cd {STRATA_TERMINAL} && setsid nohup .venv/bin/python serve/server.py --engine strata --config {how} "
                f"--port 8160 > /tmp/guided-strata-{label}.out 2>&1 < /dev/null &")
