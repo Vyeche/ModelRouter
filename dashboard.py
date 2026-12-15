@@ -1307,6 +1307,8 @@ h1 { margin: 0; font-size: 1.2rem; font-weight: 600; letter-spacing: -.01em; }
 .srv.on .dot { background: var(--accent); box-shadow: 0 0 0 3px rgba(230,126,0,.22); }
 .fresh { font-size: .82rem; color: var(--faint); font-variant-numeric: tabular-nums; white-space: nowrap; margin-left: auto; }
 .fresh.stale { color: var(--bad); }
+.top-r { display: flex; align-items: center; gap: 14px; margin-left: auto; }
+.snd .wave { opacity: 0; transform: translateX(-2px); transition: opacity .2s ease-out, transform .2s cubic-bezier(.16,1,.3,1); } .snd[aria-pressed=true] .wave { opacity: 1; transform: none; }
 body.stale main, body.stale .servers, body.stale .lonly { opacity: .55; filter: saturate(.4); transition: opacity .3s, filter .3s; }
 
 main { max-width: 1240px; margin: 0 auto; padding: 24px 24px 64px; }
@@ -1606,6 +1608,19 @@ a.srv { color: inherit; text-decoration: none; } a.srv:hover { border-color: var
 .link:hover { text-decoration-color: currentColor; }
 .job.flash > .row { animation: flash 1.4s cubic-bezier(.16,1,.3,1); }
 @keyframes flash { from { background: rgba(230,126,0,.28); } }
+/* Small motions, each once and only when something happened: a new job slides in, the Finished count hops when a job
+   is done, a light that changed sends out a ring, the bars grow when someone picks another server. */
+.job.arrived > .row { animation: arrive .45s cubic-bezier(.16,1,.3,1); }
+@keyframes arrive { from { opacity: 0; transform: translateY(-8px); } }
+.tabs .hop { display: inline-block; animation: hop .5s cubic-bezier(.16,1,.3,1); }
+@keyframes hop { 30% { transform: translateY(-4px); color: var(--ok); } }
+.lamp { position: relative; } .lamp.changed::after { content: ""; position: absolute; inset: 0; border-radius: 50%; animation: ring-out .9s ease-out; }
+@keyframes ring-out { from { box-shadow: 0 0 0 0 var(--text); opacity: .7; } to { box-shadow: 0 0 0 9px var(--text); opacity: 0; } }
+.tl.grow b { transform-origin: bottom; animation: grow .45s cubic-bezier(.16,1,.3,1) backwards; animation-delay: calc(var(--i) * 5ms); }
+@keyframes grow { from { transform: scaleY(0); } }
+.moving .q-top, .moving .q-line, .moving .lim-more { animation: arrive .3s cubic-bezier(.16,1,.3,1); }
+.tile .fill { transition: width .7s cubic-bezier(.16,1,.3,1); }
+@media (prefers-reduced-motion: reduce) { .job.arrived > .row, .tabs .hop, .lamp.changed::after, .tl.grow b, .moving .q-top, .moving .q-line, .moving .lim-more { animation: none; } }
 pre .nh { display: inline-block; margin-top: 2px; color: var(--accent-text); font: 600 .8rem/1.55 var(--sans); }
 pre .nh.first { margin-top: 0; }
 .empty .last { margin: 14px 0 0; font-size: .84rem; color: var(--faint); }
@@ -1967,7 +1982,9 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
   <nav class="views" aria-label="Views">
     <a href="#" data-view="queue">Queue<span class="nbadge qbadge" id="qbadge" hidden></span></a><a href="#stats" data-view="stats">Stats</a><a href="#server-list" data-view="server-list">Servers</a><a href="#notices" data-view="notices">Notices<span class="nbadge" id="nbadge" hidden></span></a><a href="#settings" data-view="settings">Settings</a><a href="#hooks" data-view="hooks" id="nav-hooks">Hooks</a><a href="#help" data-view="help">Help</a>
   </nav>
-  <div class="fresh loading" id="fresh">Loading…</div>
+  <div class="top-r"><div class="fresh loading" id="fresh">Loading…</div>
+    <button class="lonly snd" id="snd" type="button" aria-pressed="false"
+      data-tip="Soft sounds, in this browser only. A finished job plays the next note of a small tune, a failed one two low notes, and an empty queue a short chime. At most one sound every few seconds."><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 6v4h2.6L8.5 13V3L5.1 6z"/><path class="wave" d="M10.8 6a3 3 0 0 1 0 4M12.6 4.2a5.4 5.4 0 0 1 0 7.6"/></svg><span id="snd-t">Sounds: off</span></button></div>
   <div class="servers" id="servers">
     <div class="sgroup" id="sg-pc" role="group" aria-labelledby="sg-pc-l"><span class="sg-l" id="sg-pc-l">This PC</span><div class="sg-c" id="srv-pc"></div></div>
     <div class="sgroup" id="sg-spare" role="group" aria-labelledby="sg-spare-l"><span class="sg-l" id="sg-spare-l">Spares</span>
@@ -2560,7 +2577,7 @@ function renderTabs() {
         const next = {ArrowRight: order[(i + 1) % 3], ArrowLeft: order[(i + 2) % 3], Home: order[0], End: order[2]}[e.key];
         if (!next) return;
         e.preventDefault(); tab = next; render(true); $("tab-" + next).focus();
-      }}, label, el("span", {class: "n", text: c[k]})));
+      }}, label, el("span", {class: "n" + (k === "finished" && doneNow ? " hop" : ""), text: c[k]})));
   $("jobs").setAttribute("aria-labelledby", "tab-" + tab);
   renderFilters();
 }
@@ -2998,7 +3015,7 @@ function jobRow(j) {
         ? el("div", {class: "row-err", text: j.error.length > 160 ? j.error.slice(0, 157) + "…" : j.error}) : null,
       progress(j)),
     el("div", {class: "right"}, el("span", {text: time, title: timeTip || null, class: long ? "long" : ""}), actions(j)));
-  const box = el("div", {class: "job" + (isOpen ? " open" : "") + (flashId === j.id ? " flash" : ""), id: "job-" + j.id}, row);
+  const box = el("div", {class: "job" + (isOpen ? " open" : "") + (flashId === j.id ? " flash" : arrived.has(j.id) ? " arrived" : ""), id: "job-" + j.id}, row);
   if (isOpen) {
     const parts = [];
     parts.push(el("div", {}, el("h3", {text: "Prompt"}), el("pre", {text: j.prompt, "data-k": "prompt:" + j.id, tabindex: "0", "aria-label": "Prompt"})));
@@ -3098,7 +3115,7 @@ const KIND_NAME = {batch: "batch job", relay: "other program", switch: "model sw
 // ---- the top row: Activity (one tab per server), This PC and Limits. What someone chose stays chosen on this device.
 const saved = (k) => { try { return localStorage.getItem(k); } catch (e) { return null; } };
 const save = (k, v) => { try { localStorage.setItem(k, v); } catch (e) {} };
-let lane = saved("mr-lane"), lanesSig = null;
+let lane = saved("mr-lane"), lanesSig = null, growBars = true;
 function laneNow() {
   const all = data.activity || [];
   let l = all.find(x => x.id === lane);
@@ -3106,7 +3123,7 @@ function laneNow() {
   return l || null;
 }
 function pickLane(id, focus) {
-  lane = id; save("mr-lane", id); renderActivity();
+  growBars = lane !== id; lane = id; save("mr-lane", id); renderActivity();
   const b = $("lanes").querySelector("[aria-selected=true]");
   if (b) { b.scrollIntoView({block: "nearest", inline: "nearest"}); if (focus) b.focus({preventScroll: true}); }
 }
@@ -3129,9 +3146,10 @@ $("act-body").addEventListener("touchend", (e) => {
 const share = (busy) => busy < 60 ? secs(busy) : Math.max(1, Math.round(busy / 36)) + "% of the hour";
 function drawHour(bins, label) {
   // One bar per minute: how much of it the server was busy. bins: {busy, k (colour), live, tip}
-  const top = Math.max(1, ...bins.map(b => b.busy)), strip = el("div", {class: "tl", role: "img", "aria-label": label});
-  for (const b of bins) strip.append(!b.busy ? el("b", {class: "idle"}) : el("b", {class: "k-" + b.k + (b.live ? " live" : ""), title: b.tip,
-    style: "height:" + Math.max(18, Math.round(100 * Math.min(1, b.busy / top))) + "%"}));
+  const top = Math.max(1, ...bins.map(b => b.busy)), strip = el("div", {class: "tl" + (growBars ? " grow" : ""), role: "img", "aria-label": label});
+  growBars = false;
+  for (const [i, b] of bins.entries()) strip.append(!b.busy ? el("b", {class: "idle"}) : el("b", {class: "k-" + b.k + (b.live ? " live" : ""), title: b.tip,
+    style: "--i:" + i + ";height:" + Math.max(18, Math.round(100 * Math.min(1, b.busy / top))) + "%"}));
   $("gate-tl").replaceChildren(strip, el("div", {class: "tl-axis"}, el("span", {text: "1 hour ago"}), el("span", {text: "now"})));
 }
 const addLegend = (leg) => $("gate-tl").lastChild.firstChild.after(leg);      // in the line under the bars, between "1 hour ago" and "now"
@@ -3150,7 +3168,8 @@ function renderActivity() {
   all.forEach((x, i) => {
     const b = box.children[i], on = x.id === l.id, says = x.name + ": " + x.state;
     b.setAttribute("aria-selected", String(on)); b.tabIndex = on ? 0 : -1; b.title = says; b.setAttribute("aria-label", says);
-    b.firstChild.className = "lamp " + x.light;
+    const was = b.firstChild.className.split(" ")[1];
+    b.firstChild.className = "lamp " + x.light + (was && was !== x.light ? " changed" : "");
     if (on) $("act-body").setAttribute("aria-labelledby", b.id);
   });
   $("act-name").textContent = l.name; $("gate-now").replaceChildren(); $("gate-recent").replaceChildren();
@@ -3175,7 +3194,9 @@ function renderLane(l) {
   for (const r of l.recent) $("gate-recent").append(el("li", {}, el("span", {class: "who"}, el("span", {class: "kd k-" + (r.ok ? "batch" : "fail")}),
     el("span", {class: "mono", text: shortWho(r.who)})), el("span", {class: r.ok ? "t" : "t warn", text: (r.ok ? secs(r.seconds) : "failed") + " · " + ago(r.ended)})));
 }
+function moving() { $("v-queue").classList.add("moving"); setTimeout(() => $("v-queue").classList.remove("moving"), 350); }
 function setFold(on, focus) {
+  if (focus) moving();
   save("mr-fold", on ? "1" : "0"); $("v-queue").classList.toggle("folded", on); $("q-line").hidden = !on;
   if (focus) $(on ? "q-open" : "q-close").focus();
 }
@@ -3188,7 +3209,7 @@ for (const [tog, box, key] of [["pc-tog", "pc-box", "mr-pc"], ["lim-tog", "lim-b
   $(tog).addEventListener("click", () => set(!$(box).classList.contains("open")));
 }
 let limMore = saved("mr-more") === "1";
-$("lim-more-b").addEventListener("click", () => { limMore = !limMore; save("mr-more", limMore ? "1" : "0"); renderLimits(); });
+$("lim-more-b").addEventListener("click", () => { limMore = !limMore; moving(); save("mr-more", limMore ? "1" : "0"); renderLimits(); });
 function renderFacts() {
   // The folded row: who is working now, this PC's memory, and anything about the limits that needs attention.
   const all = data.activity || [], work = all.filter(x => x.light === "work").slice(0, 2), l = laneNow(), p = data.pc, out = [];
@@ -3361,9 +3382,16 @@ function renderPC() {
   });
   if (p.cpu != null) tiles.push(["Processor", p.cpu, p.load != null ? "load " + p.load.toFixed(1) : "busy", p.cpu > 90 ? "warn" : "", ""]);
   (p.gpus || []).forEach((g, i) => { if (g.busy != null) tiles.push(["Graphics card" + (p.gpus.length > 1 ? " " + (i + 1) : ""), g.busy, "busy", "", ""]); });
-  $("pc-tiles").replaceChildren(...tiles.map(([k, v, sub, cls, word]) => el("div", {class: "tile " + cls, title: k + ": " + sub}, el("div", {class: "l", text: k}),
-    el("div", {class: "v"}, String(Math.round(v)), el("small", {text: "%"}), el("small", {class: "s", text: word || sub})),
-    el("div", {class: "track"}, el("div", {class: "fill", style: "width:" + Math.max(1, Math.min(100, v)).toFixed(1) + "%"})))));
+  const tbox = $("pc-tiles");
+  if (tbox.children.length !== tiles.length || tiles.some((t, i) => tbox.children[i].dataset.name !== t[0]))
+    tbox.replaceChildren(...tiles.map(([k]) => el("div", {"data-name": k}, el("div", {class: "l", text: k}),
+      el("div", {class: "v"}, el("span"), el("small", {text: "%"}), el("small", {class: "s"})), el("div", {class: "track"}, el("div", {class: "fill"})))));
+  tiles.forEach(([k, v, sub, cls, word], i) => {          // kept, not rebuilt: the bars glide to the new number
+    const t = tbox.children[i], num = t.children[1];
+    t.className = "tile " + cls; t.title = k + ": " + sub;
+    num.children[0].textContent = String(Math.round(v)); num.children[2].textContent = word || sub;
+    t.querySelector(".fill").style.width = Math.max(1, Math.min(100, v)).toFixed(1) + "%";
+  });
   $("pc-tog").textContent = tiles.filter(t => t[0] === "Memory" || t[0].startsWith("Graphics card")).slice(0, 2)
     .map(([k, v]) => (k === "Memory" ? "Memory " : "card ") + Math.round(v) + "%").join(", ") || "Show";
   if (p.swap_total) { const sp = 100 * (p.swap_total - p.swap_free) / p.swap_total;
@@ -4436,23 +4464,69 @@ document.addEventListener("keydown", (e) => {
 // notification for failed jobs (off by default; only where the browser allows it: localhost or https). It carries the
 // job's description and status, never its prompt or answer.
 const BASE_TITLE = document.title, FINISHED = new Set(["done", "failed", "cancelled", "expired"]);
+let arrived = new Set(), doneNow = false;       // for the small motions: drawn once, then cleared
 let lastStatus = null, hiddenDone = 0, hiddenFailed = 0, notifyFailed = false;
 function updateTitle() {
   document.title = document.hidden && hiddenDone ? "(" + hiddenDone + (hiddenFailed ? " · " + hiddenFailed + " failed" : "") + ") " + BASE_TITLE : BASE_TITLE;
 }
+// Soft sounds (off until someone turns them on, kept for this browser). Each is a few sine notes that fade like a
+// music box. A browser stays silent until the page has been clicked once, so after a reload the switch says so.
+const TUNE = [523.25, 659.25, 783.99, 880, 1046.5, 880, 783.99, 659.25];      // five notes that fit together in any order
+let soundsOn = saved("mr-sounds") === "1", audio = null, tuneAt = 0;
+function chime(ctx, notes, at) {       // notes: [frequency, start, length, loudness 0 to 1]
+  for (const [f, start, len, loud] of notes) for (const [times, part] of [[1, 1], [4, .12]]) {       // the faint high note gives it the bell
+    const o = ctx.createOscillator(), g = ctx.createGain(), t = at + start, end = t + len / Math.sqrt(times);
+    o.frequency.value = f * times; o.connect(g); g.connect(ctx.destination);
+    g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(.09 * loud * part, t + .008); g.gain.exponentialRampToValueAtTime(.0001, end);
+    o.start(t); o.stop(end + .02);
+  }
+}
+const SOUND = {
+  done: () => { const f = TUNE[tuneAt++ % TUNE.length]; return [[f, 0, .7, .8], [f * 1.5, .09, .8, .6]]; },
+  failed: () => [[311.13, 0, .5, 1], [233.08, .17, .8, 1]],
+  empty: () => [[523.25, 0, .6, .7], [659.25, .1, .6, .7], [783.99, .2, .7, .7], [1046.5, .32, 1.1, .8]],
+};
+function play(what) { if (soundsOn && audio && audio.state === "running") chime(audio, SOUND[what](), audio.currentTime + .02); }
+function renderSounds() {
+  const waits = soundsOn && !(audio && audio.state === "running");
+  $("snd").setAttribute("aria-pressed", String(soundsOn));
+  $("snd-t").textContent = !soundsOn ? "Sounds: off" : waits ? "Sounds: click the page" : "Sounds: on";
+  $("snd").setAttribute("aria-label", !soundsOn ? "Sounds: press for soft sounds when jobs finish" : waits ? "Sounds are on, and start once you click the page" : "Sounds are on. Press to turn them off.");
+}
+async function wakeSounds() {
+  if (!soundsOn || (audio && audio.state === "running")) return;
+  try { audio = audio || new AudioContext(); await audio.resume(); } catch (e) {}
+  renderSounds();
+}
+$("snd").addEventListener("click", async () => {
+  const waited = soundsOn && !(audio && audio.state === "running");
+  if (!waited) { soundsOn = !soundsOn; save("mr-sounds", soundsOn ? "1" : "0"); }
+  renderSounds(); await wakeSounds();
+  if (waited && !(audio && audio.state === "running")) { soundsOn = false; save("mr-sounds", "0"); renderSounds(); }      // this browser won't play: let it be turned off
+  play("empty");            // so you hear how loud it is
+  $("sr").textContent = soundsOn ? "Sounds on" : "Sounds off";
+});
+if (typeof AudioContext === "undefined") { $("snd").hidden = true; soundsOn = false; }       // nothing to play them with
+for (const ev of ["pointerdown", "keydown"]) document.addEventListener(ev, (e) => { if (!(e.target.closest && e.target.closest("#snd"))) wakeSounds(); }, {passive: true});
+renderSounds();
 function noteFinished(jobs) {
-  const first = lastStatus === null, next = new Map();
+  const first = lastStatus === null, next = new Map(), was = {done: 0, failed: 0}, open = jobs.filter(j => !FINISHED.has(j.status)).length;
+  arrived = new Set(); doneNow = false;
   for (const j of jobs) {
     // After the first load, a job counts when it finishes, or when it shows up already finished (it started and
     // ended between two refreshes).
     const prev = first ? undefined : lastStatus.get(j.id), seenNew = !first && !lastStatus.has(j.id);
     if ((seenNew || (prev !== undefined && !FINISHED.has(prev))) && FINISHED.has(j.status)) {
+      doneNow = true; if (j.status === "done" || j.status === "failed") was[j.status]++;
       if (document.hidden) { hiddenDone++; if (j.status === "failed") hiddenFailed++; }
       if (j.status === "failed" && notifyFailed && Notification.permission === "granted")
         try { new Notification("Job failed", {body: String(j.description || "").slice(0, 160), tag: "job-" + j.id, silent: true}); } catch (e) {}
     }
+    if (seenNew && !FINISHED.has(j.status)) arrived.add(j.id);
     next.set(j.id, j.status);
   }
+  // One sound for all of it, the one that matters most.
+  if (was.failed) play("failed"); else if (was.done) play(open ? "done" : "empty");
   lastStatus = next; updateTitle();
 }
 function initFinishNotes() {
@@ -4484,6 +4558,7 @@ async function refresh() {
     const ids = new Set(d.jobs.map(j => j.id)); for (const id of openIds) if (!ids.has(id)) openIds.delete(id);
     noteFinished(d.jobs);
     render();
+    arrived.clear(); doneNow = false;
     openLinked();
   } catch (e) {
     alertBanner("Couldn't read the queue: " + e.message + ". Is the dashboard still running?");
@@ -4502,7 +4577,10 @@ function tick() {
   document.body.classList.toggle("stale", s > 15);
   for (const m of document.querySelectorAll("main")) m.inert = s > 15;   // no clicks or keys on out-of-date controls
 }
-function schedule() { clearInterval(timer); timer = setInterval(() => { if (!document.hidden) refresh(); else tick(); }, 4000); }
+let hiddenTicks = 0;
+function schedule() {      // in the background it looks less often, but it does look: the title's count, the failed-job notice and the sounds need it
+  clearInterval(timer); timer = setInterval(() => { if (!document.hidden || ++hiddenTicks % 4 === 0) refresh(); else tick(); }, 4000);
+}
 document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
 setInterval(tick, 1000);
 initFinishNotes(); refresh(); schedule();

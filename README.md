@@ -544,6 +544,10 @@ The GIF and both screenshots use demo data.
   shows.
 - **Filter the list:** "From" and "Status" under the tabs show one caller's jobs, or only failed ones. The tab
   counts follow the filter, and the address keeps it (for example `#all&who=AIModelLab&status=failed`).
+- **Soft sounds:** off until you press **Sounds** at the top right, and kept for that browser only. A finished job
+  plays the next note of a small tune, a failed one two low notes, and an empty queue a short chime: at most one
+  sound each time the page refreshes. The page makes them itself, with no sound files. Browsers stay silent until you click the page
+  once, so after a reload the switch says so.
 - **When jobs finish:** while the tab is in the background its title counts jobs that finish, for example
   "(3 · 1 failed) Model Router". On this PC (localhost) a box at the bottom turns on a browser notification for failed
   jobs; it shows the job's description only. Browsers don't allow notifications on the plain-http tailnet address.
