@@ -122,6 +122,8 @@ def load_lab():
         return load_json(LAB)
     except FileNotFoundError:
         return {"rows": []}
+    except (json.JSONDecodeError, ValueError) as exc:
+        raise SystemExit(f"model-router: damaged scores file {LAB}: {exc}") from exc
 
 
 def model_key(row):
