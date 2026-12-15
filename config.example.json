@@ -1,20 +1,20 @@
 {
   "_about": "Copy to ~/.config/model-router/config.json (or point MODEL_ROUTER_CONFIG at it) and change what differs on your machine. Every key is optional; ~ means your home folder. Keys starting with _ are notes and are ignored.",
   "lab_path": "~/.config/model-router/lab.json",
-  "_lab_path": "AI Model Lab's scores (lab-ours.json): the measured results the router picks models from. MODEL_ROUTER_LAB overrides it.",
+  "_lab_path": "Optional. Measured test scores the router picks models from (AI Model Lab's lab-ours.json). Without the file, jobs run on whatever model is loaded. MODEL_ROUTER_LAB overrides it.",
   "field_stats_path": "",
   "_field_stats_path": "Optional. A file the queue writes with how each model did on real jobs (counts, times and 1-10 marks per model and kind of job; never prompts or answers), for AI Model Lab or your own scoring to read. Empty: nothing is written. MODEL_ROUTER_FIELD_STATS overrides it.",
-  "ollama_url": "http://127.0.0.1:11434",
-  "_ollama_url": "A second Ollama box that keeps one model loaded. The queue only ever asks for that model. OLLAMA_URL overrides it.",
+  "ollama_url": "",
+  "_ollama_url": "Optional. A second machine running Ollama that keeps one model loaded, for example http://192.168.1.50:11434. The queue only ever asks for that model. Ollama on this PC: leave this empty and add it on the Settings page. OLLAMA_URL overrides it.",
   "mcp": {
     "web": [
       "searxng-mcp"
     ]
   },
   "_mcp": "The command that starts each read-only tool group's MCP server (stdio). Leave a group out to use the command shown here.",
-  "strata_url": "http://127.0.0.1:8160",
-  "lemonade_url": "http://127.0.0.1:13305",
-  "_server_urls": "Where Strata and Lemonade answer on this PC. Leave them out to use these. STRATA_URL and LEMONADE_URL override them.",
+  "strata_url": "",
+  "lemonade_url": "",
+  "_server_urls": "Optional. Only if you run Strata or Lemonade at an address other than http://127.0.0.1:8160 and http://127.0.0.1:13305. STRATA_URL and LEMONADE_URL override them.",
   "docs_url": "https://example.com/ModelRouter/wiki",
   "_docs_url": "The dashboard footer links here. Leave it out to hide the footer.",
   "evalkit_path": "~/Strata/tests/evalkit",

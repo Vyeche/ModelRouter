@@ -54,6 +54,13 @@ servers, and chats on other machines can use the queue.
 
 ### Fixed
 
+- **Only what you have:** the page no longer shows Strata, Lemonade, the Ollama box, the cloud, the Strata activity
+  box or Strata maintenance to someone who doesn't have them, and the queue page offers to add a first server. A
+  server that is set up but off still shows as off.
+- **No job waits for a server that can't come:** a tools job without Strata, or a cloud job without a cloud model,
+  says so at once. Without a scores file, an added server or a loaded model takes every kind of text job (before,
+  only chat and code, or none). A machine without strata-gate no longer offers the hub its Strata or Lemonade.
+- **The example config** no longer fills in addresses for servers you may not have.
 - **Setups without Strata:** without strata-gate, a server added on this PC (LM Studio or Ollama on localhost)
   now gets jobs (it was read as always busy); an Ollama on this PC can be added as a server when no Ollama box is
   set up; `model-router status`, `table` and `advise` run before any scores file exists; a job no model fits

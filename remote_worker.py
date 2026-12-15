@@ -283,6 +283,8 @@ def machine_report(runner):
     own = ms.bq.queue_settings()
     if not own.get("pc") or ms.bq.strata_maintenance():   # lane off here, or Strata in maintenance: offer no model
         rep["state"] = {}
+    if rep.get("no_gate"):           # Strata and Lemonade are asked through strata-gate: without it, offer neither
+        rep["state"] = {}
     busy = ms.bq.cloud_slots_used(ms.bq.all_jobs()) + runner.running_on("nvidia")
     return {"state": rep.get("state") or {}, "gate_busy": bool(rep.get("gate_busy")),
             "mem": list(rep["mem"]) if rep.get("mem") else None,

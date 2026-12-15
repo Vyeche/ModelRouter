@@ -79,7 +79,7 @@ ANSWER_MAX = 40000
 
 
 def gate_state():
-    """Who is using Strata now (strata-gate turns: the batch queue, strata-relay callers such as AI Git Bot,
+    """Who is using Strata now (strata-gate turns: the batch queue, other programs that use Strata,
     model switches), who waits, and the last turns that ended. None if strata-gate isn't installed."""
     try:
         g = bq.gate()
@@ -134,8 +134,9 @@ def provider_list():
     return out
 
 
-def builtin_servers():
-    """The built-in local servers and their addresses, for the Providers list."""
+def builtin_servers(have=None):
+    """The built-in local servers and their addresses, for the Providers list. have: set_up_here(); one that isn't set
+    up stays in the list, as the place to give its address."""
     def host(u):
         return urllib.parse.urlsplit(u).netloc
     if hub_on():      # the hub never reaches Strata or Lemonade itself: the GPU PC dials in and reports them
@@ -145,7 +146,7 @@ def builtin_servers():
                 {"id": "ollama", "name": "Ollama box", "address": host(mr.OLLAMA), "url": mr.OLLAMA,
                  "note": "Keeps one model loaded; the hub uses only that one", "edit": True}]
     base = mr.strata_base()
-    return [{"id": "strata", "name": "Strata", "address": host(base) if base else "not answering",
+    rows = [{"id": "strata", "name": "Strata", "address": host(base) if base else "not answering",
              "url": mr.config_str("strata_url") or (base or ""), "edit": True,
              "note": "Where the queue reads Strata's state; jobs go through strata-gate, which has its own address "
                      "(Change says how to move it)"},
@@ -153,6 +154,10 @@ def builtin_servers():
              "note": "The queue starts it on this PC for its own batched turns"},
             {"id": "ollama", "name": "Ollama box", "address": host(mr.OLLAMA), "url": mr.OLLAMA,
              "note": "Keeps one model loaded; the queue only uses that one", "edit": True}]
+    for row in rows:
+        if have is not None and not have[row["id"]]:
+            row.update(address="not set up", note="Optional. If you run it, set its address here.")
+    return rows
 
 
 def _prov_summary(p):
@@ -453,6 +458,8 @@ def nas_state(policy):
         _nas.update(t=time.time(), v=mr.ollama_loaded(timeout=2))
         if _nas["v"] is not None:
             _nas["ok"] = _nas["t"]                   # the last time it answered (Servers page)
+    if not bq.set_up_here(None, _nas["v"])["ollama"]:
+        return None                                  # nobody set one up and none answers: nothing to show
     return {"loaded": _nas["v"], "paused": o.get("paused"), "off": o.get("off"),
             "fits": [n for n in (_nas["v"] or []) if mr.loaded_key(n, policy)],
             "keys": [k for k in (mr.loaded_key(n, policy) for n in (_nas["v"] or [])) if k]}   # lab keys loaded now
@@ -652,14 +659,16 @@ def _host(url):
     return urllib.parse.urlsplit(url or "").netloc
 
 
-def _runtimes(st):
-    """Strata and Lemonade on a GPU PC, from its live state (or its last report on the hub)."""
+def _runtimes(st, have=None):
+    """Strata and Lemonade on a GPU PC, from its live state (or its last report on the hub). have: which are set up
+    (set_up_here; not known for another machine: both)."""
     on = st.get("server")
-    return [{"what": "Strata", "state": "loaded" if on == "strata" else "not answering" if on is None else "stopped",
+    both = [{"what": "Strata", "state": "loaded" if on == "strata" else "not answering" if on is None else "stopped",
              "models": [st["model_id"]] if on == "strata" and st.get("model_id") else []},
             {"what": "Lemonade", "state": "loaded" if on == "lemonade" else
              LEMON_WORDS.get(st.get("lemonade") or "not checked", st.get("lemonade")),
              "models": [st["model_id"]] if on == "lemonade" and st.get("model_id") else []}]
+    return [h for h in both if have is None or have[h["what"].lower()]]
 
 
 def _readings(stats):
@@ -686,7 +695,7 @@ def servers_page(st, hub, providers, nas, jobs, stats=None, now=None):
     own = {"name": "The hub" if hub else "This PC", "kind": "hub" if hub else "pc", "where": "", "connected": True,
            "seen": None, "note": "Holds the queue and sends jobs out; it runs no model itself." if hub else "",
            "running": 0 if hub else busy(pc_jobs), "readings": _readings(stats),
-           "hosts": [] if hub else _runtimes(st)}
+           "hosts": [] if hub else _runtimes(st, bq.set_up_here(st))}
     nodes.append(own)
     if hub:
         names = hl.Fleet.known()
@@ -816,6 +825,10 @@ def state():
             "cloud_live": j.get("cloud_live") if j.get("status") == "running" else None,
             "prov_live": j.get("prov_live") if j.get("status") == "running" else None,
         })
+    nas = nas_state(policy)
+    have = ({"strata": True, "lemonade": True, "ollama": bool(nas), "gate": False} if hub or hub_on()   # it can't know
+            else bq.set_up_here(st, (nas or {}).get("loaded")))
+    maint = None if hub else (_safe(bq.strata_maintenance, None) or False)      # False: off; None: the hub
     stats_now = pc_stats()          # this machine's own readings: the PC's, or on the hub the hub's (Servers page)
     return {
         "now": time.time(),
@@ -823,15 +836,15 @@ def state():
         "lemonade_ready": bq.lemonade_ready(jobs, policy) if hasattr(bq, "lemonade_ready") else None,
         "lemonade_turn": bq.last_turn() if hasattr(bq, "last_turn") else {},
         "turn_rule": bq.turn_settings(policy) if hasattr(bq, "turn_settings") else None,
-        "nas": (nas := nas_state(policy)),
+        "nas": nas, "have": have, "scores": not bq.no_scores(),
         "settings": bq.queue_settings(), "cloud_max": bq.CLOUD_MAX,
         "loaded_key": mr.loaded_key(st.get("model_id"), policy),
         "providers": (provs := provider_list()),
-        "builtins": builtin_servers(),
+        "builtins": builtin_servers(have),
         "strata": strata_detail() if not hub and st.get("server") in (None, "strata") else None,
         "detail": st.get("detail"),
         "gate": None if hub else gate_state(),
-        "maintenance": None if hub else (_safe(bq.strata_maintenance, None) or False),   # False: off; None: the hub
+        "maintenance": maint if maint or have["strata"] else None,      # None: no Strata here to rest
         "hub": {k: hub[k] for k in ("machine", "connected", "busy")} if hub else None,
         "per_model": per_model,
         "local_chains": local_chains(policy),
@@ -1656,6 +1669,9 @@ main.single { display: block; max-width: 1240px; }
 main[hidden] { display: none; }
 h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing: -.01em; }
 .lemon-ready { margin: 0 0 14px; }
+#first-run { margin: 0 0 14px; }
+#first-run p:last-child { margin-bottom: 0; }
+@media (max-width: 640px) { #first-add, #srv-add { min-height: 44px; } }
 .maint { margin: 0 0 14px; border-color: var(--switch); display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center;
   justify-content: space-between; }
 .maint p { margin: 0; font-size: .86rem; color: var(--muted); max-width: 75ch; }
@@ -1816,6 +1832,13 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
     <h2 id="jobs-h" class="sr-only">Jobs</h2>
     <p class="today" id="today"></p>
     <section class="box maint" id="maint-q" hidden aria-live="polite"></section>
+    <section class="box" id="first-run" hidden aria-labelledby="first-h">
+      <h2 id="first-h">No model server yet</h2>
+      <p class="side">The queue needs one place to run jobs. Add a server you run (LM Studio, Ollama, llama.cpp or any
+        OpenAI-style one, on this PC or your network), then turn on Spare servers at the top. Cloud models are set
+        up in config.json; the README shows how.</p>
+      <p><button class="btn primary" type="button" id="first-add">+ Add a server</button></p>
+    </section>
     <section class="box lemon-ready" id="lemon-ready" hidden aria-live="polite"></section>
     <div class="tabs" role="tablist" id="tabs" aria-label="Job lists"></div>
     <div class="filters" id="filters"></div>
@@ -1823,11 +1846,11 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
   </section>
   <aside>
     <div class="box" id="wpm-box" hidden>
-      <h2>Waiting per model <button class="info" type="button" id="wpm-info" data-tip="Waiting jobs that need a model other than the loaded one. The queue switches only for its own batched Lemonade turn; for another Strata model, a chat can switch with strata-pilot's switch_model." aria-label="About Waiting per model: Waiting jobs that need a model other than the loaded one. The queue switches only for its own batched Lemonade turn; for another Strata model, a chat can switch with strata-pilot's switch_model."><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M8 7.2v4M8 4.9v.1"/></svg></button></h2>
+      <h2>Waiting per model <button class="info" type="button" id="wpm-info" data-tip="Waiting jobs that need a model other than the loaded one. The queue switches only for its own batched Lemonade turn; switch to another Strata model yourself." aria-label="About Waiting per model: Waiting jobs that need a model other than the loaded one. The queue switches only for its own batched Lemonade turn; switch to another Strata model yourself."><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M8 7.2v4M8 4.9v.1"/></svg></button></h2>
       <div class="bars" id="bars"></div>
     </div>
     <div class="box" id="box-gate">
-      <h2>Strata activity <button class="info" type="button" data-tip="Everything that used Strata: batch jobs, AI Git Bot reviews, other relay clients and model switches. Strata answers one at a time; the rest wait their turn." aria-label="About Strata activity: Everything that used Strata: batch jobs, AI Git Bot reviews, other relay clients and model switches. Strata answers one at a time; the rest wait their turn."><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M8 7.2v4M8 4.9v.1"/></svg></button></h2>
+      <h2>Strata activity <button class="info" type="button" data-tip="Everything that used Strata: batch jobs, other programs and model switches. Strata answers one at a time; the rest wait their turn." aria-label="About Strata activity: Everything that used Strata: batch jobs, other programs and model switches. Strata answers one at a time; the rest wait their turn."><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M8 7.2v4M8 4.9v.1"/></svg></button></h2>
       <div id="gate-tl"></div>
       <details class="more" id="gate-more">
         <summary id="gate-sum">In line and recent turns</summary>
@@ -1844,7 +1867,7 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
       <h2>Limits <button class="info" type="button" data-tip="How many jobs each place may run at the same time. A change applies to the next job a place starts; jobs already running finish. The cloud only takes jobs whose sender allowed it (cloud_ok), when no local model fits them or they have waited as long as the wait set here (5 minutes unless changed). Each cloud model gets that wait before the next one is tried; Codex and OpenCode, when on, are tried after the others, with no tools and no files from this PC." aria-label="About Limits: How many jobs each place may run at the same time. A change applies to the next job a place starts; jobs already running finish. The cloud only takes jobs whose sender allowed it (cloud_ok), when no local model fits them or they have waited as long as the wait set here (5 minutes unless changed). Each cloud model gets that wait before the next one is tried; Codex and OpenCode, when on, are tried after the others, with no tools and no files from this PC."><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M8 7.2v4M8 4.9v.1"/></svg></button></h2>
       <div class="limits">
         <label for="lim-cloud">Cloud</label><select id="lim-cloud" data-k="cloud_parallel"></select>
-        <label for="lim-pc">This PC <span class="faint-note">Strata, Lemonade</span></label>
+        <label for="lim-pc">This PC <span class="faint-note" id="lim-pc-n"></span></label>
         <select id="lim-pc" data-k="pc"><option value="1">1 at a time</option><option value="0">Off</option></select>
         <label for="lim-spare" id="lim-spare-l" hidden>Spare servers <span class="faint-note" id="lim-spare-n"></span></label>
         <select id="lim-spare" data-k="spare" hidden><option value="1">1 each</option><option value="0">Off</option></select>
@@ -1906,6 +1929,7 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
   <div class="st-head">
     <div><h2 class="page">Servers</h2><p class="side">Each machine the queue uses: whether it is connected, what it is
       doing, and the model servers it hosts. Add or change servers under Settings, Providers.</p></div>
+    <button class="btn" type="button" id="srv-add">+ Add a server</button>
   </div>
   <section class="box maint-set" id="maint-set" hidden aria-labelledby="maint-h">
     <h3 id="maint-h">Strata maintenance</h3>
@@ -2186,6 +2210,12 @@ $("split").addEventListener("click", () => {
   data.settings.split = on; renderSplit();
   saveSettings({split: on}, on ? "Split jobs on: long jobs that ask for it are cut into parts" : "Split jobs off: every job runs whole");
 });
+// What is set up here. Nothing is required, so what isn't here is left out instead of shown as down.
+const have = (k) => !data.have || !!data.have[k];
+const cloudSetUp = () => (data.cloud_known || []).length > 0 || !!data.hub;
+const addServer = () => { location.hash = "#settings"; setTimeout(() => openProv(null), 0); };
+$("first-add").addEventListener("click", addServer);
+$("srv-add").addEventListener("click", addServer);
 function renderServers() {
   renderLocalOnly(); renderSpare(); renderSplit();
   // Grouped by what they do: this PC's own servers; the spares (the Ollama box, added servers on this PC or the
@@ -2198,7 +2228,6 @@ function renderServers() {
   let cls = "srv strata", state, extra = [];
   // On the hub this group is the PC it runs jobs on, as that PC last reported it.
   $("sg-pc-l").textContent = hub ? (hub.machine || "No PC set") : "This PC";
-  $("box-gate").hidden = !!hub;                 // strata-gate's turns are on the PC, not the hub
   if (hub && !hub.connected) {
     cls += " down"; state = "not connected";
   } else if (hub && hub.busy) {
@@ -2220,15 +2249,15 @@ function renderServers() {
   }
   if (strataOn && st && st.queued) extra.push(st.queued + " queued");
   if (data.settings && !data.settings.pc) extra.push("queue off");
-  if (state !== lastStrataState) { if (lastStrataState !== null) $("sr").textContent = "Strata: " + state; lastStrataState = state; }
-  box.append(el("div", {class: cls,
+  if (have("strata") && state !== lastStrataState) { if (lastStrataState !== null) $("sr").textContent = "Strata: " + state; lastStrataState = state; }
+  if (have("strata")) box.append(el("div", {class: cls,
       title: "Now: " + [state].concat(extra).join(" · ") + ". " +
         "Strata: the shared local model server on this PC (one model, one answer at a time). " +
         (g ? "Its turns go through strata-gate, so everyone else waits. " : "") + (data.detail || "")},
     el("span", {class: "dot"}), "Strata", el("span", {class: "sep"}), el("span", {class: "state", text: state}),
     extra.length ? el("span", {class: "c", text: extra.join(" · ")}) : null,
     strataOn ? el("span", {class: "sep m"}) : null, strataOn ? el("b", {class: "m", text: shortModel(data.model_id), title: data.model_id}) : null));
-  box.append(el("div", {class: "srv lemon" + (lemonOn ? " on" : ""),
+  if (have("lemonade")) box.append(el("div", {class: "srv lemon" + (lemonOn ? " on" : ""),
       title: "Lemonade: the second local model server, used when the job's best model is one it can load. " +
         (lemonOn ? "Loaded: " + data.model_id : LEMON_WHY[data.lemonade] || "")}, el("span", {class: "dot"}),
     "Lemonade", el("span", {class: "state", text: lemonOn ? "loaded" : (LEMON_STATE[data.lemonade] || "no model")}),
@@ -2237,11 +2266,11 @@ function renderServers() {
   if (nas) {
     const name = (nas.loaded || [])[0], on = !!name && !nas.paused && !nas.off;
     spareBox.append(el("div", {class: "srv lemon" + (on ? " on" : ""),
-        title: "The Ollama box (its own GPU), beside Strata. The queue sends it jobs that the model it already has loaded " +
+        title: "The Ollama box. The queue sends it jobs that the model it already has loaded " +
           "does well (AI Model Lab's scores), one at a time, and never asks it for another model." +
           (nas.paused ? " Paused: ollama-paused is set, so no jobs go there." : "") +
           (nas.off ? " Spare servers (top bar) is off, so no jobs go there." : "") +
-          (name && !(nas.fits || []).length ? " The loaded model has no lab scores, so only jobs with an unclear task go there." : "")},
+          (name && data.scores && !(nas.fits || []).length ? " The loaded model has no lab scores, so only jobs with an unclear task go there." : "")},
       el("span", {class: "dot"}), "Ollama",
       el("span", {class: "state", text:
         nas.loaded == null ? "not answering" :
@@ -2255,13 +2284,19 @@ function renderServers() {
     if (ps.length > PROV_CHIPS_MAX) to.append(providersChip(ps));       // many: one chip with counts, not a wall of them
     else for (const p of ps) to.append(providerChip(p));
   }
-  cloudBox.append(cloudChip());
+  if (cloudSetUp()) cloudBox.append(cloudChip());
+  // Local only means nothing without a cloud to keep jobs from; one that is on always shows.
+  if (!cloudSetUp() && !(data.settings && data.settings.local_only)) $("local-only").hidden = true;
+  $("sg-cloud").hidden = !cloudBox.children.length && $("local-only").hidden;
   $("sg-spare").hidden = !spareBox.children.length && $("spare").hidden;    // nothing spare set up: no group
-  if (data.model_id && !data.loaded_key)
+  if (data.model_id && !data.loaded_key && data.scores)
     box.append(el("div", {class: "srv down", title: "The loaded model is not in the lab data: only jobs with an unclear task run"},
       el("span", {class: "dot"}), "Lab data", el("span", {class: "sep"}),
       el("span", {class: "state", text: "not listed"}),
       el("span", {class: "c", text: "unclear jobs only"})));
+  $("sg-pc").hidden = !box.children.length;
+  $("first-run").hidden = !data.settings || !!data.hub || have("strata") || have("lemonade") || !!data.nas
+    || (data.providers || []).length > 0 || cloudSetUp();
 }
 
 const PROVIDER = {nvidia: "NVIDIA", openrouter: "OpenRouter", codex: "Codex", opencode: "OpenCode"};
@@ -2877,15 +2912,17 @@ function kindOf(r) {
   if (r.kind === "switch" || r.kind === "hold") return "switch";
   return /\(batch(, [^)]*)?\)$/.test(r.who || "") ? "batch" : "relay";
 }
-const KIND_NAME = {batch: "batch job", relay: "other caller (AI Git Bot, other relay clients)", switch: "model switch"};
+const KIND_NAME = {batch: "batch job", relay: "other program", switch: "model switch"};
 function renderGate() {
   const nowBox = $("gate-now"), tl = $("gate-tl"), recent = $("gate-recent");
   nowBox.replaceChildren(); tl.replaceChildren(); recent.replaceChildren();
   const g = data.gate;
+  // Only for someone with Strata and strata-gate, which keeps the turns this box shows. On the hub they are on the PC.
+  $("box-gate").hidden = !!data.hub || !have("strata") || !have("gate");
   $("gate-more").hidden = !g;
-  if (!g) { tl.append(el("p", {class: "side", text: "strata-gate isn't installed here, so turns can't be shown."})); return; }
+  if (!g) { tl.append(el("p", {class: "side", text: "strata-gate isn't answering, so turns can't be shown."})); return; }
   const inLine = g.now.filter(q => q.doing !== "using").length;
-  // Name the recent callers on the folded line, so AI Git Bot and the others show without opening it.
+  // Name the recent callers on the folded line, so other programs show without opening it.
   const last = g.recent.find(r => r.ended), who = [...new Set(g.recent.slice(0, 15).map(r => shortWho(r.who)))].slice(0, 3);
   $("gate-sum").textContent = (inLine ? inLine + " in line · " : "") + (who.length ? "Recent: " + who.join(", ") +
     (last ? " · last " + ago(last.ended) : "") : "Recent turns");
@@ -2935,7 +2972,7 @@ function renderGate() {
   tl.append(strip, el("div", {class: "tl-axis"}, el("span", {text: "60 min ago"}), el("span", {text: "30 min"}), el("span", {text: "now"})));
   const kinds = new Set(hour.map(r => r.outcome === "done" ? kindOf(r) : "fail"));
   for (const q of holding) kinds.add(kindOf(q));
-  const LEG = [["batch", "batch job"], ["relay", "AI Git Bot, other relay clients"], ["switch", "model switch"], ["fail", "failed or gave up"]];
+  const LEG = [["batch", "batch job"], ["relay", "other programs"], ["switch", "model switch"], ["fail", "failed or gave up"]];
   const leg = el("ul", {class: "legend"});
   for (const [k, label] of LEG) if (kinds.has(k)) leg.append(el("li", {}, el("span", {class: "kd k-" + k}), label));
   if (holding.length) leg.append(el("li", {}, el("span", {class: "kd k-" + kindOf(holding[0]) + " holds"}), "striped: still running"));
@@ -2985,6 +3022,14 @@ function renderLimits() {
   }
   const spares = spareServers();          // the row appears once there is a spare: the Ollama box, or a server added on this PC or the network
   $("lim-spare").hidden = $("lim-spare-l").hidden = !spares.length && !data.nas;
+  // Rows for places that aren't set up here are left out: this PC's own servers (with the rows about them), the cloud.
+  const pcNames = (have("strata") ? ["Strata"] : []).concat(have("lemonade") ? ["Lemonade"] : []);
+  const onPC = pcNames.length > 0 || spares.some(p => /^https?:\/\/(localhost|127\.|\[::1\])/.test(p.base_url || ""));
+  $("lim-pc-n").textContent = pcNames.join(", ");
+  const row = (id, on) => { $(id).hidden = !on; document.querySelector('label[for="' + id + '"]').hidden = !on; };
+  row("lim-pc", onPC); row("lim-lpc", pcNames.length > 0 && cloudSetUp());
+  row("lim-look", pcNames.length > 0); row("lim-redo", pcNames.length > 0);
+  row("lim-cloud", cloudSetUp()); row("lim-wait", cloudSetUp()); $("cloud-more").hidden = !cloudSetUp();
   const spareNames = (data.nas ? ["Ollama box"] : []).concat(spares.map(p => p.name)), spareN = $("lim-spare-n");
   spareN.textContent = spareNames.slice(0, 2).join(", ") + (spareNames.length > 2 ? " …" : "");
   if (spareNames.length > 2) spareN.dataset.tip = spareNames.join(", ");   // the full list, since the label stops after two
@@ -3055,7 +3100,7 @@ function renderSide() {
   const anyWaiting = Object.keys(data.per_model).length > 0;
   $("wpm-box").hidden = !anyWaiting;
   const wtip = "Waiting jobs that need a model other than the loaded one. " + (data.batch_rule ? data.batch_rule + " " : "") +
-    "The queue switches only for its own batched Lemonade turn; for another Strata model, a chat can switch with strata-pilot's switch_model.";
+    "The queue switches only for its own batched Lemonade turn; switch to another Strata model yourself.";
   $("wpm-info").dataset.tip = wtip; $("wpm-info").setAttribute("aria-label", "About Waiting per model: " + wtip);
   const mk = data.marks || [];
   $("marks-box").hidden = !mk.length;
@@ -4001,7 +4046,7 @@ function renderLemonReady() {
   if (lr && !failed) parts.push(el("h2", {text: lr.count + (lr.count === 1 ? " job does" : " jobs do") + " best on Lemonade"}),
     el("p", {text: "AI Model Lab scores " + lr.load_name + " highest for " + (lr.count === 1 ? "it" : "them") + ". Only one model runs at a time, " +
       "so the queue switches to Lemonade for a short turn when " + rule.batch_min + " or more such jobs wait and Strata has been idle " +
-      rule.idle_s + " s. Strata and AI Git Bot wait during a turn (at most " + Math.round(rule.max_s / 60) + " min). " +
+      rule.idle_s + " s. Strata waits during a turn (at most " + Math.round(rule.max_s / 60) + " min). " +
       (nextAt > data.now ? "No new turn before " + clock(nextAt).replace(/^at /, "") + ". " : "") +
       (lr.strata_can ? "Jobs that don't get a turn within " + rule.collect_s + " s run on Strata." : "")}));
   if (lt.model && !failed) {
@@ -4035,11 +4080,11 @@ const FAQ = [
   ["How do I send a job to the queue?", "From a chat (Claude Code, OMP, OpenCode), with the model-router MCP tool submit, then result to read the answer. From a terminal: model-router batch submit \"…\"."],
   ["How do I mark an answer?", "Open a finished job and use Mark this answer: 1 (useless) to 10 (used as it was), with a reason if you like. It's the same mark a chat gives with rate, and a new one replaces the old. Marks decide which helper model gets which kind of job."],
   ["How do I send someone to one job?", "Open the job and press Copy link next to its id. The link opens the page with that job open, for as long as the job is kept."],
-  ["Where does my job run?", "On Strata, the shared local model server, or on Lemonade, a second local server, whichever has a model good enough for the task. Lemonade runs only while Strata has no model, so when several jobs do best on a Lemonade model, the queue takes a short turn: Strata and AI Git Bot wait (at most 10 min), then Strata comes back."],
+  ["Where does my job run?", "On a server you added (LM Studio, Ollama and the like), or on Strata, the shared local model server, or Lemonade, a second one, if you have them: whichever has a model good enough for the task. Lemonade runs only while Strata has no model, so when several jobs do best on a Lemonade model, the queue takes a short turn: Strata waits (at most 10 min), then Strata comes back."],
   ["Why did my job run on Lemonade instead of Strata?", "AI Model Lab scored a Lemonade model best for its task, and enough such jobs were waiting while Strata was idle, so the queue switched to Lemonade for a short turn. Strata came back right after."],
-  ["Why is my job waiting?", "Strata answers one request at a time and everyone takes turns: batch jobs, AI Git Bot reviews, other relay clients and model switches. The header shows who is using it; a job may also wait for a model that isn't loaded."],
+  ["Why is my job waiting?", "Strata answers one request at a time and everyone takes turns: batch jobs, other programs and model switches. The header shows who is using it; a job may also wait for a model that isn't loaded."],
   ["When does a job go to the cloud?", "Only if it was submitted with cloud_ok, and no local model fits it or it has waited as long as the Settings page says (5 minutes unless you change it). Its prompt and files then leave this PC, and the cloud models are tried in the order of the cloud chain on the Settings page."],
-  ["Why was my job refused?", "Some tasks are turned away on purpose. Code reviews are refused because local models found at most 3 of 10 real bugs in testing; ask Claude for reviews."],
+  ["Why was my job refused?", "Some tasks are turned away on purpose. Code reviews are refused because local models found at most 3 of 10 real bugs in testing; send them with cloud_ok, or ask a strong cloud model."],
   ["How do I carry work on from a job?", "After a job finishes, the same model writes a handoff note. Submit the follow-up with continue_from set to that job's id, once the id has come back; it then waits for the job and runs with its note and answer first."],
   ["What happens when a job fails?", "It retries with back-off. A job that still fails, or waits too long, shows as failed or expired. You can run it again, cancel it, or move waiting jobs from this page."],
   ["How long are jobs kept?", "24 hours, or 7 days with a handoff note or as part of a chain. The stats keep only numbers for every job, never the prompt or answer."],
