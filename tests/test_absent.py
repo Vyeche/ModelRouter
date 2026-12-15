@@ -160,6 +160,21 @@ class Absent(unittest.TestCase):
             with mock.patch.object(mr, "ollama_ctx", return_value=room):
                 self.assertEqual(bq.runnable_on_ollama(job, ["llama3:8b"], bq._policy()), name, room)
 
+    def test_the_ollama_box_is_asked_once_for_many_jobs(self):
+        asked, now = [], [1000.0]
+
+        def get(url, timeout=3):
+            asked.append(url)
+            if len(asked) > 2:
+                raise OSError("silent")
+            return {"models": [{"name": "llama3:8b", "context_length": 4096}]}
+        with mock.patch.object(mr, "_get", get), mock.patch.object(mr, "_ollama_ps", {"at": 0.0, "url": None, "models": []}), \
+                mock.patch.object(mr.time, "monotonic", lambda: now[0]):
+            for later, n, ctx in ((0, 1, 4096), (11, 2, 4096), (11, 3, None)):       # a pass longer than 10 s, then a silent box
+                now[0] += later
+                self.assertEqual([mr.ollama_ctx("llama3:8b") for _ in range(5)], [ctx] * 5)
+                self.assertEqual(len(asked), n)
+
     def test_an_ollama_added_as_a_server_is_not_also_the_ollama_box(self):
         policy = {"ollama": {"enabled": True, "url": "http://127.0.0.1:11434"}}
         saved = [{"id": "o", "name": "Ollama", "base_url": "http://localhost:11434/v1"}]

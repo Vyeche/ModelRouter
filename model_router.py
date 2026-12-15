@@ -311,7 +311,7 @@ def ollama_loaded(timeout=3):
         models = _get(url + "/api/ps", timeout).get("models") or []
         names = [m.get("name") or m.get("model") for m in models]
     except Exception:
-        _ollama_ps["at"] = 0.0
+        _ollama_ps.update(at=time.monotonic(), url=url, models=[])       # silent: not asked again for every job either
         return None
     _ollama_ps.update(at=time.monotonic(), url=url, models=models)
     return names
@@ -320,8 +320,9 @@ def ollama_loaded(timeout=3):
 def ollama_ctx(name, timeout=3):
     """The context (tokens) the Ollama box loaded this model with, or None when it doesn't say."""
     try:
-        fresh = _ollama_ps["url"] == OLLAMA and _ollama_ps["at"] and time.monotonic() - _ollama_ps["at"] < 10
-        for m in _ollama_ps["models"] if fresh else _get(OLLAMA + "/api/ps", timeout).get("models") or []:
+        if _ollama_ps["url"] != OLLAMA or time.monotonic() - _ollama_ps["at"] >= 10:
+            ollama_loaded(timeout)
+        for m in _ollama_ps["models"] if _ollama_ps["url"] == OLLAMA else []:
             if name in (m.get("name"), m.get("model")) and isinstance(m.get("context_length"), int):
                 return m["context_length"] or None
     except Exception:

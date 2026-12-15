@@ -230,6 +230,24 @@ class LoadedModels(unittest.TestCase):
             dashboard.provider_action({"action": "ollama", "url": "http://192.168.1.51:11434"})
             self.assertEqual((dashboard._seen_up, dashboard._nas), ({}, {"t": 0, "v": None, "ok": None, "url": None}))
 
+    def test_undo_and_a_change_by_hand_start_a_new_record_too(self):
+        old, new, entry = "http://192.168.1.50:11434", "http://192.168.1.51:11434", {
+            "id": "h", "kind": "address", "key": "ollama", "undoable": True, "what": "Ollama box's address", "before": None, "after": "x"}
+        for undo in (True, False):
+            with mock.patch.object(dashboard, "_seen_up", {"ollama": [(1, True)]}), mock.patch.object(dashboard.mr, "OLLAMA", new), \
+                    mock.patch.object(dashboard, "_nas", {"t": 9e12, "v": ["m"], "ok": 9, "url": old}), \
+                    mock.patch.object(dashboard.mr, "ollama_loaded", lambda timeout=2: None), \
+                    mock.patch.object(prov, "set_builtin_url"), mock.patch.object(dashboard.bq, "history_entry", lambda i: entry), \
+                    mock.patch.object(dashboard.bq, "set_up_here", lambda *a: {"ollama": True}), \
+                    mock.patch.object(dashboard.bq, "ollama_settings", lambda p: {"enabled": True}), \
+                    mock.patch.object(dashboard.mr, "refresh_config"), \
+                    mock.patch.object(dashboard.bq, "record_setting"), mock.patch.object(dashboard.bq, "notify"):
+                if undo:
+                    dashboard.undo_change("h")
+                else:
+                    self.assertIsNone(dashboard.nas_state({})["loaded"])
+                self.assertEqual((dashboard._seen_up, dashboard._nas["v"], dashboard._nas["ok"]), ({}, None, None), undo)
+
     def test_an_ollama_answer_from_the_old_address_is_never_kept_for_the_new_one(self):
         old, new = "http://192.168.1.50:11434", "http://192.168.1.51:11434"
         mr, asked = dashboard.mr, []
