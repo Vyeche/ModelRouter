@@ -251,18 +251,39 @@ class LoadedModels(unittest.TestCase):
     def test_a_slow_caller_never_clears_what_is_known_about_the_new_address(self):
         old, new = "http://192.168.1.50:11434", "http://192.168.1.51:11434"
         known = {"t": 9e12, "v": ["m"], "ok": 9, "url": new}
-        with mock.patch.object(dashboard, "_seen_up", {"ollama": [(1, True)]}), \
+        with mock.patch.object(dashboard, "_seen_up", {"ollama": [(1, True)]}), mock.patch.object(dashboard.mr, "OLLAMA", new), \
                 mock.patch.object(dashboard, "_nas", dict(known)):
-            dashboard._forget_ollama(unless=new)                 # two callers saw the old address; this is the slower one
+            dashboard._forget_ollama(if_moved=True)              # a caller that began while the address was still the old one
             self.assertEqual((dashboard._seen_up, dashboard._nas), ({"ollama": [(1, True)]}, known))
-        with mock.patch.object(dashboard, "_seen_up", {"ollama": [(1, True)]}), \
+        with mock.patch.object(dashboard, "_seen_up", {"ollama": [(1, True)]}), mock.patch.object(dashboard.mr, "OLLAMA", old), \
                 mock.patch.object(dashboard, "_nas", dict(known)):
-            dashboard._forget_ollama(unless=old)
+            dashboard._forget_ollama(if_moved=True)              # the address really is another one now
             self.assertEqual((dashboard._seen_up, dashboard._nas), ({}, {"t": 0, "v": None, "ok": None, "url": None}))
-        with mock.patch.object(dashboard, "_seen_up", {"ollama": [(1, True)]}), \
+        with mock.patch.object(dashboard, "_seen_up", {"ollama": [(1, True)]}), mock.patch.object(dashboard.mr, "OLLAMA", new), \
                 mock.patch.object(dashboard, "_nas", {"t": 0, "v": None}):
-            dashboard._forget_ollama(unless=new)
+            dashboard._forget_ollama(if_moved=True)
             self.assertEqual(dashboard._seen_up, {"ollama": [(1, True)]})
+
+    def test_a_request_that_began_before_the_address_changed_clears_nothing(self):
+        old, new = "http://192.168.1.50:11434", "http://192.168.1.51:11434"
+        mr, forget, calls = dashboard.mr, dashboard._forget_ollama, []
+
+        def late(**kw):                  # while this request was on its way, another one moved to the new address and asked it
+            mr.OLLAMA = new
+            dashboard._nas.update(t=9e12, v=["m"], ok=9, url=new)
+            dashboard._seen_up["ollama"] = [(9, True)]
+            calls.append(kw)
+            return forget(**kw)
+        with mock.patch.object(mr, "OLLAMA", old), mock.patch.object(dashboard, "_forget_ollama", late), \
+                mock.patch.object(dashboard, "_nas", {"t": 9e12, "v": [], "ok": 1, "url": old}), \
+                mock.patch.object(dashboard, "_seen_up", {"ollama": [(1, True)]}), \
+                mock.patch.object(mr, "ollama_loaded", lambda timeout=2: self.fail("asked again")), \
+                mock.patch.object(mr, "loaded_key", lambda n, p: None), \
+                mock.patch.object(dashboard.bq, "set_up_here", lambda *a: {"ollama": True}), \
+                mock.patch.object(dashboard.bq, "ollama_settings", lambda p: {"enabled": True}):
+            got = dashboard.nas_state({})
+            self.assertEqual((calls, got["loaded"], got["url"]), ([{"if_moved": True}], ["m"], new))
+            self.assertEqual((dashboard._seen_up, dashboard._nas["ok"]), ({"ollama": [(9, True)]}, 9))
         with mock.patch.object(dashboard.mr, "OLLAMA", new), \
                 mock.patch.object(dashboard.mr, "ollama_loaded", lambda timeout=2: ["m"]), \
                 mock.patch.object(dashboard.bq, "set_up_here", lambda *a: {"ollama": True}), \
