@@ -119,6 +119,27 @@ class LastHour(Clean):
         self.assertEqual(asked, ["a", "a"])
         c = dashboard.server_cards([tab("prov:a")], {}, None, ps, [], now=NOW)[0]
         self.assertEqual((c["up"][28], c["up"][29], len(c["up"]), c["seen"]), (True, False, 30, NOW - 200))
+        with mock.patch.object(dashboard.prov, "providers", return_value=[dict(LM, id="a", on=False)]), \
+                mock.patch.object(dashboard, "nas_state", return_value=None):
+            dashboard.look_at_servers(NOW)                                   # switched off: its record goes
+        self.assertIsNone(dashboard.server_cards([tab("prov:a")], {}, None, ps, [], now=NOW)[0]["up"])
+
+    def test_a_silent_server_never_delays_this_machines_readings(self):
+        stop, answer, looks = threading.Event(), threading.Event(), []
+
+        def look():
+            looks.append(1)
+            if len(looks) == 4:
+                stop.set()
+        asked = []
+        with mock.patch.object(dashboard, "LOOK_S", .01), mock.patch.object(dashboard, "look_at_pc", look), \
+                mock.patch.object(dashboard, "look_at_servers", side_effect=lambda: (asked.append(1), answer.wait(30))):
+            t = threading.Thread(target=dashboard._watch, args=(stop,))
+            t.start()
+            t.join(20)
+            self.assertFalse(t.is_alive())
+            answer.set()
+        self.assertEqual((len(looks), len(asked)), (4, 1))               # and it isn't asked again while it is being asked
 
     def test_one_failing_look_never_stops_the_recorder(self):
         stop, looks = threading.Event(), []

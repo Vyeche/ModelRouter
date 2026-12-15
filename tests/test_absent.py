@@ -88,6 +88,13 @@ class Absent(unittest.TestCase):
 
     # ---------------------------------------------------------- jobs
 
+    def test_a_job_with_a_file_is_not_started_on_a_strata_without_its_gate(self):
+        notes = [{"name": "notes.txt", "text": "tea is nice\n" * 30}]
+        self.live = {"server": "strata", "model_id": "some-model", "busy": False, "detail": "", "lemonade": "not checked"}
+        j = bq.submit("Summarise these notes.", "unit", description="d", copies=notes)      # Strata answers, but has no gate
+        self.assertEqual(j["status"], "failed")
+        self.assertIn("strata-gate, which isn't installed here", j["error"])
+
     def test_no_job_waits_for_a_server_that_is_not_here(self):
         for task in (None, "chat", "code", "reasoning", "long", "agent"):
             j = self.send(task=task)
@@ -96,6 +103,10 @@ class Absent(unittest.TestCase):
         j = self.send(task="code", cloud_ok=True)
         self.assertEqual(j["status"], "failed")
         self.assertIn("no cloud model is set up", j["error"])
+        notes = [{"name": "notes.txt", "text": "tea is nice\n" * 30}]
+        j = bq.submit("Summarise these notes.", "unit", description="d", copies=notes)      # a kind it can't tell
+        self.assertEqual((j["status"], j["task"], j["fits"]), ("failed", None, {}))
+        self.assertIn("can run this text job", j["error"])
         with self.assertRaisesRegex(ValueError, "Strata, which isn't set up here"):
             self.send(tools="web")
 

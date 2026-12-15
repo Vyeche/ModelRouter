@@ -414,6 +414,21 @@ class Providers(unittest.TestCase):
         self.assertEqual(e.exception.ctx, 8192)                                # only the size it named
         base = f"http://127.0.0.1:{self.srv.server_port}"
         self.assertEqual(prov.loaded_context({"base_url": base + "/v1"}), {"a-model": 8192})       # loaded ones only
+        # The wrong port, where something else answers (SSH, say): said plainly, never a crash.
+        with socket.create_server(("127.0.0.1", 0)) as odd:
+            def answer():
+                for _ in range(4):
+                    c, _addr = odd.accept()
+                    with c:
+                        c.recv(65536)
+                        c.sendall(b"SSH-2.0-OpenSSH\r\n")
+            threading.Thread(target=answer, daemon=True).start()
+            p = {"base_url": f"http://127.0.0.1:{odd.getsockname()[1]}/v1"}
+            self.assertEqual((prov.loaded_models(p), prov.loaded_context(p)), (None, None))
+            self.assertEqual(prov.check(p["base_url"]), (False, [], prov.NOT_WEB))
+            with self.assertRaises(RuntimeError) as e:
+                prov.chat(p, "m", [{"role": "user", "content": "x"}], 50, timeout=10)
+            self.assertEqual(str(e.exception), prov.NOT_WEB)
         # A server that answers in one piece anyway: read as before.
         p = {"base_url": f"http://127.0.0.1:{self.srv.server_port}/v1"}
         out = prov.chat(p, "m", [{"role": "user", "content": "hi"}], 50, timeout=10, on_progress=lambda *a: seen.append(a))

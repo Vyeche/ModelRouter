@@ -482,7 +482,7 @@ The GIF and all three screenshots use demo data.
   localhost) shares this PC's lane, so it runs only while that lane is free. Local only doesn't block it: it is on
   your own network. If it doesn't answer, the job goes back to waiting and only that server pauses for the job:
   the other added servers may take it at once. After 3 failures within one job chain (a split job's parts and join,
-  a follow-up chain, a two-model job), the whole chain skips that server for good; other jobs still try it. If its
+  a follow-up chain, a two-model job), that server rests for the chain for 30 minutes before its next try; other jobs still try it. If its
   model answers with nothing (a thinking model can use the whole budget on thinking), a job that one of this PC's
   or the Ollama box's models fits goes back to them instead of failing, and no added server gets it again. A job that doesn't ask to think asks the
   server to turn thinking off (`enable_thinking: false`, where its template allows it). The reply is streamed, so the
