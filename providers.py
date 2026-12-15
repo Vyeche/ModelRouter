@@ -385,10 +385,10 @@ def _refusal(text):
 _N_CTX = re.compile(r'n_ctx\W{1,4}(\d{3,8})|context size \((\d{3,8}) tokens\)')
 
 
-def loaded_context(p, timeout=4):
-    """{model id: tokens}: the context window each model is loaded with right now, for a server that says so
-    (LM Studio's own /api/v0/models). {} when it doesn't say, None when it can't be reached. Read-only; same
-    address rules as chat; never a redirect; at most 1 MB read."""
+def _own_models(p, timeout):
+    """LM Studio's own list of models (/api/v0/models), which says what is loaded: its entries, {} for a server that
+    has no such list, None when it can't be reached. Read-only; same address rules as chat; never a redirect; at most
+    1 MB read."""
     try:
         kind = kind_of(p["base_url"])
         u = urllib.parse.urlsplit(p["base_url"])
@@ -403,11 +403,29 @@ def loaded_context(p, timeout=4):
         return None
     except ValueError:
         return {}
+    items = d.get("data") if isinstance(d, dict) else None
+    return [m for m in items if isinstance(m, dict) and isinstance(m.get("id"), str)] if isinstance(items, list) else {}
+
+
+def loaded_models(p, timeout=4):
+    """The models this server has in memory right now (all of them, also ones the queue doesn't use), or None when it
+    doesn't say. Only reads: it never loads or unloads anything."""
+    items = _own_models(p, timeout)
+    if not isinstance(items, list) or not any("state" in m for m in items):
+        return None
+    return [m["id"] for m in items if m.get("state") == "loaded" and MODEL.fullmatch(m["id"])][:20]
+
+
+def loaded_context(p, timeout=4):
+    """{model id: tokens}: the context window each model is loaded with right now, for a server that says so
+    (LM Studio). {} when it doesn't say, None when it can't be reached."""
+    items = _own_models(p, timeout)
+    if items is None:
+        return None
     out = {}
-    for m in (d.get("data") if isinstance(d, dict) and isinstance(d.get("data"), list) else []):
-        n = m.get("loaded_context_length") if isinstance(m, dict) else None
-        if isinstance(n, int) and not isinstance(n, bool) and n > 0 and isinstance(m.get("id"), str) \
-                and m.get("state") == "loaded":
+    for m in items or []:
+        n = m.get("loaded_context_length")
+        if isinstance(n, int) and not isinstance(n, bool) and n > 0 and m.get("state") == "loaded":
             out[m["id"]] = n
     return out
 

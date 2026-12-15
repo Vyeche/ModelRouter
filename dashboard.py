@@ -18,6 +18,7 @@ Actions: cancel, move a waiting job (run next, up, down) and run a finished job 
 Standard library only.
 """
 import argparse
+import collections
 import contextlib
 import hmac
 import datetime
@@ -102,14 +103,78 @@ _pstat = {}            # provider id -> {"ok", "why", "models", "when", "ok_when
 #                        that answered, for the Servers page), kept in memory
 _pstat_lock = threading.Lock()
 PROVIDER_CHECK_S = 60
+ASK_LOADED_S = 3600            # a server that doesn't say what it has loaded is asked again this much later
 
 
 def _check_provider(p):
     ok, ids, why = prov.check(p["base_url"], p.get("api_key"), 5)
+    old, now = _pstat.get(p["id"]) or {}, time.time()
+    silent, loaded = old.get("silent") or 0, None
+    if ok and prov.kind_of(p["base_url"]) == "local" and now - silent > ASK_LOADED_S:
+        loaded = prov.loaded_models(p)
+        silent = now if loaded is None else 0
     with _pstat_lock:
         now = time.time()
-        _pstat[p["id"]] = {"ok": ok, "why": why, "models": ids, "when": now,
+        _pstat[p["id"]] = {"ok": ok, "why": why, "models": ids, "when": now, "loaded": loaded, "silent": silent,
                            "ok_when": now if ok else (_pstat.get(p["id"]) or {}).get("ok_when")}
+
+
+# ---- the last hour, for the Servers page: kept in memory only, so it starts empty each time the dashboard starts
+LOOK_S, ASK_S = 60, 120        # this machine's readings once a minute; whether each server answers, every other minute
+_seen_pc = collections.deque(maxlen=80)          # (when, {"cpu", "mem", "vram", "gpu"}), in percent
+_seen_up = {}                                                # tab id -> deque of (when, answered)
+_seen_lock = threading.Lock()
+_cpu_minute = {"t": None}
+
+
+def _percent(stats):
+    """pc_stats as four shares; a machine with several cards shows its largest one. What can't be read is None."""
+    card = max(stats.get("gpus") or [], key=lambda g: g["total"], default=None)
+    mt, ma = stats.get("mem_total"), stats.get("mem_avail")
+    return {"cpu": stats.get("cpu"), "mem": round(100 * (mt - ma) / mt, 1) if mt and ma is not None else None,
+            "vram": round(100 * card["used"] / card["total"], 1) if card else None, "gpu": card["busy"] if card else None}
+
+
+def look_at_pc(now=None):
+    got = _percent(pc_stats(_cpu_minute))
+    with _seen_lock:
+        _seen_pc.append((now or time.time(), got))
+
+
+def look_at_servers(now=None):
+    """Ask each added server that is switched on, and the Ollama box, whether it answers. Reads only, loads nothing."""
+    now, answers = now or time.time(), {}
+    for p in prov.providers():
+        if p.get("on") and prov.kind_of(p["base_url"]) == "local":
+            _check_provider(p)
+            answers["prov:" + p["id"]] = bool((_pstat.get(p["id"]) or {}).get("ok"))
+    nas = nas_state(bq._policy())
+    if nas:
+        answers["ollama"] = nas.get("loaded") is not None
+    with _seen_lock:
+        for key, ok in answers.items():
+            _seen_up.setdefault(key, collections.deque(maxlen=40)).append((now, ok))
+
+
+def _watch(stop=None):
+    """The recorder: one quiet thread, started with the dashboard."""
+    stop, n = stop or threading.Event(), 0
+    while not stop.is_set():
+        _safe(look_at_pc, None)
+        if n % (ASK_S // LOOK_S) == 0:
+            _safe(look_at_servers, None)
+        n += 1
+        stop.wait(LOOK_S * .95)          # a little faster than the minutes they fill, so none is missed
+
+
+def _slots(seen, now, step):
+    """The last hour cut into slots, oldest first: the newest value in each, None where nothing was recorded."""
+    out = [None] * (3600 // step)
+    for when, value in seen:
+        i = len(out) - 1 - int((now - when) // step)
+        if 0 <= i < len(out):
+            out[i] = value
+    return out
 
 
 def provider_list():
@@ -504,12 +569,13 @@ def gpu_stats(root="/sys/class/drm"):
     return out
 
 
-def pc_stats():
+def pc_stats(last=None):
     """This PC's memory, CPU use and pressure (Linux /proc; anything missing is None). CPU use is measured between
-    two calls (the page asks every 4 s). Pressure is the kernel's PSI 'some' avg10: the share of the last 10 s in
+    two calls with the same last (the page asks every 4 s). Pressure is the kernel's PSI 'some' avg10: the share of the last 10 s in
     which some task waited for CPU or memory."""
     out = {"mem_total": None, "mem_avail": None, "swap_total": None, "swap_free": None, "cpu": None,
            "cpus": os.cpu_count(), "load": None, "cpu_pressure": None, "mem_pressure": None}
+    memo = _cpu_last if last is None else last
     with contextlib.suppress(OSError, ValueError):
         with open("/proc/meminfo") as f:
             mi = {ln.split(":")[0]: int(ln.split()[1]) * 1024 for ln in f if ln.split()[1:2]}
@@ -522,10 +588,10 @@ def pc_stats():
         with open("/proc/stat") as f:
             v = [int(x) for x in f.readline().split()[1:]]
         idle, total = v[3] + (v[4] if len(v) > 4 else 0), sum(v)
-        last = _cpu_last["t"]
+        last = memo["t"]
         if last and total > last[1]:
             out["cpu"] = round(100 * (1 - (idle - last[0]) / (total - last[1])), 1)
-        _cpu_last["t"] = (idle, total)
+        memo["t"] = (idle, total)
     out["gpus"] = gpu_stats()
     for k, path in (("cpu_pressure", "/proc/pressure/cpu"), ("mem_pressure", "/proc/pressure/memory")):
         with contextlib.suppress(OSError, ValueError, IndexError):
@@ -844,6 +910,62 @@ def activity(jobs, st, have, providers, nas, settings, gate=None, maint=None, cl
     return out
 
 
+def server_cards(tabs, st, nas, providers, jobs, offered=(), home="", now=None):
+    """The Servers page: one card for each server the Activity box knows (not the cloud), with its light and state, the
+    model the queue uses, the others it has, its jobs in each of the last 24 hours and whether it answered in the last
+    one. loaded says whether the model is in memory now; None when the server doesn't say."""
+    now = now or time.time()
+    known = {"prov:" + p["id"]: p for p in list(providers) + list(offered)}
+    ran = {}
+    for j in jobs:
+        if j.get("finished") and j.get("status") in ("done", "failed") and 0 <= now - j["finished"] < 86400:
+            ran.setdefault(_lane_of(j), []).append(j)
+    cards = []
+    for t in tabs:
+        key = t["id"]
+        if key == "cloud":
+            continue
+        day, failed = [0] * 24, [0] * 24
+        for j in ran.get(key) or []:
+            (day if j["status"] == "done" else failed)[23 - int((now - j["finished"]) // 3600)] += 1
+        c = {"id": key, "name": t["name"], "light": t["light"], "state": t["state"], "now": t["now"], "day": day, "failed": failed,
+             "model": None, "loaded": None, "others": [], "where": home or "this PC", "why": "", "seen": None, "up": None}
+        if key in ("strata", "lemonade"):
+            c["model"] = st.get("model_id") if st.get("server") == key else None
+            c["loaded"] = True if c["model"] else False
+        elif key == "ollama":
+            have = (nas or {}).get("loaded") or []
+            c.update(name="Ollama box", model=have[0] if have else None, others=have[1:], loaded=bool(have), where=_host(mr.OLLAMA),
+                     seen=_nas.get("ok"))
+        else:
+            p = known.get(key) or {}
+            with _pstat_lock:
+                seen = {} if p.get("machine") else dict(_pstat.get(p.get("id")) or {})
+            use, mem = list(p.get("models") or []), seen.get("loaded") if seen.get("ok") else None
+            c.update(model=next((m for m in use if m in (mem or [])), use[0] if use else None),
+                     why=seen.get("why") or "" if p.get("status") is False else "", seen=seen.get("ok_when"),
+                     where=p.get("machine") or ("this PC" if prov.on_this_pc(p.get("base_url") or "") else
+                                                urllib.parse.urlsplit(p.get("base_url") or "").hostname or ""))
+            c["loaded"] = None if mem is None else c["model"] in mem
+            c["others"] = [dict(name=m, loaded=None if mem is None else m in mem, used=m in use)
+                           for m in dict.fromkeys(use + (mem or []) + list(p.get("found") or [])) if m != c["model"]][:60]
+        if key == "ollama":
+            c["others"] = [{"name": m, "loaded": True, "used": True} for m in c["others"]]
+        with _seen_lock:
+            if key in _seen_up:
+                c["up"] = _slots(_seen_up[key], now, ASK_S)
+                c["seen"] = max([c["seen"] or 0] + [when for when, ok in _seen_up[key] if ok]) or None
+        cards.append(c)
+    return cards
+
+
+def last_hour(now=None):
+    """This machine's readings for the Servers page: one value a minute for each, None where nothing was recorded."""
+    with _seen_lock:
+        rows = _slots(_seen_pc, now or time.time(), LOOK_S)
+    return {k: [r.get(k) if r else None for r in rows] for k in ("cpu", "mem", "vram", "gpu")}
+
+
 def _mark_of(job):
     """A job's mark for its row: the score and the fixed reason words, never free text."""
     r = job.get("rating") if isinstance(job.get("rating"), dict) else {}
@@ -940,10 +1062,12 @@ def state():
         "strata": strata_detail() if not hub and st.get("server") in (None, "strata") else None,
         "detail": st.get("detail"),
         "gate": (turns := None if hub else gate_state()),
-        "activity": _safe(lambda: activity(jobs, st, have, provs, nas, bq.queue_settings(),
+        "activity": (tabs := _safe(lambda: activity(jobs, st, have, provs, nas, bq.queue_settings(),
                                            turns or ({"now": [{"doing": "using"}]} if hub and hub["busy"] else None), maint,
                                            away=bool(hub and not hub["connected"]),
-                                           cloud=bool(bq.known_cloud_models(policy)), offered=_offered(hub)), []),
+                                           cloud=bool(bq.known_cloud_models(policy)), offered=_offered(hub)), [])),
+        "servers": _safe(lambda: server_cards(tabs, st, nas, provs, jobs, _offered(hub), (hub or {}).get("machine") or ""), []),
+        "last_hour": _safe(last_hour, None),
         "maintenance": maint if maint or have["strata"] else None,      # None: no Strata here to rest
         "hub": {k: hub[k] for k in ("machine", "connected", "busy")} if hub else None,
         "per_model": per_model,
@@ -1137,6 +1261,7 @@ def serve_hub(port):
     srv = make_server(bind, port, [], False, tok, public=hosts)
     import hub                              # its watcher: exit when any code changes, and the container restarts
     threading.Thread(target=hub._restart_on_change, daemon=True).start()
+    threading.Thread(target=_watch, daemon=True).start()
     print(f"Hub dashboard on {bind}:{port} for {', '.join(hosts)} (sign in with the token in its token file)",
           flush=True)
     try:
@@ -1183,6 +1308,7 @@ def serve(port=PORT, local_only=False):
     if hub_on():
         return serve_hub(port)
     tok = token()
+    threading.Thread(target=_watch, daemon=True).start()
     servers = [make_server("127.0.0.1", port, ["127.0.0.1", "localhost"], True, tok)]
     lock = threading.Lock()                          # the late tailnet listener joins the list from its thread
     print(f"Batch dashboard on http://127.0.0.1:{port} (no sign-in on this PC)", flush=True)
@@ -1794,12 +1920,38 @@ pre .nh.first { margin-top: 0; }
 .notice .n-head .t { color: var(--muted); font-size: .8rem; white-space: nowrap; }
 .notice .n-model { color: var(--faint); font-size: .78rem; overflow-wrap: anywhere; }
 .notice .n-detail { color: var(--muted); font-size: .84rem; overflow-wrap: anywhere; }
-.srvlist .notice { border-color: var(--line); }
-.srvlist .notice.up { border-color: var(--ok-line); }
-.srvlist .notice.gone { border-color: var(--bad-line); }
-.srvlist .hosts { list-style: none; margin: 4px 0 0; padding: 0; display: grid; gap: 6px; }
-.srvlist .hosts li { display: grid; gap: 2px; font-size: .86rem; }
-.srvlist .hosts .m { color: var(--faint); font-size: .78rem; overflow-wrap: anywhere; }
+/* The Servers page: big lights and numbers, then charts; two servers to a row. */
+.sv-top { margin-bottom: 14px; } .sv-top .val { font-size: 1.9rem; } .sv-top .val small { margin-left: 6px; font-size: .95rem; font-weight: 500; letter-spacing: 0; color: var(--muted); }
+.sv-top .kpi { padding-bottom: 14px; }
+.sv-pc, .sv-card { padding: 18px 20px; } .sv-pc { margin-bottom: 14px; }
+.sv-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; margin-bottom: 14px; } .sv-grid:empty { display: none; } .sv-grid > :last-child:nth-child(odd) { grid-column: 1 / -1; }
+.sv-card { display: flex; flex-direction: column; min-width: 0; transition: border-color .4s ease-out; }
+.sv-card.ready { border-color: var(--ok-line); } .sv-card.work { border-color: rgba(230,126,0,.6); } .sv-card.down { border-color: var(--bad-line); }
+.sv-head { display: flex; align-items: center; gap: 14px; min-width: 0; } .sv-head h3 { margin: 0; font-size: 1.2rem; font-weight: 600; letter-spacing: -.01em; overflow-wrap: anywhere; }
+.sv-state { margin-left: auto; font-size: 1rem; font-weight: 600; color: var(--muted); text-align: right; font-variant-numeric: tabular-nums; }
+.ready .sv-state { color: var(--ok); } .work .sv-state { color: var(--accent-text); } .down .sv-state { color: var(--bad-text); }
+.lamp.big { width: 17px; height: 17px; } .lamp.big.ready { box-shadow: 0 0 0 3px var(--ok-soft), 0 0 14px rgba(108,199,136,.4); }
+.lamp.big.work { box-shadow: 0 0 0 3px var(--accent-soft), 0 0 14px rgba(230,126,0,.5); } .lamp.big.down { border-radius: 3px; box-shadow: 0 0 0 3px var(--bad-soft), 0 0 14px rgba(240,122,110,.4); }
+.sv-model { margin: 10px 0 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 14px; min-width: 0; }
+.sv-model .mono { font-size: 1rem; color: var(--text); overflow-wrap: anywhere; } .sv-model .side { font-size: .88rem; }
+.sv-more { margin-top: 8px; border: 0; padding: 0; } .sv-more ul { list-style: none; margin: 0 0 4px; padding: 0; display: grid; gap: 4px; font-size: .84rem; max-height: 240px; overflow: auto; }
+.sv-more li { display: flex; justify-content: space-between; gap: 12px; } .sv-more .mono { overflow-wrap: anywhere; } .sv-more .in { color: var(--ok); white-space: nowrap; }
+.sv-charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 14px 26px; margin-top: auto; padding-top: 14px; }
+.sv-ct { display: flex; justify-content: space-between; gap: 10px; margin-bottom: 6px; font-size: .88rem; color: var(--muted); } .sv-ct b { color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
+.sv-bars { display: flex; align-items: flex-end; gap: 2px; height: 46px; border-bottom: 1px solid var(--line-2); } .sv-bars > span { flex: 1; min-width: 0; height: 100%; display: flex; flex-direction: column; justify-content: flex-end; gap: 1px; }
+.sv-bars i { display: block; border-radius: 3px 3px 0 0; background: var(--wait); } .sv-bars i.f { background: var(--bad); }
+.sv-up { display: flex; align-items: flex-end; gap: 3px; height: 47px; } .sv-up i { flex: 1; min-width: 0; height: 100%; border-radius: 2px; background: var(--ok); }
+.sv-up i.no { height: 38%; background: var(--bad); } .sv-up i.na { height: 3px; background: var(--line-2); }
+.sv-ax { display: flex; justify-content: space-between; margin-top: 4px; font-size: .78rem; color: var(--muted); }
+.sv-read { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 18px 26px; margin-top: 16px; }
+.sv-read .l { font-size: .88rem; color: var(--muted); } .sv-read .v { font-size: 2.3rem; font-weight: 600; line-height: 1.15; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
+.sv-read .v small { margin-left: 2px; font-size: 1.1rem; font-weight: 500; color: var(--muted); } .sv-read .s { font-size: .86rem; color: var(--muted); }
+.sv-line { display: block; width: 100%; height: 74px; margin-top: 8px; border-bottom: 1px solid var(--line-2); overflow: visible; }
+.sv-line .g { stroke: var(--line); stroke-width: 1; vector-effect: non-scaling-stroke; } .sv-line .area { fill: var(--accent-soft); }
+.sv-line .line { fill: none; stroke: var(--accent); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; vector-effect: non-scaling-stroke; }
+@media (max-width: 860px) { .sv-grid { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 640px) { .sv-pc, .sv-card { padding: 14px 16px; } .sv-read { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px 18px; } .sv-read .v { font-size: 1.9rem; } .sv-line { height: 52px; }
+  .sv-more > summary { min-height: 44px; } #srv-add { min-height: 44px; } }
 .notice .n-fix { font-size: .86rem; display: flex; gap: 12px; flex-wrap: wrap; align-items: baseline; }
 .pop { position: fixed; right: 20px; bottom: 20px; z-index: 50; width: min(380px, calc(100vw - 40px)); padding: 16px;
   border: 1px solid var(--accent); border-radius: 12px; background: var(--panel-2); box-shadow: 0 12px 32px rgba(0,0,0,.45); }
@@ -1849,14 +2001,15 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
   justify-content: space-between; }
 .maint p { margin: 0; font-size: .86rem; color: var(--muted); max-width: 75ch; }
 .maint b { color: var(--text); }
-.maint-set { margin-bottom: 16px; }
-.maint-set h3 { margin: 0 0 4px; }
-.maint-set .side { max-width: 78ch; margin-bottom: 10px; }
-.maint-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 6px; }
-.maint-row input[type=text] { flex: 1 1 260px; min-width: 0; font: inherit; font-size: .86rem; color: var(--text);
-  background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
-.maint-row select { font: inherit; font-size: .86rem; color: var(--text); background: var(--panel-2);
-  border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
+.maint-set { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr); gap: 12px 28px; align-items: center; padding: 18px 20px; }
+.maint-set h3 { margin: 0 0 4px; font-size: 1.05rem; }
+.maint-set .side { margin: 0; max-width: 62ch; } #maint-note:not(:empty) { margin-top: 6px; }
+.maint-row { display: flex; flex-wrap: wrap; gap: 10px; align-items: stretch; }
+.maint-row > * { min-height: 42px; border-radius: 8px !important; font: inherit !important; font-size: .9rem !important; }      /* one height, one shape, one text size */
+.maint-row input[type=text] { flex: 1 1 220px; min-width: 0; color: var(--text); background: var(--panel-2); border: 1px solid var(--line-2); padding: 4px 14px; }
+.maint-row select { flex: none; color: var(--text); background: var(--panel-2); border: 1px solid var(--line-2); padding: 4px 12px; }
+.maint-row .btn { flex: none; padding: 4px 16px; font-weight: 600 !important; border-color: var(--accent); color: var(--accent-text); } .maint-row .btn.primary { color: var(--on-accent); }
+@media (max-width: 860px) { .maint-set { grid-template-columns: minmax(0, 1fr); } }
 @media (max-width: 640px) { .maint-row input[type=text], .maint-row select, .maint-row .btn { min-height: 44px; } }
 .lemon-ready h2 { margin: 0 0 4px; font-size: .95rem; }
 .lemon-ready p { margin: 0 0 8px; color: var(--muted); font-size: .86rem; max-width: 75ch; }
@@ -2124,19 +2277,21 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
 </main>
 <main id="v-server-list" class="single" hidden>
   <div class="st-head">
-    <div><h2 class="page">Servers</h2><p class="side">Each machine the queue uses: whether it is connected, what it is
-      doing, and the model servers it hosts. Add or change servers under Settings, Providers.</p></div>
+    <h2 class="page">Servers</h2>
     <button class="btn" type="button" id="srv-add">+ Add a server</button>
   </div>
+  <div class="kpis sv-top" id="sv-top"></div>
+  <section class="box sv-pc" id="sv-pc" hidden aria-labelledby="sv-pc-h"></section>
+  <div class="sv-grid" id="sv-machines"></div>
+  <div class="sv-grid" id="srvlist"></div>
+  <p class="side sv-none" id="sv-none" hidden>No model server yet. Add one you run (LM Studio, Ollama, llama.cpp or any OpenAI-style server), and it shows here with its light, its model and its jobs.</p>
   <section class="box maint-set" id="maint-set" hidden aria-labelledby="maint-h">
-    <h3 id="maint-h">Strata maintenance</h3>
-    <p class="side" id="maint-about">While you work on Strata (a benchmark, a new build), the queue leaves this PC's graphics card
-      alone: jobs for Strata and Lemonade turns wait, and everyone who sends a job sees why. Jobs that can run
-      elsewhere carry on. The same switch: <code>model-router batch maintenance on|off</code>.</p>
-    <div id="maint-body"></div>
-    <p class="side" id="maint-note" role="status"></p>
+    <div><h3 id="maint-h">Strata maintenance</h3>
+      <p class="side" id="maint-about">Keeps the queue off this PC's graphics card while you work on it (a benchmark, a new build). Jobs for
+        Strata and Lemonade wait, and senders see why; the rest carry on. Also: <code>model-router batch maintenance on|off</code>.</p></div>
+    <div><div id="maint-body"></div>
+      <p class="side" id="maint-note" role="status"></p></div>
   </section>
-  <ul class="notices srvlist" id="srvlist"></ul>
 </main>
 <main id="v-hooks" class="single" hidden>
   <div class="st-head"><div><h2 class="page">Hooks</h2>
@@ -4145,37 +4300,94 @@ function renderMaintSet(force) {
       onclick: () => { maintDraft = {reason: "", len: ""};
         maintSave({on: true, reason: reason.value.trim(), minutes: len.value ? parseInt(len.value, 10) : null}); }})));
 }
+const svOpen = new Set(), svLight = new Map();        // folds someone opened, and each light as last drawn
+const svLamp = (id, light) => { const was = svLight.get(id); svLight.set(id, light); return el("span", {class: "lamp big " + light + (was && was !== light ? " changed" : "")}); };
+const svAxis = (from) => el("div", {class: "sv-ax"}, el("span", {text: from}), el("span", {text: "now"}));
+const svHead = (id, light, name, state) => el("div", {class: "sv-head"}, svLamp(id, light), el("h3", {text: name}), el("span", {class: "sv-state", text: state}));
+function svLine(vals, what) {
+  // The last hour, always on a scale of 0 to 100%. Minutes nobody recorded stay empty.
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg"), y = (v) => (72 - 70 * Math.min(100, Math.max(0, v)) / 100).toFixed(1);
+  let d = "", a = "", run = [];
+  const x = (i) => (100 * i / (vals.length - 1)).toFixed(2);
+  const close = () => { if (!run.length) return; if (run.length === 1) run = [[Math.max(0, run[0][0] - .5), run[0][1]], run[0]];
+    const p = run.map(([i, v], k) => (k ? "L" : "M") + x(i) + " " + y(v)).join(""); d += p; a += p + "L" + x(run[run.length - 1][0]) + " 73L" + x(run[0][0]) + " 73Z"; run = []; };
+  vals.forEach((v, i) => { if (v == null) close(); else run.push([i, v]); }); close();
+  svg.setAttribute("class", "sv-line"); svg.setAttribute("viewBox", "0 0 100 74"); svg.setAttribute("preserveAspectRatio", "none"); svg.setAttribute("role", "img");
+  const have = vals.filter(v => v != null);
+  svg.setAttribute("aria-label", what + ", last hour: " + (have.length ? "from " + Math.round(Math.min(...have)) + "% to " + Math.round(Math.max(...have)) + "%" : "nothing recorded yet"));
+  svg.innerHTML = '<path class="g" d="M0 2H100M0 37H100"/><path class="area" d="' + a + '"/><path class="line" d="' + d + '"/>';
+  return svg;
+}
+function svReading(label, value, sub, vals) {
+  return el("div", {}, el("div", {class: "l", text: label}), el("div", {class: "v"}, value == null ? "–" : String(Math.round(value)), value == null ? null : el("small", {text: "%"})),
+    el("div", {class: "s", text: sub}), vals ? svLine(vals, label) : null, vals ? svAxis("1 hour ago") : null);
+}
+function svDay(c) {
+  const n = c.day.reduce((a, b) => a + b, 0), bad = c.failed.reduce((a, b) => a + b, 0), top = Math.max(1, ...c.day.map((v, i) => v + c.failed[i]));
+  const when = (i) => i === 23 ? "the last hour" : 24 - i + " h ago", total = (n + bad || "none") + " in 24 hours" + (bad ? ", " + bad + " failed" : "");
+  return el("div", {}, el("div", {class: "sv-ct"}, el("span", {text: "Jobs per hour"}), el("b", {text: total})),
+    el("div", {class: "sv-bars", role: "img", "aria-label": c.name + ", jobs per hour: " + total}, ...c.day.map((v, i) => {
+      const f = c.failed[i], h = (x) => "height:" + Math.max(6, Math.round(100 * x / top)) + "%";
+      return el("span", {title: when(i) + " · " + (v + f) + (v + f === 1 ? " job" : " jobs") + (f ? ", " + f + " failed" : "")}, f ? el("i", {class: "f", style: h(f)}) : null, v ? el("i", {style: h(v)}) : null); })),
+    svAxis("24 hours ago"));
+}
+function svUp(c) {
+  const known = c.up.filter(v => v != null), yes = known.filter(Boolean).length;
+  const says = !known.length ? "first look soon" : yes === known.length ? "every time" : !yes ? "never" : yes + " of " + known.length + " times";
+  return el("div", {}, el("div", {class: "sv-ct"}, el("span", {text: "Answered, last hour"}), el("b", {text: says})),
+    el("div", {class: "sv-up", role: "img", "aria-label": c.name + " answered, last hour: " + says}, ...c.up.map((v, i) =>
+      el("i", {class: v == null ? "na" : v ? "" : "no", title: (i === c.up.length - 1 ? "just now" : 2 * (c.up.length - 1 - i) + " min ago") + " · " + (v == null ? "not recorded" : v ? "answered" : "no answer")}))), svAxis("1 hour ago"));
+}
+function svCard(c) {
+  const [state, why] = c.state.split(": "), q = c.now[0], g = c.id === "strata" && data.gate ? data.gate.now.find(x => x.doing === "using") : null;
+  const word = q ? "Working, " + secs(q.seconds) : g ? "In use, " + secs(g.seconds || 0) : state;
+  const loaded = c.loaded === true ? "loaded" : c.loaded === false && c.model ? "not loaded" : "";
+  // Why it looks the way it does, in words, on the card itself.
+  const notes = [c.model ? loaded : "", q ? "for " + shortWho(q.who) : g ? "by " + shortWho(g.who) : "", why ? why.charAt(0).toUpperCase() + why.slice(1) : "",
+    c.light === "down" ? [c.why, c.seen ? "last answered " + ago(c.seen) : c.up ? "hasn't answered since the dashboard started" : ""].filter(Boolean).join(" · ") : "",
+    c.id === "lemonade" && c.light === "off" ? "takes turns with Strata" : c.id === "strata" && c.light === "off" ? "no model loaded, or Lemonade has its turn" : "",
+    c.where && c.where !== "this PC" ? "on " + c.where : ""].filter(Boolean);
+  const others = c.others || [], open = svOpen.has(c.id), inMem = others.filter(m => m.loaded).length;
+  const card = el("section", {class: "box sv-card " + c.light, "aria-label": c.name + ": " + word}, svHead(c.id, c.light, c.name, word),
+    el("p", {class: "sv-model"}, el("span", {class: "mono", text: c.model || "No model loaded"}), notes.length ? el("span", {class: "side", text: notes.join(" · ")}) : null));
+  if (others.length) {
+    const d = el("details", {class: "more sv-more", ontoggle: (e) => { e.target.open ? svOpen.add(c.id) : svOpen.delete(c.id); }},
+      el("summary", {"data-k": "sv:" + c.id, text: others.length + " more " + (others.length === 1 ? "model" : "models") + " on it" + (inMem ? ", " + inMem + " loaded" : "")}),
+      el("ul", {}, ...others.map(m => el("li", {}, el("span", {class: "mono", text: m.name}), m.loaded ? el("span", {class: "in", text: "loaded"}) : m.used ? el("span", {class: "side", text: "the queue may use it"}) : null))));
+    d.open = open; card.append(d);
+  }
+  card.append(el("div", {class: "sv-charts"}, svDay(c), c.up ? svUp(c) : null));
+  return card;
+}
 function renderServerList() {
   renderMaintSet();
-  // The Servers page (#173): one card per node, with its status and the servers it hosts.
-  const list = $("srvlist"); list.replaceChildren();
-  const nodes = data.servers_page || [];
-  for (const n of nodes) {
-    const state = n.off ? "switched off" : n.connected === true ? "connected" : n.connected === false ? "not connected" : "checking";
-    // Strata is shared: someone else may be using it while the queue runs nothing there.
-    const using = n.kind === "pc" && data.gate ? data.gate.now.filter(q => q.doing === "using" && kindOf(q) !== "batch")
-      .map(q => shortWho(q.who)) : [];             // the queue's own Strata job is counted as running, not as someone else
-    const other = n.kind === "pc" && data.maintenance ? "Strata in maintenance"
-      : using.length ? "Strata in use by " + using.join(", ") : n.strata_busy ? "Strata in use" : "";
-    const status = [state, n.seen && n.connected !== true ? "last seen " + ago(n.seen) : "",
-      n.connected !== false && !n.off ? (n.running ? n.running + (n.running > 1 ? " jobs" : " job") + " running" : other ? "" : "idle") : "", other];
-    const r = n.readings, read = [];
-    if (r) {
-      if (r.cpu != null) read.push("CPU " + Math.round(r.cpu) + "%");
-      if (r.mem_used != null) read.push("Memory " + gb(r.mem_used) + " of " + gb(r.mem_total) + " GB");
-      (r.gpus || []).forEach((g, i) => read.push((r.gpus.length > 1 ? "GPU " + (i + 1) : "GPU") + " " + gb(g.used) +
-        " of " + gb(g.total) + " GB" + (g.busy != null ? ", " + g.busy + "% busy" : "")));
-    }
-    list.append(el("li", {class: "notice node" + (n.connected === true ? " up" : n.connected === false ? " gone" : "")},
-      el("div", {class: "n-head"}, el("b", {text: n.name}), el("span", {class: "t", text: state})),
-      status.slice(1).some(Boolean) ? el("div", {class: "n-detail", text: status.slice(1).filter(Boolean).join(" · ")}) : null,
-      n.where ? el("div", {class: "mono n-model", text: n.where}) : null,
-      read.length ? el("div", {class: "n-detail", text: read.join(" · ")}) : null,
-      n.note ? el("div", {class: "n-detail", text: n.note}) : null,
-      (n.hosts || []).length ? el("ul", {class: "hosts", "aria-label": "Servers on " + n.name}, ...n.hosts.map(h => el("li", {},
-        el("span", {}, el("b", {text: h.what}), h.state ? " · " + h.state : ""),
-        el("span", {class: "mono m", text: (h.models || []).length ? h.models.join(", ") : "no model"})))) : null));
+  // The Servers page (#173, #219): how many work, this machine's last hour, then one card for each server.
+  const focusKey = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.k : null;
+  const cards = data.servers || [], nodes = data.servers_page || [], own = nodes[0], machines = nodes.filter(n => n.kind === "machine");
+  const on = cards.filter(c => c.light === "ready" || c.light === "work").length, is = (st) => data.jobs.filter(j => j.status === st).length;
+  const done = data.jobs.filter(j => j.status === "done" && j.finished > serverNow() - 86400).length;
+  const top = (label, n, of) => el("div", {class: "kpi"}, el("div", {class: "lbl", text: label}), el("div", {class: "val"}, String(n), el("small", {text: of})));
+  const jobs = (n) => n === 1 ? "job" : "jobs";
+  $("sv-top").replaceChildren(top("Servers on", on, "of " + cards.length), top("Working now", is("running"), jobs(is("running"))),
+    top("Waiting", is("waiting"), jobs(is("waiting"))), top("Done in 24 hours", done, jobs(done)));
+  const r = own && own.readings, h = data.last_hour || {}, some = (k) => h[k] || null, pc = $("sv-pc");
+  pc.hidden = !r || (r.cpu == null && r.mem_used == null && !(r.gpus || []).length);
+  if (!pc.hidden) {
+    const g = (r.gpus || []).reduce((a, b) => !a || b.total > a.total ? b : a, null), n = (r.gpus || []).length, cards2 = n > 1 ? ", the largest of " + n + " cards" : "";
+    pc.replaceChildren(el("div", {class: "sv-head ready"}, svLamp("pc", "ready"), el("h3", {id: "sv-pc-h", text: own.name}), el("span", {class: "sv-state", text: "Connected"})),
+      el("div", {class: "sv-read"}, r.cpu != null ? svReading("Processor", r.cpu, data.pc && data.pc.cpus ? data.pc.cpus + " threads" : "busy", some("cpu")) : null,
+        r.mem_used != null ? svReading("Memory", 100 * r.mem_used / r.mem_total, gb(r.mem_used) + " of " + gb(r.mem_total) + " GB", some("mem")) : null,
+        g ? svReading("Graphics memory", 100 * g.used / g.total, gb(g.used) + " of " + gb(g.total) + " GB" + cards2, some("vram")) : null,
+        g && g.busy != null ? svReading("Graphics card busy", g.busy, g.busy > 5 ? "working now" : "resting", some("gpu")) : null));
   }
+  // On the hub: the machines that dial in. Only the machine this page runs on can give readings.
+  $("sv-machines").replaceChildren(...machines.map(m => {
+    const light = m.connected ? m.running || m.strata_busy ? "work" : "ready" : "down", away = (m.hosts || []).map(x => x.what);
+    return el("section", {class: "box sv-card " + light, "aria-label": m.name}, svHead("m:" + m.name, light, m.name, m.connected ? "Connected" : "Not connected"),
+      el("p", {class: "sv-model"}, el("span", {class: "side", text: [m.where, m.connected ? m.running ? m.running + " " + jobs(m.running) + " running" : m.strata_busy ? "Strata in use" : "idle"
+        : m.seen ? "last seen " + ago(m.seen) : "", !m.connected && away.length ? "had " + away.join(", ") : "", m.note].filter(Boolean).join(" · ")}))); }));
+  $("srvlist").replaceChildren(...cards.map(svCard)); $("sv-none").hidden = cards.length > 0;
+  if (focusKey && focusKey.startsWith("sv:")) { const b = document.querySelector('[data-k="' + CSS.escape(focusKey) + '"]'); if (b) b.focus({preventScroll: true}); }
 }
 function renderNotices() {
   const list = $("notices"); list.replaceChildren();

@@ -53,6 +53,9 @@ servers, and chats on other machines can use the queue.
 - **Soft sounds and small motions:** press **Sounds** at the top right and each finished job plays the next note of a
   small tune; a failed job and an empty queue have their own. Off by default, and kept for that browser. New jobs
   slide in, and bars glide to their new number.
+- **A new Servers page:** big lights and numbers, this machine's last hour as charts, and a card for each server with
+  its model, the others it has, its jobs over the last day and whether it has been answering. The Strata maintenance
+  controls are all one size, at the bottom.
 - **Marks moved to the Stats page,** next to the marks already there. A model held back because of poor marks shows
   there whatever time range is picked.
 

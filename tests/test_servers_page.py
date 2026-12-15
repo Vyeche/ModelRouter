@@ -1,0 +1,146 @@
+"""The Servers page's cards and its last hour (#219): made from what the queue already knows, and from a quiet look now and then.
+    python3 -I -m unittest discover -s tests -p test_servers_page.py
+"""
+import collections
+import json
+import os
+import sys
+import threading
+import unittest
+from unittest import mock
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import test_batch as tb  # noqa: E402  (sets the test environment: throwaway queue, no real servers or config)
+
+sys.path.insert(0, tb.ROOT)
+import dashboard  # noqa: E402
+import providers as prov  # noqa: E402
+
+NOW = 200000.0
+LM = {"id": "lm", "name": "LM Studio", "kind": "local", "on": True, "status": True, "base_url": "http://192.168.1.50:1234/v1",
+      "models": ["small", "big"], "found": ["small", "big", "other"]}
+
+
+def tab(key, name="x", light="ready", state="Ready"):
+    return {"id": key, "name": name, "light": light, "state": state, "now": []}
+
+
+def job(server, hours, status="done", **kw):
+    return dict({"who": "unit", "status": status, "finished": NOW - 3600 * hours, "ran_on": {"server": server}, "prompt": "zebra",
+                 "answer": "zebra"}, **kw)
+
+
+class Clean(unittest.TestCase):
+    def setUp(self):
+        for name, value in (("_seen_up", {}), ("_seen_pc", collections.deque(maxlen=80)), ("_pstat", {})):
+            p = mock.patch.object(dashboard, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+
+
+class Cards(Clean):
+    def cards(self, tabs, st=None, nas=None, provs=(), jobs=(), **kw):
+        return {c["id"]: c for c in dashboard.server_cards(tabs, st or {}, nas, list(provs), list(jobs), now=NOW, **kw)}
+
+    def test_one_card_for_each_server_and_none_for_the_cloud(self):
+        self.assertEqual(self.cards([]), {})
+        self.assertEqual(list(self.cards([tab("strata"), tab("cloud")])), ["strata"])
+
+    def test_jobs_fall_in_their_hour_and_failed_ones_are_apart(self):
+        c = self.cards([tab("strata")], jobs=[job("strata", .5), job("strata", .9), job("strata", 23.5), job("strata", 2.5, "failed"),
+                                              job("strata", 24.5), job("strata", 1, "cancelled"), job("ollama", 1)])["strata"]
+        self.assertEqual((c["day"][23], c["day"][0], sum(c["day"])), (2, 1, 3))
+        self.assertEqual((c["failed"][21], sum(c["failed"])), (1, 1))
+        self.assertNotIn("zebra", json.dumps(c))
+
+    def test_the_model_in_memory_is_the_one_shown(self):
+        two = [tab("strata"), tab("lemonade")]
+        c = self.cards(two, st={"server": "strata", "model_id": "m1"})
+        self.assertEqual((c["strata"]["model"], c["strata"]["loaded"], c["lemonade"]["model"]), ("m1", True, None))
+        dashboard._pstat["lm"] = {"ok": True, "loaded": ["big", "extra"]}
+        c = self.cards([tab("prov:lm")], provs=[LM])["prov:lm"]
+        self.assertEqual((c["model"], c["loaded"], c["where"]), ("big", True, "192.168.1.50"))
+        self.assertEqual([(m["name"], m["loaded"], m["used"]) for m in c["others"]],
+                         [("small", False, True), ("extra", True, False), ("other", False, False)])
+
+    def test_a_server_that_doesnt_say_what_is_loaded_isnt_guessed_at(self):
+        dashboard._pstat["lm"] = {"ok": True, "loaded": None}
+        c = self.cards([tab("prov:lm")], provs=[LM])["prov:lm"]
+        self.assertEqual((c["model"], c["loaded"]), ("small", None))
+        self.assertEqual({m["loaded"] for m in c["others"]}, {None})
+
+    def test_where_a_server_runs(self):
+        here = dict(LM, base_url="http://localhost:1234/v1")
+        self.assertEqual(self.cards([tab("prov:lm")], provs=[here])["prov:lm"]["where"], "this PC")
+        away = dict(LM, id="lm@attic", machine="attic", base_url="")
+        self.assertEqual(self.cards([tab("prov:lm@attic")], offered=[away])["prov:lm@attic"]["where"], "attic")
+        self.assertEqual(self.cards([tab("strata")], home="gaming-pc")["strata"]["where"], "gaming-pc")
+
+
+class LastHour(Clean):
+    def test_gaps_stay_gaps(self):
+        got = dashboard._slots([(NOW - 5, 1), (NOW - 125, 2), (NOW - 3599, 3), (NOW - 3700, 4)], NOW, 60)
+        self.assertEqual((len(got), got[59], got[58], got[57], got[0], sum(v is not None for v in got)), (60, 1, None, 2, 3, 3))
+
+    def test_the_readings_are_shares_of_the_largest_card(self):
+        g = 1 << 30
+        stats = {"cpu": 12.5, "mem_total": 64 * g, "mem_avail": 16 * g, "gpus": [{"used": g, "total": 8 * g, "busy": 1}, {"used": 8 * g, "total": 16 * g, "busy": 90}]}
+        with mock.patch.object(dashboard, "pc_stats", return_value=stats):
+            dashboard.look_at_pc(NOW - 10)
+        h = dashboard.last_hour(NOW)
+        self.assertEqual({k: v[59] for k, v in h.items()}, {"cpu": 12.5, "mem": 75.0, "vram": 50.0, "gpu": 90})
+        with mock.patch.object(dashboard, "pc_stats", return_value={"cpu": None, "gpus": []}):      # not Linux, or no card
+            dashboard.look_at_pc(NOW)
+        self.assertEqual({v[59] for v in dashboard.last_hour(NOW).values()}, {None})
+
+    def test_only_servers_someone_added_and_left_on_are_asked(self):
+        ps = [dict(LM, id="a"), dict(LM, id="b", on=False), dict(LM, id="c", base_url="https://api.example.com/v1")]
+        asked = []
+
+        def check(p):
+            asked.append(p["id"])
+            dashboard._pstat[p["id"]] = {"ok": len(asked) < 2}
+        with mock.patch.object(dashboard.prov, "providers", return_value=ps), mock.patch.object(dashboard, "_check_provider", check), \
+                mock.patch.object(dashboard, "nas_state", return_value=None):
+            dashboard.look_at_servers(NOW - 200)
+            dashboard.look_at_servers(NOW)
+        self.assertEqual(asked, ["a", "a"])
+        c = dashboard.server_cards([tab("prov:a")], {}, None, ps, [], now=NOW)[0]
+        self.assertEqual((c["up"][28], c["up"][29], len(c["up"]), c["seen"]), (True, False, 30, NOW - 200))
+
+    def test_one_failing_look_never_stops_the_recorder(self):
+        stop, looks = threading.Event(), []
+
+        def look():
+            looks.append(1)
+            if len(looks) == 3:
+                stop.set()
+            raise OSError("odd")
+        with mock.patch.object(dashboard, "LOOK_S", .01), mock.patch.object(dashboard, "look_at_pc", look), \
+                mock.patch.object(dashboard, "look_at_servers", side_effect=ValueError("odd")):
+            dashboard._watch(stop)
+        self.assertEqual(len(looks), 3)
+
+
+class LoadedModels(unittest.TestCase):
+    def said(self, items):
+        with mock.patch.object(prov, "_own_models", return_value=items):
+            return prov.loaded_models({"base_url": "http://192.168.1.50:1234/v1"})
+
+    def test_loaded_none_loaded_and_not_said_are_three_answers(self):
+        self.assertEqual(self.said([{"id": "a", "state": "loaded"}, {"id": "b", "state": "not-loaded"}]), ["a"])
+        self.assertEqual(self.said([{"id": "b", "state": "not-loaded"}]), [])
+        for quiet in (None, {}, [], [{"id": "a"}]):
+            self.assertIsNone(self.said(quiet))
+
+    def test_a_server_that_doesnt_say_is_left_alone_for_an_hour(self):
+        p, calls = dict(LM, id="quiet"), []
+        with mock.patch.object(dashboard, "_pstat", {}), mock.patch.object(prov, "check", return_value=(True, ["m"], "")), \
+                mock.patch.object(prov, "loaded_models", side_effect=lambda p: calls.append(1)):
+            for _ in range(3):
+                dashboard._check_provider(p)
+        self.assertEqual(len(calls), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
