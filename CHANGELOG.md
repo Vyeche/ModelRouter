@@ -44,9 +44,15 @@ servers, and chats on other machines can use the queue.
   2 to 5 parts that run at the same time on different servers, then one model joins their answers. For summing up,
   pulling out or listing over long text. On the GPU PC, Strata and Lemonade stay one lane, so the parts spread over
   the Ollama box, added servers, other machines and the cloud (only with `cloud_ok`).
+  Off by default: the **Split jobs** switch in the queue page's top bar turns it on; off, such a job runs whole.
 
 ### Fixed
 
+- **Setups without Strata:** without strata-gate, a server added on this PC (LM Studio or Ollama on localhost)
+  now gets jobs (it was read as always busy); an Ollama on this PC can be added as a server when no Ollama box is
+  set up; `model-router status`, `table` and `advise` run before any scores file exists; a job no model fits
+  says to add a server or turn on Spare servers; the Gitea tools read the owners in config.json's `gitea_owners`.
+  The README has a short start for your own servers, the cloud only, and your own `policy.json`.
 - **Split jobs' joined answers:** the joining step gets room for about what its parts wrote (it was cut off at
   Strata's default length), each part's answer reaches it whole up to 12,000 characters, and it says a part is
   missing only when one is (it copied the instruction's example and said so when none was).

@@ -1804,6 +1804,9 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
     <button class="lonly" id="local-only" type="button" aria-pressed="false" hidden
       data-tip="Privacy switch. While it's on, nothing new goes to the cloud, whatever a job allows. Jobs run on this PC and the home network only; jobs that need the cloud (code reviews, jobs no local model fits) wait. A cloud call already sent finishes, then the job stops."><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3" y="7" width="10" height="7" rx="1.5"/><path class="shackle" d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/></svg><span id="local-only-t">Local only</span></button>
       <div class="sg-c" id="srv-cloud"></div></div>
+    <div class="sgroup" id="sg-jobs" role="group" aria-labelledby="sg-jobs-l"><span class="sg-l" id="sg-jobs-l">Jobs</span>
+    <button class="lonly" id="split" type="button" aria-pressed="false" hidden
+      data-tip="Split jobs. While it's on, a job that asks to be split (a long text to summarise, list or pull things out of) is cut into parts that run at the same time on different servers, then one model joins their answers. Off, such a job runs whole, as one job. Strata and Lemonade never take parts of one job together."><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 8h3.5M5.5 8 9 4.5h5M5.5 8H14M5.5 8 9 11.5h5"/></svg><span id="split-t">Split jobs</span></button></div>
   </div>
   <div id="sr" class="sr-only" aria-live="polite"></div>
 </div></header>
@@ -2170,8 +2173,21 @@ $("spare").addEventListener("click", () => {
   data.settings.spare = on; renderSpare(); renderServers();
   saveSettings({spare: on}, on ? "Spare servers on: the Ollama box and added servers take idle chat and code jobs" : "Spare servers off: no jobs go to the Ollama box or added servers");
 });
+function renderSplit() {
+  const b = $("split"), on = !!(data.settings && data.settings.split);
+  b.hidden = !data.settings;
+  b.setAttribute("aria-pressed", on ? "true" : "false");
+  $("split-t").textContent = on ? "Split jobs: on" : "Split jobs: off";
+  b.setAttribute("aria-label", on ? "Split jobs is on: long jobs that ask for it are cut into parts on different servers. Press to run them whole."
+    : "Split jobs: press to let long jobs that ask for it be cut into parts that run on different servers at once");
+}
+$("split").addEventListener("click", () => {
+  const on = !(data.settings && data.settings.split);
+  data.settings.split = on; renderSplit();
+  saveSettings({split: on}, on ? "Split jobs on: long jobs that ask for it are cut into parts" : "Split jobs off: every job runs whole");
+});
 function renderServers() {
-  renderLocalOnly(); renderSpare();
+  renderLocalOnly(); renderSpare(); renderSplit();
   // Grouped by what they do: this PC's own servers; the spares (the Ollama box, added servers on this PC or the
   // network) with their switch; the cloud (and cloud providers) with the Local only switch.
   const box = $("srv-pc"), spareBox = $("srv-spare"), cloudBox = $("srv-cloud");

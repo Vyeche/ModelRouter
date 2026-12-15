@@ -15,7 +15,10 @@ LOG = "".join(f"line {i}: backup of pool/data{i % 7} finished\n" + ("\n" if i % 
 
 
 class SplitJobs(unittest.TestCase):
-    setUp = td.DispatchRouting.setUp
+    def setUp(self):
+        td.DispatchRouting.setUp(self)
+        self.bq.set_queue_settings(split=True)          # the Split jobs switch (off by default; see the test below)
+
     tearDown = td.DispatchRouting.tearDown
     waiting = td.DispatchRouting.waiting
     settings = td.DispatchRouting.settings
@@ -26,6 +29,18 @@ class SplitJobs(unittest.TestCase):
         kw.setdefault("cloud_ok", True)                 # the test lab has no local model scores: the cloud may take it
         return self.bq.submit("List every dataset the log names.", who="splitter", description="Datasets in the log",
                               split=n, copies=[{"name": "backup.log", "text": text}], **kw)
+
+    def test_split_jobs_is_off_by_default_and_a_split_request_then_runs_whole(self):
+        bq = self.bq
+        bq.set_queue_settings(split=False)
+        self.assertFalse(bq.SETTINGS_DEFAULTS["split"])
+        job = self.split(3)
+        self.assertTrue(job["split_off"])
+        self.assertFalse(job.get("parts") or job.get("split"))
+        self.assertEqual(len([j for j in bq.all_jobs() if j["status"] == "waiting"]), 1)     # one job, no parts
+        self.assertIn("Split jobs is off on the queue page", bq.describe(bq.load(job["id"])))
+        bq.set_queue_settings(split=True)
+        self.assertEqual(len(self.split(3)["parts"]), 3)
 
     # ------------------------------------------------------------------ cutting
 
@@ -194,7 +209,7 @@ class SplitJobs(unittest.TestCase):
         self.assertEqual(bq.load(other["id"])["prov_fails"], {"box": 1})
 
     def test_a_chain_never_has_steps_on_both_strata_and_lemonade(self):
-        """The maintainer's rule: one chain keeps to whichever of the two it used first; the cloud, the Ollama box
+        """Strata and Lemonade share one GPU: one chain keeps to whichever of the two it used first; the cloud, the Ollama box
         and added servers may still take its other steps."""
         bq, join = self.bq, f"{9:012x}"
         lem = {"fits": {"lemonade-gemma4-e4b-it-nothink": False}, "fallback": {"iq3s": False}, "lemonade_gain": 2.2}

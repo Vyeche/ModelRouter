@@ -157,7 +157,8 @@ The agent asks you for the machine-specific values; they stay in your config fil
 ## Read-only tools for jobs
 A job submitted with `tools` set lets the model look things up while it works. There are two groups:
 - **`web`**: web search (titles, links and snippets) through a SearXNG instance. Opening pages is held back until the SearXNG MCP server refuses redirects to local addresses itself;
-- **`gitea`**: read public repos on a Gitea server (files, commits, issues, pull requests).
+- **`gitea`**: read repos on a Gitea server (files, commits, issues, pull requests), only those of the owners
+  listed in config.json's `gitea_owners`.
 
 ```
 model-router batch submit --tools gitea --desc "Recent ModelRouter changes" "What changed in example/project this week?"
@@ -197,7 +198,7 @@ so they never reach the real Ollama box.
 ### Strata maintenance
 While you work on Strata (a benchmark, a new build), switch on maintenance instead of telling every chat:
 
-    model-router batch maintenance on --reason "benchmarking two builds" [--for 30] [--who "AI Model Lab"]
+    model-router batch maintenance on --reason "benchmarking two builds" [--for 30] [--who "benchmark script"]
     model-router batch maintenance off
     model-router batch maintenance status
 
@@ -276,6 +277,8 @@ Lab scores say how a model did on tests. The queue also keeps how it did on your
   is the instruction each part runs with. Give 2 to 5 parts, or 1 (the terminal: `--split` alone) to let the queue
   choose: about one part per 24,000 characters, within the sender's job limit (each part is one job, plus one for
   the join). The text is cut at a paragraph or line break, and a part that starts inside a file names it.
+  - **Off by default.** It works only while **Split jobs** is on: the switch in the top bar of the queue page, under
+    Jobs. Off, a job that asks to be split runs whole, as one job, and its answer and the `submit` reply say so.
   - Each part goes only where the job would be allowed anyway (the cloud only with `cloud_ok`). The lanes take one
     job each, so the parts spread out by themselves. On the GPU PC, Strata and Lemonade never run at once, so at
     most one part runs there; the others go to the Ollama box, added servers, other machines (on the hub) and the
@@ -386,6 +389,9 @@ The GIF and both screenshots use demo data.
   cloud (only jobs that allow it),
   or wait until it's back on. Saved in `~/.local/state/model-router/batch/settings.json`. Under it, the cloud
   models in the order they are tried (full names), and a line for any model sitting out after a failure.
+- **Split jobs:** a switch in the top bar, under Jobs, on every view. Off by default. While it's on, a job that
+  asks to be split (see "One long job split across servers") is cut into parts on different servers; off, it runs
+  whole.
 - **Local only (privacy switch):** a "Local only" button in the top bar, on every view. While it's on, nothing goes
   to the cloud, whatever a job's `cloud_ok` says: jobs run on this PC and the home network only, and jobs that need
   the cloud (code reviews, jobs no local model fits) wait until it's turned off. A cloud call already under way
@@ -689,7 +695,18 @@ Tasks: `code`, `reasoning`, `long`, `vision`, `chat`, `agent`, `review`. Add `--
 **Without Strata.** strata-gate (the turn-taker in front of Strata) is a separate project that isn't public yet.
 Without it, and without AI Model Lab's scores file, the queue still runs jobs on the servers you add under
 Settings, Providers (LM Studio, a phone), on an Ollama box and in the cloud; only the Strata and Lemonade lanes and
-the Strata activity panel need it.
+the Strata activity panel need it. Your setup is likely different from the one the defaults describe. To start:
+
+- **Your own local servers** (Ollama, LM Studio, llama.cpp or any OpenAI-style server, on this PC or your
+  network): open the Servers page, press **+ Add a server**, give its address (for example
+  `http://127.0.0.1:11434/v1` for Ollama on this PC) and the models to use, then turn on **Spare servers** at the
+  top of the page. Each takes one chat or code job at a time.
+- **The cloud only:** list cloud models in config.json's `cloud` and send jobs with `cloud_ok`. They run through
+  the `omp` command line (or Codex or OpenCode as backups), which keeps your API keys, so install one of them.
+- **No scores file:** `model-router status`, `table` and `advise` still run; no local model is ranked, and jobs go
+  to your added servers and the cloud by their own rules.
+- **Your own rules:** `policy.json` holds the maintainer's measured models and switch times. Point
+  `MODEL_ROUTER_POLICY` at a copy to change them without touching the repo.
 
 Settings that differ from machine to machine (addresses, paths, MCP commands) live outside the repo, in
 `~/.config/model-router/config.json` (or the file `MODEL_ROUTER_CONFIG` names). Copy
@@ -702,6 +719,9 @@ home folder, and keys starting with `_` are notes.
 | `ollama_url` | The Ollama box that keeps one model loaded | `http://127.0.0.1:11434` | `OLLAMA_URL` |
 | `mcp.web` | Command that starts the web tools' MCP server | `searxng-mcp` | |
 | `mcp.gitea` | Command that starts the Gitea tools' MCP server | `gitea-mcp` | |
+| `gitea_owners` | The Gitea users or orgs whose repos the gitea tools may read | `["Public"]` | |
+| `strata_url` | Where Strata answers on this PC | `http://127.0.0.1:8160` (else 8080) | `STRATA_URL` |
+| `lemonade_url` | Where Lemonade answers on this PC | `http://127.0.0.1:13305` | `LEMONADE_URL` |
 | `docs_url` | Where the dashboard footer's documentation link goes | none: the footer is hidden | |
 | `evalkit_path` | Strata's eval kit (guided runs load models with its configs) | `~/Strata/tests/evalkit` | |
 | `strata_terminal_path` | Strata's terminal checkout (guided runs start its server) | `~/Strata/terminal` | |
