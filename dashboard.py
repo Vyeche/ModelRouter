@@ -23,6 +23,7 @@ import concurrent.futures
 import contextlib
 import hmac
 import datetime
+import gzip
 import json
 import os
 import re
@@ -705,11 +706,19 @@ def _badge():
     return f'<span class="where {cls}" title="{tip}">{label}</span>'
 
 
+def _packed(data, accepts):
+    """(what to send, whether it is gzipped): the page and the queue's state are large text, and far smaller packed.
+    Only for a browser that asks for gzip, and never for something tiny."""
+    if len(data) < 1400 or "gzip" not in [a.split(";")[0].strip() for a in (accepts or "").lower().split(",")]:
+        return data, False
+    return gzip.compress(data, compresslevel=5), True
+
+
 def page_html():
     label = where()[0]
     return (PAGE.replace("<title>Model Router</title>", f"<title>Model Router · {label}</title>")
-                .replace('aria-label="Model Router: home"', f'aria-label="Model Router ({label}): home"')
-                .replace("<h1>Model Router</h1></a>", f"<h1>Model Router</h1>{_badge()}</a>"))
+                .replace('aria-label="Model Router: home"', f'aria-label="Model Router {label}: home"')     # starts with the words on show
+                .replace("<h1>Model Router</h1></a>", f"<h1>Model Router</h1> {_badge()}</a>"))
 
 
 def login_html(msg=""):
@@ -1221,9 +1230,12 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
 
     def _send(self, code, body, ctype="application/json"):
-        data = body if isinstance(body, bytes) else body.encode()
+        data, packed = _packed(body if isinstance(body, bytes) else body.encode(), self.headers.get("Accept-Encoding"))
         self.send_response(code)
         self.send_header("Content-Type", ctype + "; charset=utf-8")
+        self.send_header("Vary", "Accept-Encoding")
+        if packed:
+            self.send_header("Content-Encoding", "gzip")
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
@@ -2045,6 +2057,8 @@ details.sv-more { margin-top: 14px; padding-top: 8px; } .sv-more ul { list-style
 /* ---- header: brand, views, live dot */
 .brand { display: flex; align-items: center; gap: 10px; color: inherit; text-decoration: none; }
 .brand img { display: block; border-radius: 7px; }
+/* until the first answer arrives: what it will fill is kept out of sight, so nothing is seen jumping into place */
+body.boot #servers, body.boot main { visibility: hidden; }
 .where { padding: 1px 8px; border: 1px solid var(--line); border-radius: 999px; color: var(--muted); font-size: .74rem;
   font-weight: 600; letter-spacing: .02em; white-space: nowrap; }
 .where.hub { border-color: var(--accent-line); background: var(--accent-soft); color: var(--accent-text); }
@@ -2217,7 +2231,7 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
 }
 </style>
 </head>
-<body>
+<body class="boot">
 <header class="top"><div class="top-in">
   <a class="brand" href="#" aria-label="Model Router: home"><img src="/favicon.svg" width="26" height="26" alt=""><h1>Model Router</h1></a>
   <nav class="views" aria-label="Views">
@@ -4882,9 +4896,11 @@ async function refresh() {
     const ids = new Set(d.jobs.map(j => j.id)); for (const id of openIds) if (!ids.has(id)) openIds.delete(id);
     noteFinished(d.jobs);
     render();
+    document.body.classList.remove("boot");
     arrived.clear(); doneNow = false;
     openLinked();
   } catch (e) {
+    document.body.classList.remove("boot");
     alertBanner("Couldn't read the queue: " + e.message + ". Is the dashboard still running?");
   }
   tick();

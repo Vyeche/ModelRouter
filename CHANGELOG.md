@@ -1,5 +1,14 @@
 # Changelog
 
+## Next
+
+### Fixed
+- **The page no longer jumps while it loads.** The switches and the page under them stay out of sight until the
+  first answer arrives, instead of being seen moving into place.
+- **The page and its data are sent packed (gzip)** to browsers that ask, which is every current one: about a
+  fifth of the size, which matters over a slow link.
+- The link on the name at the top reads the same to a screen reader as it looks.
+
 ## 0.2.0 (2026-12-15): the hub, and Model Router from other machines
 
 Jobs can now wait in a queue on an always-on home server while the GPU PC is off, other machines can lend their model
