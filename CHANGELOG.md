@@ -47,6 +47,11 @@ servers, and chats on other machines can use the queue.
 
 ### Fixed
 
+- **Split jobs' joined answers:** the joining step gets room for about what its parts wrote (it was cut off at
+  Strata's default length), each part's answer reaches it whole up to 12,000 characters, and it says a part is
+  missing only when one is (it copied the instruction's example and said so when none was).
+- **One PC model server per chain:** a job chain's steps on this PC all run on Strata or all in Lemonade turns,
+  never some on each. The cloud and other servers may still take any step.
 - **A down added server no longer holds a job:** the job tries the other added servers at once, and after 3
   failures within one job chain the chain skips that server for good (other jobs still try it). Before, a job kept
   going back to the first server in the list while it was off, and never reached one that was on.
