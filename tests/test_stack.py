@@ -143,6 +143,16 @@ class TheSyncScript(unittest.TestCase):
         self.assertEqual(sorted(os.listdir(self.code)), before)
         self.env["MR_REPO_REF"] = "good"                                    # a tag pins that release
         self.assertEqual(self.sync().strip(), "")                           # already what is deployed
+        whole = self.script
+        self.script = whole.replace("cmp -s", "exit 9; cmp -s", 1)          # a later version, stopped part-way
+        self.assertNotEqual(self.script, whole)
+        git("-C", work, "-c", "user.name=t", "-c", "user.email=t@example.com", "revert", "--no-edit", "HEAD")
+        git("-C", work, "push", "-q", "origin", "main")
+        self.env["MR_REPO_REF"] = "main"
+        self.sync()
+        self.script, self.env["MR_REPO_REF"] = whole, "good"
+        self.assertIn("deployed", self.sync())                              # going back repairs it: never taken for whole
+        before = sorted(os.listdir(self.code))
         open(os.path.join(self.t, "fetched.git", "shallow.lock"), "w").close()     # a restart cut a fetch short
         self.assertIn("SYNC ERROR", self.sync())
         self.assertEqual(self.sync().strip(), "")                           # the next pass starts afresh and works

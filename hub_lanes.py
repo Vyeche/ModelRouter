@@ -37,7 +37,7 @@ import batch_queue as bq  # noqa: E402
 RUN_FIELDS = frozenset({
     "answer", "cloud_given_up", "cloud_live", "cloud_not_before", "cloud_rounds", "combine_unchecked", "difficulty",
     "difficulty_by", "difficulty_why", "draft", "error", "finished", "fits", "handed_back_at", "handoff",
-    "handoff_pending", "helpers_off", "last_retry", "not_before", "override", "partial_answer", "prov_live",
+    "handoff_pending", "helpers_off", "last_retry", "no_scores", "not_before", "override", "partial_answer", "prov_live",
     "provider_skipped", "ran_on", "retries", "second_look", "status", "tool_calls"})
 # Written by a run on a job's own queue only, never in a run for the hub (_GIVEN set): there the hub keeps its own
 # pauses (PAUSE_FIELD), and a machine's server ids aren't the hub's names for them.
@@ -62,7 +62,7 @@ _FIELD_KINDS = {
     "cloud_not_before": "time", "finished": "time", "handed_back_at": "time", "not_before": "time",
     "cloud_rounds": "count", "retries": "count",
     "cloud_given_up": "flag", "combine_unchecked": "flag", "handoff_pending": "flag", "helpers_off": "flag",
-    "provider_skipped": "flag",
+    "provider_skipped": "flag", "no_scores": "flag",
     "ran_on": "object", "handoff": "object", "draft": "object", "override": "object", "second_look": "object",
     "fits": "fits", "cloud_live": "object", "prov_live": "object", "tool_calls": "list",
 }
@@ -594,6 +594,11 @@ class RemotePC:
                     clean["ran_on"] = dict(mine, **said)
             if clean:
                 bq.update(jid, **clean)
+            # An added server that isn't answering rests, by the hub's own name for it: without a pause the hub would
+            # send the job straight back to it, over and over.
+            pause, pid = fields.get("provider_not_before"), (job.get("ran_on") or {}).get("provider")
+            if clean.get("status") == "waiting" and self.lanes.get(attempt) == "provider" and pid and _num(pause) and pause > 0:
+                bq.provider_failed(job, pid, min(pause, time.time() + 600), counts=False)
             return "applied"
         if isinstance(msg.get("notice"), dict):
             n = msg["notice"]

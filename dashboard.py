@@ -19,6 +19,7 @@ Standard library only.
 """
 import argparse
 import collections
+import concurrent.futures
 import contextlib
 import hmac
 import datetime
@@ -112,8 +113,12 @@ def _check_provider(p):
     silent, loaded = old.get("silent") or 0, None
     if ok and prov.kind_of(p["base_url"]) == "local" and now - silent > ASK_LOADED_S:
         loaded = prov.loaded_models(p)
-        silent = now if loaded is None else 0
+        silent = now if loaded is None else 0         # False: it couldn't be asked just now, so ask again next time
+        loaded = None if loaded is False else loaded
+    saved = next((x for x in prov.providers() if x["id"] == p["id"]), p)
     with _pstat_lock:
+        if saved["base_url"] != p["base_url"]:
+            return                                    # its address was changed meanwhile: this says nothing about the new one
         now = time.time()
         _pstat[p["id"]] = {"ok": ok, "why": why, "models": ids, "when": now, "loaded": loaded, "silent": silent,
                            "ok_when": now if ok else (_pstat.get(p["id"]) or {}).get("ok_when")}
@@ -142,20 +147,27 @@ def look_at_pc(now=None):
 
 
 def look_at_servers(now=None):
-    """Ask each added server that is switched on, and the Ollama box, whether it answers. Reads only, loads nothing."""
-    now, answers = now or time.time(), {}
-    for p in prov.providers():
-        if p.get("on") and prov.kind_of(p["base_url"]) == "local":
-            _check_provider(p)
-            answers["prov:" + p["id"]] = bool((_pstat.get(p["id"]) or {}).get("ok"))
+    """Ask each added server that is switched on, and the Ollama box, whether it answers. Reads only, loads nothing.
+    Several at a time, each noted when it answers: a slow one holds up neither the others nor their times."""
+    def note(key, ok):
+        if ok is not None:
+            with _seen_lock:
+                _seen_up.setdefault(key, collections.deque(maxlen=40)).append((now or time.time(), bool(ok)))
+
+    def ask(p):
+        _safe(lambda: _check_provider(p), None)
+        with _pstat_lock:
+            ok = (_pstat.get(p["id"]) or {}).get("ok")
+        note("prov:" + p["id"], ok)
+    on = [p for p in prov.providers() if p.get("on") and prov.kind_of(p["base_url"]) == "local"]
     nas = nas_state(bq._policy())
-    if nas:
-        answers["ollama"] = nas.get("loaded") is not None
-    with _seen_lock:
-        for key in set(_seen_up) - set(answers):        # switched off or removed: an old record would say nothing true
+    with _seen_lock:                                    # switched off or removed: an old record would say nothing true
+        for key in set(_seen_up) - {"prov:" + p["id"] for p in on} - ({"ollama"} if nas else set()):
             del _seen_up[key]
-        for key, ok in answers.items():
-            _seen_up.setdefault(key, collections.deque(maxlen=40)).append((now, ok))
+    if nas:
+        note("ollama", nas.get("loaded") is not None)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+        list(pool.map(ask, on))
 
 
 def _watch(stop=None):
@@ -278,7 +290,8 @@ def provider_action(body):
         return {"ok": ok, "models": ids, "why": why}
     if a == "save":
         pin = body.get("provider") if isinstance(body.get("provider"), dict) else {}
-        old = next((_prov_summary(x) for x in prov.public() if pin.get("id") and x["id"] == pin.get("id")), None)
+        was = next((x for x in prov.public() if pin.get("id") and x["id"] == pin.get("id")), None)
+        old = _prov_summary(was) if was else None
         p, what = prov.save(body.get("provider"))
         after = _prov_summary(p)
         if pin.get("api_key"):
@@ -286,6 +299,9 @@ def provider_action(body):
         bq.record_setting("Provider " + p["name"], "provider", p["id"], old, after, undoable=False)
         with _pstat_lock:
             _pstat.pop(p["id"], None)
+        if was and was.get("base_url") != p.get("base_url"):
+            with _seen_lock:
+                _seen_up.pop("prov:" + p["id"], None)       # the last hour was another address's
         bq.notify("changed", p["name"], "Provider " + what + " on the Settings page")
         return {"ok": True, "provider": p}
     if a == "remove":
@@ -877,7 +893,7 @@ def activity(jobs, st, have, providers, nas, settings, gate=None, maint=None, cl
     ran, spare = {}, bool(settings.get("spare"))
     for j in jobs:
         lane = _lane_of(j)
-        if lane and j.get("started"):
+        if lane and j.get("started") and not j.get("external"):      # a guided run's review: kept here, run elsewhere
             ran.setdefault(lane, []).append(j)
     on = st.get("server")
     ready = ("ready", "Ready")
@@ -890,7 +906,8 @@ def activity(jobs, st, have, providers, nas, settings, gate=None, maint=None, cl
         tabs.append(("strata", "Strata", ("down", "Not connected") if away else ("work", "Maintenance") if maint else ("work", "In use") if using else
                      pc if on == "strata" else ("off", "Off")))
     if have["lemonade"]:
-        tabs.append(("lemonade", "Lemonade", ("down", "Not connected") if away else pc if on == "lemonade" else ("off", "Off")))
+        tabs.append(("lemonade", "Lemonade", ("down", "Not connected") if away else pc if on == "lemonade" else
+                     ("down", "Not answering") if st.get("lemonade") == "down" else ("off", "Off")))
     if nas:
         tabs.append(("ollama", "Ollama", ("down", "Not answering") if nas.get("loaded") is None else
                      ("off", "Paused") if nas.get("paused") else ("off", "Takes no jobs: Spare servers is off")
@@ -1050,7 +1067,7 @@ def state():
             "created": j.get("created"), "started": j.get("started"), "finished": j.get("finished"),
             "prompt": (j.get("prompt") or "")[:PROMPT_MAX], "answer": (j.get("answer") or "")[:ANSWER_MAX],
             "error": j.get("error"), "last_retry": j.get("last_retry"), "cloud_ok": bool(j.get("cloud_ok")),
-            "override": j.get("override"), "tools_job": bool(j.get("tools")), "has_images": bool(j.get("images")),
+            "override": j.get("override"), "no_scores": bool(j.get("no_scores")), "tools_job": bool(j.get("tools")), "has_images": bool(j.get("images")),
             "difficulty": j.get("difficulty"), "look": [ln.strip("[]") for ln in bq.look_lines(j)],
             "mark": _mark_of(j),
             "files": [os.path.basename(p) for p in j.get("files") or []] + [f"{c['name']} (copy)" for c in j.get("copies") or []],
@@ -1090,6 +1107,8 @@ def state():
         "settings": bq.queue_settings(), "cloud_max": bq.CLOUD_MAX,
         "loaded_key": mr.loaded_key(st.get("model_id"), policy),
         "providers": (provs := provider_list()),
+        "offered": [p.get("name") or p["id"] for p in _safe(lambda: _offered(hub), []) if p.get("kind") == "local"
+                    and p.get("on") and p.get("models")],
         "builtins": builtin_servers(have),
         "strata": strata_detail() if not hub and st.get("server") in (None, "strata") else None,
         "detail": st.get("detail"),
@@ -2303,7 +2322,7 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
   </div>
   <section class="box st-marks" id="st-marks">
     <div class="box-head"><h3 class="h">Marks <button class="info" type="button" data-tip="The average mark chats gave each model's answers, from 1 (useless) to 10 (used as it was), by kind of job. A helper model held back from a kind of job has averaged under 4 over at least 5 marks; Learn from marks under Limits turns that off." aria-label="About Marks: The average mark chats gave each model's answers, from 1 (useless) to 10 (used as it was), by kind of job. A helper model held back from a kind of job has averaged under 4 over at least 5 marks; Learn from marks under Limits turns that off."><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M8 7.2v4M8 4.9v.1"/></svg></button></h3><p class="side" id="mk-sub"></p></div>
-    <div class="mk-held" id="mk-held" hidden><h4 class="h mk-h">Held back now, from marks before this range</h4><div class="bars" id="mk-held-rows"></div></div>
+    <div class="mk-held" id="mk-held" hidden><h4 class="h mk-h">Also held back now</h4><div class="bars" id="mk-held-rows"></div></div>
     <div class="st-grid mk-grid" id="mk-grid">
       <div><h4 class="h mk-h">How answers were marked</h4><div id="mix-band"></div>
         <h4 class="h mk-h" style="margin-top:18px">Reasons given</h4><div id="mix-why"></div>
@@ -2573,9 +2592,11 @@ $("local-only").addEventListener("click", () => {
   saveSettings({local_only: on}, on ? "Local only on: nothing goes to the cloud" : "Local only off: the cloud is allowed again");
 });
 const spareServers = () => (data.providers || []).filter(p => p.on && p.kind === "local" && (p.models || []).length);
+// Also servers other machines offer the hub: the switch and the limit count them, as the router does.
+const anySpare = () => spareServers().length > 0 || !!data.nas || (data.offered || []).length > 0;
 function renderSpare() {
   const b = $("spare"), on = !!(data.settings && data.settings.spare);
-  b.hidden = !data.settings || (!spareServers().length && !data.nas);     // nothing to switch until there is a spare
+  b.hidden = !data.settings || !anySpare();     // nothing to switch until there is a spare
   b.setAttribute("aria-pressed", on ? "true" : "false");
   $("spare-t").textContent = on ? "Spare servers: on" : "Spare servers: off";
 }
@@ -2682,7 +2703,7 @@ function renderServers() {
   $("sg-pc").hidden = !box.children.length;
   for (const e of document.querySelectorAll("[data-needs]")) e.hidden = !have(e.dataset.needs);    // Help about servers not here
   $("first-run").hidden = !data.settings || !!data.hub || have("strata") || have("lemonade") || !!data.nas
-    || (data.providers || []).length > 0 || cloudSetUp();
+    || (data.providers || []).some(p => p.kind === "local") || (data.offered || []).length > 0 || cloudSetUp();
 }
 
 const PROVIDER = {nvidia: "NVIDIA", openrouter: "OpenRouter", codex: "Codex", opencode: "OpenCode"};
@@ -2906,8 +2927,9 @@ function modelChoice(j) {
     .map((e, i) => ({e, i, s: localStatus(e)})).sort((a, b) => a.s[0] - b.s[0] || a.i - b.i).map(x => Object.assign({}, x.e, {tag: x.s[1]}));
   const clouds = (j.tools_job || j.has_images) ? [] : (data.cloud_known || []);
   const isCloud = (m) => clouds.includes(m);
-  // Added servers that take queue jobs: chat and code jobs only (and jobs of no clear task), text only.
-  const provs = (j.tools_job || j.has_images || (data.scores && !["chat", "code", null, undefined].includes(j.task))) ? [] :
+  // Added servers that take queue jobs: chat and code jobs only (and jobs of no clear task), text only, never a
+  // review. Without model scores, other kinds too: this job's own record says so, or what is true now for a new one.
+  const provs = (j.tools_job || j.has_images || j.task === "review" || ((open ? !j.no_scores : data.scores) && !["chat", "code", null, undefined].includes(j.task))) ? [] :
     spareServers().flatMap(p => p.models.map(m => ({value: "prov-" + p.id + "/" + m, m, name: p.name})));
   const sel = el("select", {"data-k": "model:" + j.id, "aria-label": open ? "Model for this job's next try" : "Model to run this job again with",
       onchange: (ev) => { p.model = ev.target.value; render(true); }},
@@ -3045,6 +3067,7 @@ function jumpTo(id) {
   const j = data.jobs.find(x => x.id === id);
   if (!j) return;
   if (tab !== "all" && (tab === "active") !== OPEN.has(j.status)) tab = OPEN.has(j.status) ? "active" : "finished";
+  if (!filtered(j)) filt = noFilt();          // the filter hides it: the link would lead nowhere
   openIds.add(id); flashId = id; render(true); flashId = null;
   const n = $("job-" + id);
   if (n) { n.scrollIntoView({block: "nearest", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth"});
@@ -3507,21 +3530,21 @@ function renderLimits() {
     sel.classList.toggle("off", sel.value === "0");
   }
   const spares = spareServers();          // the row appears once there is a spare: the Ollama box, or a server added on this PC or the network
-  $("lim-spare").hidden = $("lim-spare-l").hidden = !spares.length && !data.nas;
+  $("lim-spare").hidden = $("lim-spare-l").hidden = !anySpare();
   // Rows for places that aren't set up here are left out: this PC's own servers (with the rows about them), the cloud.
   const pcNames = (have("strata") ? ["Strata"] : []).concat(have("lemonade") ? ["Lemonade"] : []);
-  const onPC = pcNames.length > 0 || spares.some(p => /^https?:\/\/(localhost|127\.|\[::1\])/.test(p.base_url || ""));
+  const onPC = pcNames.length > 0 || spares.some(p => /^https?:\/\/(localhost|127\.|\[::1\])/i.test(p.base_url || ""));
   $("lim-pc-n").textContent = pcNames.join(", ");
   const row = (id, on) => { const c = $(id).closest(".lim-cell");
     $(id).hidden = !on; document.querySelector('label[for="' + id + '"]').hidden = !on; if (c) c.hidden = !on; };
   row("lim-pc", onPC); row("lim-lpc", pcNames.length > 0 && cloudSetUp());
   row("lim-look", pcNames.length > 0); row("lim-redo", pcNames.length > 0);
   row("lim-cloud", cloudSetUp()); row("lim-wait", cloudSetUp()); $("cloud-more").hidden = !cloudSetUp();
-  const spareNames = (data.nas ? ["Ollama box"] : []).concat(spares.map(p => p.name)), spareN = $("lim-spare-n");
+  const spareNames = (data.nas ? ["Ollama box"] : []).concat(spares.map(p => p.name), data.offered || []), spareN = $("lim-spare-n");
   spareN.textContent = spareNames.slice(0, 2).join(", ") + (spareNames.length > 2 ? " …" : "");
   if (spareNames.length > 2) spareN.dataset.tip = spareNames.join(", ");   // the full list, since the label stops after two
   else delete spareN.dataset.tip;
-  const spareOn = (spares.length > 0 || !!data.nas) && !!s.spare;   // spare servers (the Ollama box among them) take jobs on their own
+  const spareOn = anySpare() && !!s.spare;   // spare servers (the Ollama box among them) take jobs on their own
   const dests = [spareOn && "the spare servers",
     s.cloud_parallel && "the cloud (only jobs that allow it)"].filter(Boolean);
   const joinOr = (a) => a.length > 1 ? a.slice(0, -1).join(", ") + " or " + a[a.length - 1] : a[0];

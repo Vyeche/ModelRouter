@@ -195,6 +195,43 @@ class RunOutcomes(unittest.TestCase):
         self.assertEqual((j["status"], j["fits"]), ("waiting", {}))
         self.assertIn("handed to the cloud", j["last_retry"])
 
+    # Without any model scores "fits" is {} too, though any loaded model may take the job (no_scores).
+
+    def test_without_scores_a_job_handed_to_the_cloud_is_the_clouds_alone(self):
+        bq = self.bq
+        for cut, said in ((bq.Cut("half an ans"), "ran out of room"), ("", "empty answer")):
+            for where, model in (("strata", "m"), ("provider", "lms/small")):
+                self.running(cloud_ok=True, fits={}, no_scores=True)
+                with self.with_here(False):                   # no other model here: the cloud is next
+                    j, _ = self.run_job(where, model, answer=(cut, "m-used"))
+                self.assertIn(said, j["last_retry"])
+                self.assertEqual((j["status"], j["fits"], bq.any_model(j)), ("waiting", {}, False), (said, where))
+                self.assertIsNone(bq.runnable_here(j, {"server": "strata", "model_id": "m"}, bq._policy()))
+                self.assertFalse(bq.provider_job_ok(j))
+
+    def with_here(self, gate):
+        here = {"strata": gate, "gate": gate, "lemonade": False, "ollama": False}
+        return mock.patch.object(self.bq, "_here_for", lambda *a, **k: dict(here))
+
+    def test_without_scores_an_added_servers_empty_answer_goes_to_another_model_here_if_there_is_one(self):
+        self.running(task="chat", fits={}, no_scores=True)
+        with self.with_here(True):
+            j, _ = self.run_job("provider", "lms/small", answer=("", "small"))
+        self.assertEqual((j["status"], j["provider_skipped"]), ("waiting", True))
+        self.assertTrue(self.bq.any_model(j))
+        self.running(task="chat", fits={}, no_scores=True, provider_skipped=False)
+        with self.with_here(False):
+            j, _ = self.run_job("provider", "lms/small", answer=("", "small"))
+        self.assertEqual(j["status"], "failed")                     # nothing else here: said at once, never hours later
+
+    def test_without_scores_the_last_cloud_round_leaves_the_job_to_a_model_here_if_there_is_one(self):
+        for gate, kw, status in ((True, {}, "waiting"), (False, {}, "failed"), (True, {"task": "review"}, "failed"),
+                                 (True, {"no_scores": False}, "failed")):
+            self.running(**dict(dict(cloud_ok=True, task="chat", fits={}, no_scores=True, cloud_rounds=99), **kw))
+            with self.with_here(gate):
+                j, _ = self.run_job("nvidia", "", raises=self.bq.CloudBusy("all busy"))
+            self.assertEqual((j["status"], bool(j.get("cloud_given_up"))), (status, status == "waiting"), (gate, kw))
+
     def test_a_plain_failure_fails_the_job_and_leaves_a_notice(self):
         self.running()
         j, _ = self.run_job(raises=RuntimeError("it broke"))

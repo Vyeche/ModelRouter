@@ -301,18 +301,26 @@ def live_state(timeout=3):
     return st
 
 
+_ollama_ps = {"at": 0.0, "url": None, "models": []}      # the last reply, so one pass over many jobs asks once
+
+
 def ollama_loaded(timeout=3):
     """Model names the Ollama box has loaded now (its /api/ps), or None if it isn't answering."""
     try:
-        return [m.get("name") or m.get("model") for m in (_get(OLLAMA + "/api/ps", timeout).get("models") or [])]
+        models = _get(OLLAMA + "/api/ps", timeout).get("models") or []
+        names = [m.get("name") or m.get("model") for m in models]
     except Exception:
+        _ollama_ps["at"] = 0.0
         return None
+    _ollama_ps.update(at=time.monotonic(), url=OLLAMA, models=models)
+    return names
 
 
 def ollama_ctx(name, timeout=3):
     """The context (tokens) the Ollama box loaded this model with, or None when it doesn't say."""
     try:
-        for m in _get(OLLAMA + "/api/ps", timeout).get("models") or []:
+        fresh = _ollama_ps["url"] == OLLAMA and _ollama_ps["at"] and time.monotonic() - _ollama_ps["at"] < 10
+        for m in _ollama_ps["models"] if fresh else _get(OLLAMA + "/api/ps", timeout).get("models") or []:
             if name in (m.get("name"), m.get("model")) and isinstance(m.get("context_length"), int):
                 return m["context_length"] or None
     except Exception:

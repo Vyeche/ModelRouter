@@ -252,7 +252,8 @@ class HubLanes(unittest.TestCase):
         self.assertGreater(len(seen), 50)
         self.assertEqual(sorted(keys - {"pid"} - hl.RUN_FIELDS - hl.OWN_QUEUE_FIELDS), [])
         self.assertFalse(hl.OWN_QUEUE_FIELDS & hl.RUN_FIELDS)
-        self.assertEqual(sorted(hl.RUN_FIELDS - keys), ["override"])      # from _unpin(), passed as **
+        self.assertEqual(sorted(hl.RUN_FIELDS - keys), ["fits", "no_scores", "override"])      # from _to_cloud(), passed as **
+        self.assertLessEqual(set(self.bq._to_cloud({"override": {"where": "provider"}})), hl.RUN_FIELDS)
 
     # ------------------------------------------------------------- leases
 
@@ -760,6 +761,37 @@ class TheMachineEnd(unittest.TestCase):
                                     "jobs": [ok, unlisted, stub], "settings": self.bq.queue_settings()},
                                    lambda m: None, own_process=True)
         self.assertEqual(seen, [ok["id"]])
+
+    def test_a_job_whose_chain_is_on_lemonade_gets_another_turn(self):
+        """What a turn left over usually runs on Strata next; one whose chain already used Lemonade may not, so it
+        would wait for ever."""
+        bq, first = self.bq, f"{1:012x}"
+        strata = {"server": "strata", "model_id": td.STRATA}
+        self.job(1, status="done", finished=time.time(), chain=first, ran_on={"server": "lemonade", "model": "gemma"})
+        for more in ({}, {"fallback": {"iq3s": False}}, {"guessed_chat": True}):
+            self.job(2, task="chat", fits={"lemonade-gemma4-e4b-it-nothink": False}, created=time.time() - 7200,
+                     chain=first, continue_from=first, lemonade_skipped=True, **more)
+            plan = bq.lemonade_plan(bq.all_jobs(), strata, bq._policy())
+            self.assertEqual((plan or {}).get("jobs"), [f"{2:012x}"], more)
+        bq.update(first, ran_on={"server": "strata", "model": "q"})
+        self.assertIsNone(bq.lemonade_plan(bq.all_jobs(), strata, bq._policy()))
+
+    def test_an_added_server_that_doesnt_answer_rests_before_the_hub_asks_it_again(self):
+        bq = self.bq
+        j = self.job(1, task="chat")
+        link = Link(lambda: {"running": []})
+        pc = hl.RemotePC(MACHINE, link)
+        pc.start(j["id"], "provider", "lm/small", False, ran_on={"server": "provider", "provider": "lm@box", "model": "small"})
+        a = link.sent[0]["attempt"]
+        link.inbox += [{"attempt": a, "msg": {"update": {"id": j["id"], "status": "waiting", "ran_on": None, "retries": 1,
+                                                         "provider_not_before": time.time() + 30}}}, {"attempt": a, "end": 0}]
+        pc.report(True)
+        j = bq.load(j["id"])
+        self.assertEqual((j["status"], j["prov_fails"], list(j["prov_down"])), ("waiting", {"lm@box": 0}, ["lm@box"]))
+        server = {"id": "lm@box", "kind": "local", "on": True, "models": ["small"]}
+        ask = lambda now: bq.provider_for(dict(j, created=0), [server], set(), now, False, True)
+        self.assertIsNone(ask(time.time()))
+        self.assertEqual(ask(time.time() + 60), ("lm@box", "small"))
 
     def test_a_turned_down_turn_isnt_planned_again(self):
         bq = self.bq

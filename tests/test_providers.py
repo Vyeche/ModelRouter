@@ -424,7 +424,7 @@ class Providers(unittest.TestCase):
                         c.sendall(b"SSH-2.0-OpenSSH\r\n")
             threading.Thread(target=answer, daemon=True).start()
             p = {"base_url": f"http://127.0.0.1:{odd.getsockname()[1]}/v1"}
-            self.assertEqual((prov.loaded_models(p), prov.loaded_context(p)), (None, None))
+            self.assertEqual((prov.loaded_models(p), prov.loaded_context(p)), (False, None))
             self.assertEqual(prov.check(p["base_url"]), (False, [], prov.NOT_WEB))
             with self.assertRaises(RuntimeError) as e:
                 prov.chat(p, "m", [{"role": "user", "content": "x"}], 50, timeout=10)
