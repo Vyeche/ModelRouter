@@ -132,7 +132,16 @@ class SplitJobs(unittest.TestCase):
         self.assertIn("## Part 1 of 3 (by g)\npool/data1", seen)
         self.assertIn("## Part 2 of 3\n(missing: this part failed", seen)
         self.assertIn("## Part 3 of 3 (by s)\npool/data3", seen)
-        self.assertTrue(seen.endswith("List every dataset the log names."))
+        self.assertTrue(seen.endswith("List every dataset the log names.\n\nPart 2 of 3 is missing. Start the answer "
+                                      "with one line saying so: \"Incomplete: part 2 of 3 is missing.\""))
+        self.assertNotIn("Incomplete", bq.SPLIT_JOIN_ASK)          # never an example the model copies when none is
+        bq.update(b, status="done", answer="x" * 9000)
+        self.assertTrue(bq.join_prompt(bq.load(join["id"])).endswith("List every dataset the log names."))
+        self.assertIn("x" * 9000, bq.join_prompt(bq.load(join["id"])))        # a long part's answer arrives whole
+        self.assertEqual(bq.join_tokens(bq.load(join["id"])), (len("pool/data1") * 2 + 9000) // 3 + 500)
+        bq.update(b, answer="x" * 90000)
+        self.assertEqual(bq.join_tokens(bq.load(join["id"])), bq.SPLIT_JOIN_TOKENS[1])
+        bq.update(b, status="failed", answer=None)
         said = bq.describe(bq.load(join["id"]))
         self.assertIn("part 1 on ollama, part 3 on LM Studio; part 2 missing", said)
 
@@ -183,6 +192,32 @@ class SplitJobs(unittest.TestCase):
         bq.provider_failed(bq.load(other["id"]), "box", time.time() + 60)
         self.assertNotIn("box", bq.load(a)["prov_down"])                      # nor the other way round
         self.assertEqual(bq.load(other["id"])["prov_fails"], {"box": 1})
+
+    def test_a_chain_never_has_steps_on_both_strata_and_lemonade(self):
+        """The maintainer's rule: one chain keeps to whichever of the two it used first; the cloud, the Ollama box
+        and added servers may still take its other steps."""
+        bq, join = self.bq, f"{9:012x}"
+        lem = {"fits": {"lemonade-gemma4-e4b-it-nothink": False}, "fallback": {"iq3s": False}, "lemonade_gain": 2.2}
+        self.waiting(1, status="done", finished=time.time(), split="part", split_of=join, part="1/2",
+                     ran_on={"server": "lemonade", "model": "gemma"})
+        self.waiting(2, task="chat", created=time.time() - 3600, split="part", split_of=join, part="2/2", **lem)
+        self.waiting(9, split="join", parts=[f"{1:012x}", f"{2:012x}"], prompt=bq.SPLIT_JOIN_ASK + "x")
+        self.assertEqual(bq.chain_pc(bq.load(f"{2:012x}")), "lemonade")
+        started, _ = self.one_pass()
+        self.assertIsNone(self.lane(started, 2))                 # waited long, but never on Strata: its chain used Lemonade
+        # a chain that used Strata is never in a Lemonade turn
+        bq.update(f"{1:012x}", ran_on={"server": "strata", "model": "q"})
+        jobs = bq.all_jobs()
+        self.assertEqual(bq.chain_pc(bq.load(f"{2:012x}"), jobs), "strata")   # so lemonade_plan leaves it out
+        self.assertIsNone(bq.chain_pc({"id": "f" * 12}, jobs))                 # a job alone: no rule
+        started, _ = self.one_pass()
+        self.assertEqual(self.lane(started, 2), "strata")        # and Strata takes it
+        # the cloud may take a step of any chain
+        bq.update(f"{2:012x}", status="waiting", ran_on=None)
+        bq.update(f"{1:012x}", ran_on={"server": "lemonade", "model": "gemma"})
+        bq.update(f"{2:012x}", cloud_ok=True, fits={})
+        started, _ = self.one_pass()
+        self.assertEqual(self.lane(started, 2), "nvidia")
 
     def test_the_hub_sends_a_join_with_its_parts(self):
         import hub_lanes as hl

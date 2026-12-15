@@ -280,6 +280,9 @@ Lab scores say how a model did on tests. The queue also keeps how it did on your
     job each, so the parts spread out by themselves. On the GPU PC, Strata and Lemonade never run at once, so at
     most one part runs there; the others go to the Ollama box, added servers, other machines (on the hub) and the
     cloud.
+  - A job chain (a split job's parts and join, a follow-up chain, a two-model job) never has steps on both Strata
+    and Lemonade: once one step ran on one of them, the chain's other steps on this PC use the same one. The cloud,
+    the Ollama box and added servers may take any step.
   - The joining step waits for every part, then merges their answers in order. If a part ended badly, it joins the
     rest and says at the top which part is missing; if none finished, it fails. Collect the joining step; cancelling
     it stops its parts. `result` says where each part ran, and the Queue page links the parts and the join.

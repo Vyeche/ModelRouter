@@ -83,7 +83,8 @@ PROVIDER_TRIES = 3             # an added server that fails a job this many time
 PROVIDER_GAVE_UP = 4102444800  # the "skipped for good" mark in a job's prov_down (year 2100)
 SPLIT_MAX = 5                  # parts one split job may have (#210): with its joining step, within MAX_OPEN
 SPLIT_PART_CHARS = 24000       # about 6,000 tokens: a part fits an added server's small window, with room to answer
-SPLIT_ANSWER_CHARS = 6000      # each part's answer, trimmed, that the joining step gets
+SPLIT_ANSWER_CHARS = 12000     # each part's answer, trimmed, that the joining step gets (a long list must fit whole)
+SPLIT_JOIN_TOKENS = (2000, 8000)    # the joining step's answer room: about what its parts wrote, within these
 SPLIT_MIN_CHARS = 2000         # shorter than this, one model reads it faster than parts can be joined
 SPLIT_TEXT_MAX = 2 * 1024 * 1024    # the text a split job may cut, in all (its parts go as file copies)
 MAX_WAIT_S = int(os.environ.get("MODEL_ROUTER_BATCH_MAX_WAIT") or 12 * 3600)
@@ -2255,8 +2256,7 @@ SPLIT_PART_NOTE = ("\n\n(This is part {k} of {n} of a longer text, cut so severa
 SPLIT_JOIN_ASK = ("Several models each worked on one part of a longer text, with the task below. Their answers are "
                   "above, part by part. Join them into one answer to the task, ready to use: keep the parts' order, "
                   "remove repeats, put back together anything that runs across two parts, and add nothing the parts "
-                  "don't give. If a part is missing, start the answer with one line saying so (for example "
-                  "\"Incomplete: part 3 of 4 is missing\").\n\n## The task each part had\n")
+                  "don't give.\n\n## The task each part had\n")
 
 
 def split_text(sections, n):
@@ -2390,8 +2390,10 @@ def submit_split(prompt, who, think, yesno, files, images, max_tokens, cloud_ok,
 
 
 def join_prompt(job):
-    """The prompt the joining step of a split job runs with: each part's answer, then the task."""
-    parts, out = job.get("parts") or [], []
+    """The prompt the joining step of a split job runs with: each part's answer, then the task, and only when a part
+    is missing, a line asking the model to say which (an example of that line in every prompt was copied even when
+    nothing was missing)."""
+    parts, out, missing = job.get("parts") or [], [], []
     for k, pid in enumerate(parts, 1):
         try:
             p = load(pid)
@@ -2404,7 +2406,25 @@ def join_prompt(job):
         else:
             out.append(f"## Part {k} of {len(parts)}\n(missing: this part {p.get('status') or 'gave no answer'}, so "
                        "its text was not covered)")
-    return "\n\n".join(out) + "\n\n" + job["prompt"]
+            missing.append(str(k))
+    tail = ""
+    if missing:
+        tail = (f"\n\nPart {', '.join(missing)} of {len(parts)} is missing. Start the answer with one line saying so: "
+                f"\"Incomplete: part {', '.join(missing)} of {len(parts)} is missing.\"")
+    return "\n\n".join(out) + "\n\n" + job["prompt"] + tail
+
+
+def join_tokens(job):
+    """Answer room for a joining step the sender gave no max_tokens: about what its parts wrote (a merge is no
+    longer than its parts), within SPLIT_JOIN_TOKENS. Strata's own default was too short for three long lists."""
+    wrote = 0
+    for pid in job.get("parts") or []:
+        try:
+            wrote += len(load(pid).get("answer") or "")
+        except (OSError, ValueError):
+            pass
+    lo, hi = SPLIT_JOIN_TOKENS
+    return max(lo, min(hi, wrote // 3 + 500))
 
 
 def split_lines(job):
@@ -2435,6 +2455,21 @@ def chain_key(job):
     """The job chain a job belongs to: a split job's parts and join, a follow-up chain (a two-model job's two
     steps are one), else the job alone."""
     return job.get("split_of") or job.get("chain") or job.get("id")
+
+
+PC_SERVERS = ("strata", "lemonade")
+
+
+def chain_pc(job, jobs=None):
+    """'strata' or 'lemonade' when another job of this job's chain ran (or runs) on that one on this PC: a chain
+    keeps to it, and never has steps on both (the maintainer's rule, 2026-12-14). None when none has yet."""
+    key = chain_key(job)
+    for j in (all_jobs() if jobs is None else jobs):
+        if j.get("id") != job.get("id") and chain_key(j) == key and j.get("status") in ("done", "running"):
+            server = (j.get("ran_on") or {}).get("server")
+            if server in PC_SERVERS:
+                return server
+    return None
 
 
 def provider_failed(job, pid, pause):
@@ -2740,6 +2775,8 @@ def dispatch(pc=None):
                                  and waited < t["collect_s"]
                                  and now - (last.get("ended") or 0) >= t["min_gap_s"])
                 here = runnable_here(job, state, policy, fallback=not hold_for_turn)
+                if here and here[0] in PC_SERVERS and chain_pc(job, jobs) not in (None, here[0]):
+                    here = None              # its chain ran on the other one: Strata and Lemonade never mix in a chain
                 if here and not same_as_draft(job, here[0], here[1], now):
                     local = pc.start(job["id"], here[0], here[1], here[2])
                     busy_local = True
@@ -4069,7 +4106,7 @@ def _run(job_id, where, model_id, think, inside_turn=None):
         if job.get("continue_from"):
             job = dict(job, prompt=chain_prompt(job))
         if job.get("parts"):
-            job = dict(job, prompt=join_prompt(job))
+            job = dict(job, prompt=join_prompt(job), max_tokens=job.get("max_tokens") or join_tokens(job))
         if job.get("tools") and where != "strata":
             raise RuntimeError("a tools job reached a server other than Strata")      # never: routing prevents it
         if where == "strata" and job.get("tools"):
@@ -4520,7 +4557,7 @@ def lemonade_plan(jobs, state, policy, now=None, idle_for=0, last=None):
     if now - ((last_turn() if last is None else last).get("ended") or 0) < t["min_gap_s"]:   # last: the PC's report
         return None
     lemon = [j for j in jobs if j.get("status") == "waiting" and j.get("fits") and not parent_hold(j) and not j.get("tools")
-             and not j.get("lemonade_skipped")
+             and not j.get("lemonade_skipped") and chain_pc(j, jobs) != "strata"
              and all(policy["models"].get(k, {}).get("server") == "lemonade" for k in j["fits"])]
     if not lemon:
         return None
@@ -4746,7 +4783,8 @@ def lemonade_turn(key, wait=True):
                         qs = queue_settings()
                         nxt = [j for j in sorted((local_view(x, policy, qs) for x in all_jobs()), key=order_of)
                                if j.get("status") == "waiting" and key in (j.get("fits") or {}) and j["id"] not in tried
-                               and j.get("not_before", 0) <= now and not parent_hold(j)]
+                               and j.get("not_before", 0) <= now and not parent_hold(j)
+                               and chain_pc(j) != "strata"]
                         if not nxt:
                             break
                         j = nxt[0]
