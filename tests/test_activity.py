@@ -162,6 +162,23 @@ class ThePage(unittest.TestCase):
         with mock.patch.object(dashboard, "activity", side_effect=ValueError("odd")):
             self.assertEqual(dashboard.state()["activity"], [])
 
+    def test_large_text_is_sent_packed_to_a_browser_that_asks(self):
+        import gzip
+        big = b"queue " * 2000
+        sent, packed = dashboard._packed(big, "br;q=1.0, gzip;q=0.8")
+        self.assertTrue(packed)
+        self.assertEqual(gzip.decompress(sent), big)
+        self.assertLess(len(sent), len(big) // 10)
+        for accepts in (None, "", "identity", "br", "notgzip"):               # not asked for: as it is
+            self.assertEqual(dashboard._packed(big, accepts), (big, False), accepts)
+        self.assertEqual(dashboard._packed(b"{}", "gzip"), (b"{}", False))      # too small to be worth it
+
+    def test_the_page_starts_out_of_sight_until_its_first_answer(self):
+        page = dashboard.PAGE
+        self.assertIn('<body class="boot">', page)
+        self.assertIn("body.boot #servers, body.boot main { visibility: hidden; }", page)
+        self.assertEqual(page.count('document.body.classList.remove("boot")'), 2)      # with an answer, and without one
+
     def test_every_limit_can_still_be_saved(self):
         # The page finds the limits by ".limits select" and names each by its label: one outside would stop saving, silently.
         page = dashboard.PAGE
