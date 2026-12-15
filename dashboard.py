@@ -910,7 +910,17 @@ def activity(jobs, st, have, providers, nas, settings, gate=None, maint=None, cl
     return out
 
 
-def server_cards(tabs, st, nas, providers, jobs, offered=(), home="", now=None):
+def lab_models(policy):
+    """{"strata": [names], "lemonade": [names]}: the models this machine's own test scores and policy.json both know, so
+    the ones the queue can use here. Empty without scores: what else is on the disk isn't known, so it isn't said."""
+    out, scored = {"strata": [], "lemonade": []}, {mr.model_key(r) for r in mr.load_lab().get("rows") or [] if not mr.is_denied(r, policy)}
+    for key, m in (policy.get("models") or {}).items():
+        if key in scored and not m.get("skip") and m.get("server") in out:
+            out[m["server"]].append((m.get("health_ids") or [key])[0])
+    return out
+
+
+def server_cards(tabs, st, nas, providers, jobs, offered=(), home="", lab=None, now=None):
     """The Servers page: one card for each server the Activity box knows (not the cloud), with its light and state, the
     model the queue uses, the others it has, its jobs in each of the last 24 hours and whether it answered in the last
     one. loaded says whether the model is in memory now; None when the server doesn't say."""
@@ -932,7 +942,8 @@ def server_cards(tabs, st, nas, providers, jobs, offered=(), home="", now=None):
              "model": None, "loaded": None, "others": [], "where": home or "this PC", "why": "", "seen": None, "up": None}
         if key in ("strata", "lemonade"):
             c["model"] = st.get("model_id") if st.get("server") == key else None
-            c["loaded"] = True if c["model"] else False
+            c["loaded"] = bool(c["model"])
+            c["others"] = [{"name": m, "loaded": False, "used": True} for m in (lab or {}).get(key) or [] if m.lower() != (c["model"] or "").lower()]
         elif key == "ollama":
             have = (nas or {}).get("loaded") or []
             c.update(name="Ollama box", model=have[0] if have else None, others=have[1:], loaded=bool(have), where=_host(mr.OLLAMA),
@@ -1066,7 +1077,8 @@ def state():
                                            turns or ({"now": [{"doing": "using"}]} if hub and hub["busy"] else None), maint,
                                            away=bool(hub and not hub["connected"]),
                                            cloud=bool(bq.known_cloud_models(policy)), offered=_offered(hub)), [])),
-        "servers": _safe(lambda: server_cards(tabs, st, nas, provs, jobs, _offered(hub), (hub or {}).get("machine") or ""), []),
+        "servers": _safe(lambda: server_cards(tabs, st, nas, provs, jobs, _offered(hub), (hub or {}).get("machine") or "",
+                                              None if hub else _safe(lambda: lab_models(policy), None)), []),
         "last_hour": _safe(last_hour, None),
         "maintenance": maint if maint or have["strata"] else None,      # None: no Strata here to rest
         "hub": {k: hub[k] for k in ("machine", "connected", "busy")} if hub else None,
@@ -1399,6 +1411,7 @@ PAGE = r"""<!DOCTYPE html>
   --text: #e8e8e8; --muted: #a9a9a9; --faint: #9a9a9a;
   --accent: #e67e00; --accent-soft: rgba(230,126,0,.14); --accent-line: rgba(230,126,0,.55); --accent-text: #ffa53d; --on-accent: #1b1b1b;
   --ok: #6cc788; --ok-soft: rgba(108,199,136,.13); --ok-line: rgba(108,199,136,.45);
+  --ok-glow: rgba(108,199,136,.4); --accent-glow: rgba(230,126,0,.5); --bad-glow: rgba(240,122,110,.4);      /* the big status lights */
   --bad: #f07a6e; --bad-text: #f58a7f; --bad-soft: rgba(240,122,110,.13); --bad-line: rgba(240,122,110,.45);
   --wait: #9fb4d6; --wait-soft: rgba(159,180,214,.12);
   --relay: #c49be8; --switch: #e8c76a;
@@ -1921,36 +1934,39 @@ pre .nh.first { margin-top: 0; }
 .notice .n-model { color: var(--faint); font-size: .78rem; overflow-wrap: anywhere; }
 .notice .n-detail { color: var(--muted); font-size: .84rem; overflow-wrap: anywhere; }
 /* The Servers page: big lights and numbers, then charts; two servers to a row. */
-.sv-top { margin-bottom: 14px; } .sv-top .val { font-size: 1.9rem; } .sv-top .val small { margin-left: 6px; font-size: .95rem; font-weight: 500; letter-spacing: 0; color: var(--muted); }
+.sv-top { margin-bottom: 14px; } .sv-top .kpi .val { font-size: 2rem; } .sv-top .kpi .lbl { font-size: .88rem; } .sv-top .val small { margin-left: 6px; font-size: .95rem; font-weight: 500; letter-spacing: 0; color: var(--muted); }
 .sv-top .kpi { padding-bottom: 14px; }
 .sv-pc, .sv-card { padding: 18px 20px; } .sv-pc { margin-bottom: 14px; }
 .sv-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; margin-bottom: 14px; } .sv-grid:empty { display: none; } .sv-grid > :last-child:nth-child(odd) { grid-column: 1 / -1; }
 .sv-card { display: flex; flex-direction: column; min-width: 0; transition: border-color .4s ease-out; }
-.sv-card.ready { border-color: var(--ok-line); } .sv-card.work { border-color: rgba(230,126,0,.6); } .sv-card.down { border-color: var(--bad-line); }
+.sv-card.ready { border-color: var(--ok-line); } .sv-card.work { border-color: var(--accent-line); } .sv-card.down { border-color: var(--bad-line); }
 .sv-head { display: flex; align-items: center; gap: 14px; min-width: 0; } .sv-head h3 { margin: 0; font-size: 1.2rem; font-weight: 600; letter-spacing: -.01em; overflow-wrap: anywhere; }
-.sv-state { margin-left: auto; font-size: 1rem; font-weight: 600; color: var(--muted); text-align: right; font-variant-numeric: tabular-nums; }
+.sv-state { flex: none; white-space: nowrap; margin-left: auto; font-size: 1rem; font-weight: 600; color: var(--muted); text-align: right; font-variant-numeric: tabular-nums; }
 .ready .sv-state { color: var(--ok); } .work .sv-state { color: var(--accent-text); } .down .sv-state { color: var(--bad-text); }
-.lamp.big { width: 17px; height: 17px; } .lamp.big.ready { box-shadow: 0 0 0 3px var(--ok-soft), 0 0 14px rgba(108,199,136,.4); }
-.lamp.big.work { box-shadow: 0 0 0 3px var(--accent-soft), 0 0 14px rgba(230,126,0,.5); } .lamp.big.down { border-radius: 3px; box-shadow: 0 0 0 3px var(--bad-soft), 0 0 14px rgba(240,122,110,.4); }
+.lamp.big { width: 17px; height: 17px; } .lamp.big.ready { box-shadow: 0 0 0 3px var(--ok-soft), 0 0 14px var(--ok-glow); }
+.lamp.big.work { box-shadow: 0 0 0 3px var(--accent-soft), 0 0 14px var(--accent-glow); } .lamp.big.down { border-radius: 3px; box-shadow: 0 0 0 3px var(--bad-soft), 0 0 14px var(--bad-glow); }
 .sv-model { margin: 10px 0 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 14px; min-width: 0; }
 .sv-model .mono { font-size: 1rem; color: var(--text); overflow-wrap: anywhere; } .sv-model .side { font-size: .88rem; }
-.sv-more { margin-top: 8px; border: 0; padding: 0; } .sv-more ul { list-style: none; margin: 0 0 4px; padding: 0; display: grid; gap: 4px; font-size: .84rem; max-height: 240px; overflow: auto; }
-.sv-more li { display: flex; justify-content: space-between; gap: 12px; } .sv-more .mono { overflow-wrap: anywhere; } .sv-more .in { color: var(--ok); white-space: nowrap; }
-.sv-charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 14px 26px; margin-top: auto; padding-top: 14px; }
-.sv-ct { display: flex; justify-content: space-between; gap: 10px; margin-bottom: 6px; font-size: .88rem; color: var(--muted); } .sv-ct b { color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
+details.sv-more { margin-top: 14px; padding-top: 8px; } .sv-more ul { list-style: none; margin: 0 0 4px; padding: 0; display: grid; gap: 4px; font-size: .84rem; max-height: 240px; overflow: auto; }
+.sv-more li { display: flex; justify-content: space-between; gap: 12px; } .sv-more .mono { overflow-wrap: anywhere; } .sv-more li > span + span { flex: none; white-space: nowrap; } .sv-more .in { color: var(--ok); }
+.sv-charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 14px 26px; align-items: end; padding-top: 14px; }
+.sv-ct { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 8px; margin-bottom: 6px; font-size: .88rem; color: var(--muted); } .sv-ct b { white-space: nowrap; color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
 .sv-bars { display: flex; align-items: flex-end; gap: 2px; height: 46px; border-bottom: 1px solid var(--line-2); } .sv-bars > span { flex: 1; min-width: 0; height: 100%; display: flex; flex-direction: column; justify-content: flex-end; gap: 1px; }
 .sv-bars i { display: block; border-radius: 3px 3px 0 0; background: var(--wait); } .sv-bars i.f { background: var(--bad); }
 .sv-up { display: flex; align-items: flex-end; gap: 3px; height: 47px; } .sv-up i { flex: 1; min-width: 0; height: 100%; border-radius: 2px; background: var(--ok); }
 .sv-up i.no { height: 38%; background: var(--bad); } .sv-up i.na { height: 3px; background: var(--line-2); }
 .sv-ax { display: flex; justify-content: space-between; margin-top: 4px; font-size: .78rem; color: var(--muted); }
 .sv-read { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 18px 26px; margin-top: 16px; }
-.sv-read .l { font-size: .88rem; color: var(--muted); } .sv-read .v { font-size: 2.3rem; font-weight: 600; line-height: 1.15; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
+.sv-read .l { font-size: .88rem; color: var(--muted); } .sv-read .v { font-size: 2.5rem; font-weight: 600; line-height: 1.12; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
 .sv-read .v small { margin-left: 2px; font-size: 1.1rem; font-weight: 500; color: var(--muted); } .sv-read .s { font-size: .86rem; color: var(--muted); }
-.sv-line { display: block; width: 100%; height: 74px; margin-top: 8px; border-bottom: 1px solid var(--line-2); overflow: visible; }
+.sv-plot { position: relative; margin-top: 8px; } .sv-now { position: absolute; right: -3px; width: 7px; height: 7px; margin-top: -3.5px; border-radius: 50%; background: var(--accent); }
+.sv-line { display: block; width: 100%; height: 74px; border-bottom: 1px solid var(--line-2); overflow: visible; }
 .sv-line .g { stroke: var(--line); stroke-width: 1; vector-effect: non-scaling-stroke; } .sv-line .area { fill: var(--accent-soft); }
 .sv-line .line { fill: none; stroke: var(--accent); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; vector-effect: non-scaling-stroke; }
 @media (max-width: 860px) { .sv-grid { grid-template-columns: minmax(0, 1fr); } }
-@media (max-width: 640px) { .sv-pc, .sv-card { padding: 14px 16px; } .sv-read { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px 18px; } .sv-read .v { font-size: 1.9rem; } .sv-line { height: 52px; }
+@media (max-width: 640px) { .sv-pc, .sv-card { padding: 14px 16px; } .sv-read { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px 18px; } .sv-read .v { font-size: 2rem; } .sv-top .kpi .val { font-size: 1.6rem; }
+  .sv-charts { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 18px; } .sv-charts > :only-child { grid-column: 1 / -1; } .sv-up { gap: 2px; }
+  .sv-line { height: 52px; }
   .sv-more > summary { min-height: 44px; } #srv-add { min-height: 44px; } }
 .notice .n-fix { font-size: .86rem; display: flex; gap: 12px; flex-wrap: wrap; align-items: baseline; }
 .pop { position: fixed; right: 20px; bottom: 20px; z-index: 50; width: min(380px, calc(100vw - 40px)); padding: 16px;
@@ -2004,13 +2020,14 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
 .maint-set { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr); gap: 12px 28px; align-items: center; padding: 18px 20px; }
 .maint-set h3 { margin: 0 0 4px; font-size: 1.05rem; }
 .maint-set .side { margin: 0; max-width: 62ch; } #maint-note:not(:empty) { margin-top: 6px; }
+#maint-body > .side + .maint-row { margin-top: 12px; }
 .maint-row { display: flex; flex-wrap: wrap; gap: 10px; align-items: stretch; }
 .maint-row > * { min-height: 42px; border-radius: 8px !important; font: inherit !important; font-size: .9rem !important; }      /* one height, one shape, one text size */
 .maint-row input[type=text] { flex: 1 1 220px; min-width: 0; color: var(--text); background: var(--panel-2); border: 1px solid var(--line-2); padding: 4px 14px; }
 .maint-row select { flex: none; color: var(--text); background: var(--panel-2); border: 1px solid var(--line-2); padding: 4px 12px; }
 .maint-row .btn { flex: none; padding: 4px 16px; font-weight: 600 !important; border-color: var(--accent); color: var(--accent-text); } .maint-row .btn.primary { color: var(--on-accent); }
 @media (max-width: 860px) { .maint-set { grid-template-columns: minmax(0, 1fr); } }
-@media (max-width: 640px) { .maint-row input[type=text], .maint-row select, .maint-row .btn { min-height: 44px; } }
+@media (max-width: 640px) { .maint-set { padding: 14px 16px; } .maint-row input[type=text], .maint-row select, .maint-row .btn { min-height: 44px; flex: 1 1 100%; } }
 .lemon-ready h2 { margin: 0 0 4px; font-size: .95rem; }
 .lemon-ready p { margin: 0 0 8px; color: var(--muted); font-size: .86rem; max-width: 75ch; }
 .lemon-ready ol { margin: 0; padding-left: 1.3em; font-size: .84rem; color: var(--muted); }
@@ -2137,7 +2154,7 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
   </nav>
   <div class="top-r"><div class="fresh loading" id="fresh">Loading…</div>
     <button class="lonly snd" id="snd" type="button" aria-pressed="false"
-      data-tip="Soft sounds, in this browser only. A finished job plays the next note of a small tune, a failed one two low notes, and an empty queue a short chime. At most one sound every few seconds."><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 6v4h2.6L8.5 13V3L5.1 6z"/><path class="wave" d="M10.8 6a3 3 0 0 1 0 4M12.6 4.2a5.4 5.4 0 0 1 0 7.6"/></svg><span id="snd-t">Sounds: off</span></button></div>
+      data-tip="Soft sounds, in this browser only. A finished job plays the next note of a small tune, a failed one two low notes, and an empty queue a short chime. At most one sound each time the page refreshes."><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 6v4h2.6L8.5 13V3L5.1 6z"/><path class="wave" d="M10.8 6a3 3 0 0 1 0 4M12.6 4.2a5.4 5.4 0 0 1 0 7.6"/></svg><span id="snd-t">Sounds: off</span></button></div>
   <div class="servers" id="servers">
     <div class="sgroup" id="sg-pc" role="group" aria-labelledby="sg-pc-l"><span class="sg-l" id="sg-pc-l">This PC</span><div class="sg-c" id="srv-pc"></div></div>
     <div class="sgroup" id="sg-spare" role="group" aria-labelledby="sg-spare-l"><span class="sg-l" id="sg-spare-l">Spares</span>
@@ -3670,7 +3687,7 @@ function renderAll(force) {
   if (view === "queue") { renderMaintQueue(); renderLemonReady(); renderToday(); renderTabs(); renderJobs(force); renderSide(); }
   else if (view === "stats") renderStats();
   else if (view === "notices") renderNotices();
-  else if (view === "server-list") renderServerList();
+  else if (view === "server-list") renderServerList(force);
   else if (view === "settings") renderSettings();
   else if (view === "hooks") renderRemind();
   else renderHelp();
@@ -4281,14 +4298,15 @@ function renderMaintSet(force) {
   const typing = document.activeElement && ["maint-reason", "maint-len"].includes(document.activeElement.id);
   if (box.hidden || maintBusy || (typing && !force) || body.dataset.on === String(!!m) && !force && !m) return;
   body.dataset.on = String(!!m);
+  const had = body.contains(document.activeElement), refocus = () => { const b = body.querySelector("button"); if (had && b) b.focus({preventScroll: true}); };
   if (m) {
     body.replaceChildren(el("p", {class: "side"}, ...maintLine(m)),
       el("div", {class: "maint-row"}, el("button", {class: "btn primary", type: "button", "data-k": "maint-end", text: "End maintenance",
         onclick: () => maintSave({on: false})})));
-    return;
+    refocus(); return;
   }
   const reason = el("input", {type: "text", id: "maint-reason", maxlength: "200", "data-k": "maint-reason",
-    placeholder: "What you're doing, e.g. benchmarking two builds", "aria-label": "Reason", "aria-describedby": "maint-about",
+    placeholder: "What you're doing", "aria-label": "Reason", "aria-describedby": "maint-about",
     oninput: (e) => { maintDraft.reason = e.target.value; }});
   reason.value = maintDraft.reason;
   const len = el("select", {id: "maint-len", "data-k": "maint-len", "aria-label": "How long",
@@ -4299,11 +4317,16 @@ function renderMaintSet(force) {
     el("button", {class: "btn", type: "button", "data-k": "maint-start", text: "Start maintenance",
       onclick: () => { maintDraft = {reason: "", len: ""};
         maintSave({on: true, reason: reason.value.trim(), minutes: len.value ? parseInt(len.value, 10) : null}); }})));
+  refocus();
 }
 const svOpen = new Set(), svLight = new Map();        // folds someone opened, and each light as last drawn
-const svLamp = (id, light) => { const was = svLight.get(id); svLight.set(id, light); return el("span", {class: "lamp big " + light + (was && was !== light ? " changed" : "")}); };
+const svNews = [];                                     // lights that changed, for screen readers
+const svLamp = (id, light) => { const was = svLight.get(id); svLight.set(id, light); return el("span", {class: "lamp big " + light + (was && was !== light ? " changed" : ""),
+  style: light === "work" ? "animation-delay:-" + Math.round(performance.now() % 1600) + "ms" : null}); };      // the pulse carries on where it was
 const svAxis = (from) => el("div", {class: "sv-ax"}, el("span", {text: from}), el("span", {text: "now"}));
-const svHead = (id, light, name, state) => el("div", {class: "sv-head"}, svLamp(id, light), el("h3", {text: name}), el("span", {class: "sv-state", text: state}));
+const svHead = (id, light, name, state) => { const was = svLight.get(id);
+  if (was && was !== light && id !== "strata") svNews.push(name + ": " + state.replace(/, .*/, ""));         // Strata's own changes are said already
+  return el("div", {class: "sv-head"}, svLamp(id, light), el("h3", {text: name}), el("span", {class: "sv-state", text: state})); };
 function svLine(vals, what) {
   // The last hour, always on a scale of 0 to 100%. Minutes nobody recorded stay empty.
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg"), y = (v) => (72 - 70 * Math.min(100, Math.max(0, v)) / 100).toFixed(1);
@@ -4319,13 +4342,15 @@ function svLine(vals, what) {
   return svg;
 }
 function svReading(label, value, sub, vals) {
+  const last = vals ? vals[vals.length - 1] : null;
   return el("div", {}, el("div", {class: "l", text: label}), el("div", {class: "v"}, value == null ? "–" : String(Math.round(value)), value == null ? null : el("small", {text: "%"})),
-    el("div", {class: "s", text: sub}), vals ? svLine(vals, label) : null, vals ? svAxis("1 hour ago") : null);
+    el("div", {class: "s", text: sub}), vals ? el("div", {class: "sv-plot"}, svLine(vals, label), last == null ? null :
+      el("i", {class: "sv-now", style: "top:" + (100 * (72 - 70 * Math.min(100, Math.max(0, last)) / 100) / 74).toFixed(1) + "%"})) : null, vals ? svAxis("1 hour ago") : null);
 }
 function svDay(c) {
   const n = c.day.reduce((a, b) => a + b, 0), bad = c.failed.reduce((a, b) => a + b, 0), top = Math.max(1, ...c.day.map((v, i) => v + c.failed[i]));
   const when = (i) => i === 23 ? "the last hour" : 24 - i + " h ago", total = (n + bad || "none") + " in 24 hours" + (bad ? ", " + bad + " failed" : "");
-  return el("div", {}, el("div", {class: "sv-ct"}, el("span", {text: "Jobs per hour"}), el("b", {text: total})),
+  return el("div", {}, el("div", {class: "sv-ct", "aria-hidden": "true"}, el("span", {text: "Jobs per hour"}), el("b", {text: total})),
     el("div", {class: "sv-bars", role: "img", "aria-label": c.name + ", jobs per hour: " + total}, ...c.day.map((v, i) => {
       const f = c.failed[i], h = (x) => "height:" + Math.max(6, Math.round(100 * x / top)) + "%";
       return el("span", {title: when(i) + " · " + (v + f) + (v + f === 1 ? " job" : " jobs") + (f ? ", " + f + " failed" : "")}, f ? el("i", {class: "f", style: h(f)}) : null, v ? el("i", {style: h(v)}) : null); })),
@@ -4334,7 +4359,7 @@ function svDay(c) {
 function svUp(c) {
   const known = c.up.filter(v => v != null), yes = known.filter(Boolean).length;
   const says = !known.length ? "first look soon" : yes === known.length ? "every time" : !yes ? "never" : yes + " of " + known.length + " times";
-  return el("div", {}, el("div", {class: "sv-ct"}, el("span", {text: "Answered, last hour"}), el("b", {text: says})),
+  return el("div", {}, el("div", {class: "sv-ct", "aria-hidden": "true"}, el("span", {text: "Answered, last hour"}), el("b", {text: says})),
     el("div", {class: "sv-up", role: "img", "aria-label": c.name + " answered, last hour: " + says}, ...c.up.map((v, i) =>
       el("i", {class: v == null ? "na" : v ? "" : "no", title: (i === c.up.length - 1 ? "just now" : 2 * (c.up.length - 1 - i) + " min ago") + " · " + (v == null ? "not recorded" : v ? "answered" : "no answer")}))), svAxis("1 hour ago"));
 }
@@ -4345,22 +4370,25 @@ function svCard(c) {
   // Why it looks the way it does, in words, on the card itself.
   const notes = [c.model ? loaded : "", q ? "for " + shortWho(q.who) : g ? "by " + shortWho(g.who) : "", why ? why.charAt(0).toUpperCase() + why.slice(1) : "",
     c.light === "down" ? [c.why, c.seen ? "last answered " + ago(c.seen) : c.up ? "hasn't answered since the dashboard started" : ""].filter(Boolean).join(" · ") : "",
-    c.id === "lemonade" && c.light === "off" ? "takes turns with Strata" : c.id === "strata" && c.light === "off" ? "no model loaded, or Lemonade has its turn" : "",
+    c.id === "lemonade" && c.light === "off" ? (have("strata") ? "takes turns with Strata" : "") : c.id === "strata" && c.light === "off" ? "no model loaded, or Lemonade has its turn" : "",
     c.where && c.where !== "this PC" ? "on " + c.where : ""].filter(Boolean);
   const others = c.others || [], open = svOpen.has(c.id), inMem = others.filter(m => m.loaded).length;
   const card = el("section", {class: "box sv-card " + c.light, "aria-label": c.name + ": " + word}, svHead(c.id, c.light, c.name, word),
     el("p", {class: "sv-model"}, el("span", {class: "mono", text: c.model || "No model loaded"}), notes.length ? el("span", {class: "side", text: notes.join(" · ")}) : null));
+  card.append(el("div", {class: "sv-charts"}, svDay(c), c.up ? svUp(c) : null));
   if (others.length) {
     const d = el("details", {class: "more sv-more", ontoggle: (e) => { e.target.open ? svOpen.add(c.id) : svOpen.delete(c.id); }},
       el("summary", {"data-k": "sv:" + c.id, text: others.length + " more " + (others.length === 1 ? "model" : "models") + " on it" + (inMem ? ", " + inMem + " loaded" : "")}),
-      el("ul", {}, ...others.map(m => el("li", {}, el("span", {class: "mono", text: m.name}), m.loaded ? el("span", {class: "in", text: "loaded"}) : m.used ? el("span", {class: "side", text: "the queue may use it"}) : null))));
+      el("ul", {"data-k": "svl:" + c.id}, ...others.map(m => el("li", {}, el("span", {class: "mono", text: m.name}), m.loaded ? el("span", {class: "in", text: "loaded"}) : m.used ? el("span", {class: "side", text: "the queue may use it"}) : null))));
     d.open = open; card.append(d);
   }
-  card.append(el("div", {class: "sv-charts"}, svDay(c), c.up ? svUp(c) : null));
   return card;
 }
-function renderServerList() {
+function renderServerList(force) {
   renderMaintSet();
+  const main = $("v-server-list");
+  if (!force && selectingIn(main)) return;             // someone is copying a model's name
+  const tops = new Map([...main.querySelectorAll("ul[data-k]")].map(n => [n.dataset.k, n.scrollTop]));
   // The Servers page (#173, #219): how many work, this machine's last hour, then one card for each server.
   const focusKey = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.k : null;
   const cards = data.servers || [], nodes = data.servers_page || [], own = nodes[0], machines = nodes.filter(n => n.kind === "machine");
@@ -4383,11 +4411,13 @@ function renderServerList() {
   // On the hub: the machines that dial in. Only the machine this page runs on can give readings.
   $("sv-machines").replaceChildren(...machines.map(m => {
     const light = m.connected ? m.running || m.strata_busy ? "work" : "ready" : "down", away = (m.hosts || []).map(x => x.what);
-    return el("section", {class: "box sv-card " + light, "aria-label": m.name}, svHead("m:" + m.name, light, m.name, m.connected ? "Connected" : "Not connected"),
+    return el("section", {class: "box sv-card " + light, "aria-label": m.name + ": " + (m.connected ? "Connected" : "Not connected")}, svHead("m:" + m.name, light, m.name, m.connected ? "Connected" : "Not connected"),
       el("p", {class: "sv-model"}, el("span", {class: "side", text: [m.where, m.connected ? m.running ? m.running + " " + jobs(m.running) + " running" : m.strata_busy ? "Strata in use" : "idle"
         : m.seen ? "last seen " + ago(m.seen) : "", !m.connected && away.length ? "had " + away.join(", ") : "", m.note].filter(Boolean).join(" · ")}))); }));
   $("srvlist").replaceChildren(...cards.map(svCard)); $("sv-none").hidden = cards.length > 0;
   if (focusKey && focusKey.startsWith("sv:")) { const b = document.querySelector('[data-k="' + CSS.escape(focusKey) + '"]'); if (b) b.focus({preventScroll: true}); }
+  for (const n of main.querySelectorAll("ul[data-k]")) if (tops.get(n.dataset.k)) n.scrollTop = tops.get(n.dataset.k);
+  if (svNews.length) $("sr").textContent = svNews.splice(0).join(". ") + ".";
 }
 function renderNotices() {
   const list = $("notices"); list.replaceChildren();

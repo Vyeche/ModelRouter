@@ -69,6 +69,18 @@ class Cards(Clean):
         self.assertEqual((c["model"], c["loaded"]), ("small", None))
         self.assertEqual({m["loaded"] for m in c["others"]}, {None})
 
+    def test_strata_and_lemonade_name_the_other_models_tested_here(self):
+        policy = {"models": {"a": {"server": "strata", "health_ids": ["Model-A"]}, "b": {"server": "strata", "health_ids": ["model-b"]},
+                             "c": {"server": "strata", "skip": True}, "d": {"server": "lemonade"}, "never-tested": {"server": "strata"}}}
+        with mock.patch.object(dashboard.mr, "load_lab", return_value={"rows": [{"id": k} for k in "abcd"]}):
+            lab = dashboard.lab_models(policy)
+        self.assertEqual(lab, {"strata": ["Model-A", "model-b"], "lemonade": ["d"]})
+        c = self.cards([tab("strata"), tab("lemonade")], st={"server": "strata", "model_id": "model-a"}, lab=lab)
+        self.assertEqual([m["name"] for m in c["strata"]["others"]], ["model-b"])
+        self.assertEqual([m["name"] for m in c["lemonade"]["others"]], ["d"])
+        with mock.patch.object(dashboard.mr, "load_lab", return_value={"rows": []}):       # no scores: nothing is claimed
+            self.assertEqual(dashboard.lab_models(policy), {"strata": [], "lemonade": []})
+
     def test_where_a_server_runs(self):
         here = dict(LM, base_url="http://localhost:1234/v1")
         self.assertEqual(self.cards([tab("prov:lm")], provs=[here])["prov:lm"]["where"], "this PC")

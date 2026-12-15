@@ -47,6 +47,10 @@ are, so it stays calm: dark panels, one warm accent, and colour only where it me
   accent's text colour (it left this PC), before the model's name in each job row.
 - **Status lights** (Activity tabs): green ready, accent working (pulsing), a red diamond for not answering, an empty ring for off. Always with
   the state as a word: in the tab's name for screen readers and in the line under the tabs.
+  The Servers page uses the same lights at 17 px with a soft glow (`--ok-glow`, `--accent-glow`, `--bad-glow`), the
+  state as a word at the right of each card, and the card's edge in the same colour. Glow is for these lights only.
+- **Servers page charts:** readings are accent lines on a fixed scale of 0 to 100%, with a dot for now; jobs per hour
+  are bars in `wait`, failed ones `bad` on top; what wasn't recorded stays empty.
 - **Callers on the Activity chart:** `relay` lavender and `switch` yellow, so a model switch never looks like
   an ordinary job.
 - Text runs `text` > `muted` > `faint`. Never put body text in `faint`. `faint` is set so small labels still reach 4.5:1 on `panel_2`
