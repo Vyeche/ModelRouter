@@ -248,6 +248,31 @@ class LoadedModels(unittest.TestCase):
                     self.assertIsNone(dashboard.nas_state({})["loaded"])
                 self.assertEqual((dashboard._seen_up, dashboard._nas["v"], dashboard._nas["ok"]), ({}, None, None), undo)
 
+    def test_a_slow_caller_never_clears_what_is_known_about_the_new_address(self):
+        old, new = "http://192.168.1.50:11434", "http://192.168.1.51:11434"
+        known = {"t": 9e12, "v": ["m"], "ok": 9, "url": new}
+        with mock.patch.object(dashboard, "_seen_up", {"ollama": [(1, True)]}), \
+                mock.patch.object(dashboard, "_nas", dict(known)):
+            dashboard._forget_ollama(unless=new)                 # two callers saw the old address; this is the slower one
+            self.assertEqual((dashboard._seen_up, dashboard._nas), ({"ollama": [(1, True)]}, known))
+        with mock.patch.object(dashboard, "_seen_up", {"ollama": [(1, True)]}), \
+                mock.patch.object(dashboard, "_nas", dict(known)):
+            dashboard._forget_ollama(unless=old)
+            self.assertEqual((dashboard._seen_up, dashboard._nas), ({}, {"t": 0, "v": None, "ok": None, "url": None}))
+        with mock.patch.object(dashboard, "_seen_up", {"ollama": [(1, True)]}), \
+                mock.patch.object(dashboard, "_nas", {"t": 0, "v": None}):
+            dashboard._forget_ollama(unless=new)
+            self.assertEqual(dashboard._seen_up, {"ollama": [(1, True)]})
+        with mock.patch.object(dashboard.mr, "OLLAMA", new), \
+                mock.patch.object(dashboard.mr, "ollama_loaded", lambda timeout=2: ["m"]), \
+                mock.patch.object(dashboard.bq, "set_up_here", lambda *a: {"ollama": True}), \
+                mock.patch.object(dashboard.bq, "ollama_settings", lambda p: {"enabled": True}), \
+                mock.patch.object(dashboard.mr, "loaded_key", lambda n, p: None), \
+                mock.patch.object(dashboard, "_nas", {"t": 0, "v": None}):
+            res = dashboard.nas_state({})                        # the answer comes with the address it came from
+            self.assertEqual(res["loaded"], ["m"])
+            self.assertEqual(res["url"], new)
+
     def test_an_ollama_answer_from_the_old_address_is_never_kept_for_the_new_one(self):
         old, new = "http://192.168.1.50:11434", "http://192.168.1.51:11434"
         mr, asked = dashboard.mr, []

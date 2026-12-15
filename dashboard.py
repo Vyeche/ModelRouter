@@ -167,12 +167,11 @@ def look_at_servers(now=None):
         note("prov:" + p["id"], ok, lambda: _same_address(p))
     on = [p for p in prov.providers() if p.get("on") and prov.kind_of(p["base_url"]) == "local"]
     nas = nas_state(bq._policy())
-    box = _nas.get("url")                               # the address that answer came from
     with _seen_lock:                                    # switched off or removed: an old record would say nothing true
         for key in set(_seen_up) - {"prov:" + p["id"] for p in on} - ({"ollama"} if nas else set()):
             del _seen_up[key]
     if nas:
-        note("ollama", nas.get("loaded") is not None, lambda: box == mr.OLLAMA)
+        note("ollama", nas.get("loaded") is not None, lambda: nas.get("url") == mr.OLLAMA)     # only for the address it came from
     with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
         list(pool.map(ask, on))
 
@@ -261,11 +260,14 @@ def _builtin_url(which):
     return mr.config_str(prov.BUILTIN_KEYS[which]) or None
 
 
-def _forget_ollama():
-    """The Ollama box's address changed: what is known, and its last hour, are about the old one."""
-    with _pstat_lock:
+def _forget_ollama(unless=None):
+    """The Ollama box's address changed: what is known, and its last hour, are about the old one. unless: the address in
+    use now; what is already about that one is kept. Looked at and cleared in one step, so of two callers that both saw
+    the old address, the slower one never clears what the faster one has since learned about the new one."""
+    with _pstat_lock, _seen_lock:
+        if unless is not None and _nas.get("url") in (None, unless):
+            return
         _nas.update(t=0, v=None, ok=None, url=None)
-    with _seen_lock:
         _seen_up.pop("ollama", None)
 
 
@@ -564,19 +566,20 @@ def nas_state(policy):
     if not o.get("enabled"):
         return None
     url = mr.OLLAMA
-    if _nas.get("url") not in (None, url):           # changed some other way, such as in config.json by hand
-        _forget_ollama()
+    _forget_ollama(unless=url)                       # changed some other way, such as in config.json by hand
     if time.time() - _nas["t"] > 15 or _nas.get("url") != url:       # what is kept names the address it came from
         got, t = mr.ollama_loaded(timeout=2), time.time()
         with _pstat_lock:
             last = _nas.get("ok") if _nas.get("url") == url else None
             if mr.OLLAMA == url:                     # changed while it was asked: this says nothing about the new one
                 _nas.update(t=t, v=got, url=url, ok=t if got is not None else last)     # ok: the last time it answered
-    if not bq.set_up_here(None, _nas["v"])["ollama"]:
+    with _pstat_lock:
+        v, came = _nas["v"], _nas.get("url")         # the answer together with the address it came from
+    if not bq.set_up_here(None, v)["ollama"]:
         return None                                  # nobody set one up and none answers: nothing to show
-    return {"loaded": _nas["v"], "paused": o.get("paused"), "off": o.get("off"),
-            "fits": [n for n in (_nas["v"] or []) if mr.loaded_key(n, policy)],
-            "keys": [k for k in (mr.loaded_key(n, policy) for n in (_nas["v"] or [])) if k]}   # lab keys loaded now
+    return {"loaded": v, "paused": o.get("paused"), "off": o.get("off"), "url": came,
+            "fits": [n for n in (v or []) if mr.loaded_key(n, policy)],
+            "keys": [k for k in (mr.loaded_key(n, policy) for n in (v or [])) if k]}   # lab keys loaded now
 
 
 def docs_url():
