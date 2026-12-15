@@ -823,7 +823,9 @@ class TheServersPage(unittest.TestCase):
 
     def page(self, hub=None, providers=(), nas=None, st=None, jobs=(), stats=None, now=None):
         import dashboard
-        return dashboard.servers_page(st or {}, hub, list(providers), nas, list(jobs), stats=stats, now=now)
+        here = {"gate": True, "strata": True, "lemonade": True, "ollama": True}      # whatever this machine has
+        with mock.patch.object(dashboard.bq, "set_up_here", return_value=here):
+            return dashboard.servers_page(st or {}, hub, list(providers), nas, list(jobs), stats=stats, now=now)
 
     def test_this_pc_groups_servers_by_machine(self):
         second = dict(self.UP, id="b", name="Second", base_url="http://192.168.1.50:8080/v1", status=False)
