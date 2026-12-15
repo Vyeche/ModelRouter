@@ -759,6 +759,91 @@ def servers_page(st, hub, providers, nas, jobs, stats=None, now=None):
     return nodes
 
 
+ACT_MIN = 60                   # the Activity box: one bar per minute of the last hour
+
+
+def _lane_of(job):
+    """Which server a job ran on, as the Activity box's tab id: strata, lemonade, ollama, prov:<id> or cloud."""
+    r = job.get("ran_on") or {}
+    where = r.get("server")
+    if where in (None, "strata", "lemonade", "ollama"):
+        return where
+    return "prov:" + str(r.get("provider")) if where == "provider" else "cloud"
+
+
+def _hour(jobs, now):
+    """One server's last hour from the queue's own jobs, as numbers only: seconds busy in each minute (jobs side by
+    side count once), the minutes where a job failed, and how many jobs ran."""
+    start, spans, failed, n = now - 60 * ACT_MIN, [], set(), 0
+    for j in jobs:
+        a, running = j.get("started"), j.get("status") == "running"
+        b = now if running else j.get("finished")
+        if not a or not b or b <= start or b < a or a > now:
+            continue
+        n += 1
+        spans.append((max(a, start), min(b, now)))
+        if j.get("status") == "failed":
+            failed.add(min(ACT_MIN - 1, int((min(b, now) - start) / 60)))
+    joined = []
+    for a, b in sorted(spans):
+        if joined and a <= joined[-1][1]:
+            joined[-1][1] = max(b, joined[-1][1])
+        else:
+            joined.append([a, b])
+    bins = [round(sum(max(0.0, min(b, start + 60 * (i + 1)) - max(a, start + 60 * i)) for a, b in joined), 1)
+            for i in range(ACT_MIN)]
+    return {"bins": bins, "failed": sorted(failed), "jobs": n, "busy": round(sum(b - a for a, b in joined), 1)}
+
+
+def activity(jobs, st, have, providers, nas, settings, gate=None, maint=None, cloud=False, offered=(), away=False, now=None):
+    """The Activity box: one tab for each server set up here, with its light (work, ready, down or off), its state in
+    words and its last hour. Strata's own tab is drawn from strata-gate's turns where there is one (the page has
+    them), so it shows other programs too; every other tab can only know this queue's jobs. Never a prompt."""
+    now = now or time.time()
+    ran, spare = {}, bool(settings.get("spare"))
+    for j in jobs:
+        lane = _lane_of(j)
+        if lane and j.get("started"):
+            ran.setdefault(lane, []).append(j)
+    on = st.get("server")
+    tabs = []
+    if have["strata"]:
+        using = [q for q in (gate or {}).get("now") or [] if q.get("doing") == "using"]
+        tabs.append(("strata", "Strata", ("down", "Not connected") if away else ("work", "Maintenance") if maint else ("work", "In use") if using else
+                     ("ready", "Ready") if on == "strata" else ("off", "Off")))
+    if have["lemonade"]:
+        tabs.append(("lemonade", "Lemonade", ("down", "Not connected") if away else ("ready", "Ready") if on == "lemonade" else ("off", "Off")))
+    if nas:
+        tabs.append(("ollama", "Ollama", ("down", "Not answering") if nas.get("loaded") is None else
+                     ("off", "Paused") if nas.get("paused") else ("off", "Takes no jobs: Spare servers is off")
+                     if nas.get("off") else ("ready", "Ready") if nas.get("loaded") else ("off", "No model loaded")))
+    for p in list(providers) + list(offered):
+        if p.get("kind") != "local":
+            continue                                # cloud servers someone added get no queue jobs
+        tabs.append(("prov:" + p["id"], p.get("name") or p["id"],
+                     ("off", "Switched off") if not p.get("on") else
+                     ("down", "Not answering") if p.get("status") is False and not p.get("machine") else
+                     ("off", "Takes no jobs: Spare servers is off") if not spare else
+                     ("off", "No model chosen") if not p.get("models") else
+                     ("ready", "Ready") if p.get("status") or p.get("machine") else ("off", "Checking")))
+    if cloud:
+        tabs.append(("cloud", "Cloud", ("off", "Off: Local only is on") if settings.get("local_only") else
+                     ("off", "Off") if not settings.get("cloud_parallel") else ("ready", "Ready")))
+    out = []
+    for key, name, (light, state) in tabs:
+        mine = ran.get(key) or []
+        live = sorted((j for j in mine if j.get("status") == "running"), key=lambda j: j["started"])
+        if live and light != "work":
+            light, state = "work", "Working"
+        done = sorted((j for j in mine if j.get("finished") and j.get("status") in ("done", "failed")),
+                      key=lambda j: j["finished"], reverse=True)[:8]
+        out.append(dict(_hour(mine, now), id=key, name=name, light=light, state=state,
+                        now=[{"who": j.get("who"), "seconds": round(max(0, now - j["started"]), 1)} for j in live],
+                        recent=[{"who": j.get("who"), "ended": j["finished"], "ok": j["status"] == "done",
+                                 "seconds": round(max(0, j["finished"] - j["started"]), 1)} for j in done]))
+    return out
+
+
 def _mark_of(job):
     """A job's mark for its row: the score and the fixed reason words, never free text."""
     r = job.get("rating") if isinstance(job.get("rating"), dict) else {}
@@ -767,6 +852,14 @@ def _mark_of(job):
         return None
     why = [w for w in str(r.get("reason") or "").split(",") if w in bq.RATING_REASONS]
     return {"score": score, "reason": why}
+
+
+def _offered(hub):
+    """On the hub: the servers its machines offer now."""
+    if not hub:
+        return []
+    import hub_lanes as hl
+    return hl.offered_now(hub.get("machine"))
 
 
 def _safe(fn, fallback):
@@ -846,7 +939,11 @@ def state():
         "builtins": builtin_servers(have),
         "strata": strata_detail() if not hub and st.get("server") in (None, "strata") else None,
         "detail": st.get("detail"),
-        "gate": None if hub else gate_state(),
+        "gate": (turns := None if hub else gate_state()),
+        "activity": _safe(lambda: activity(jobs, st, have, provs, nas, bq.queue_settings(),
+                                           turns or ({"now": [{"doing": "using"}]} if hub and hub["busy"] else None), maint,
+                                           away=bool(hub and not hub["connected"]),
+                                           cloud=bool(bq.known_cloud_models(policy)), offered=_offered(hub)), []),
         "maintenance": maint if maint or have["strata"] else None,      # None: no Strata here to rest
         "hub": {k: hub[k] for k in ("machine", "connected", "busy")} if hub else None,
         "per_model": per_model,
@@ -1212,9 +1309,8 @@ h1 { margin: 0; font-size: 1.2rem; font-weight: 600; letter-spacing: -.01em; }
 .fresh.stale { color: var(--bad); }
 body.stale main, body.stale .servers, body.stale .lonly { opacity: .55; filter: saturate(.4); transition: opacity .3s, filter .3s; }
 
-main { max-width: 1240px; margin: 0 auto; padding: 24px 24px 64px; display: grid; gap: 28px;
-  grid-template-columns: minmax(0, 1fr) 340px; align-items: start; }
-@media (max-width: 960px) { main { grid-template-columns: minmax(0, 1fr); } .top { position: static; } }
+main { max-width: 1240px; margin: 0 auto; padding: 24px 24px 64px; }
+@media (max-width: 960px) { .top { position: static; } }
 @media (max-width: 640px) {
   .srv .m { display: none; } .top-in { gap: 10px 16px; padding: 12px 16px; } main { padding: 16px 16px 48px; }
   .servers { gap: 12px; } .fresh { margin-left: auto; }
@@ -1368,10 +1464,70 @@ details.more[open] > summary { margin-bottom: 10px; }
 .cloud-list .prov { color: var(--faint); font: .76rem var(--mono); }
 .list.cloud-list .mono { white-space: normal; overflow: visible; }   /* .list.: outranks .list .mono below, so a long name wraps */
 .cloud-list li.out .mono { color: var(--muted); text-decoration: line-through; text-decoration-color: var(--faint); }
-aside { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; align-content: start; position: sticky; top: calc(var(--head-h, 66px) + 16px); min-width: 0;
-  max-height: calc(100dvh - var(--head-h, 66px) - 32px); overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--line-2) transparent; }
-/* Below the jobs (one column), the side column scrolls with the page, not in a box of its own. After the rule above, so it wins. */
-@media (max-width: 960px) { aside { position: static; max-height: none; overflow: visible; } }
+/* The Queue page's top row: Activity, This PC, Limits. Boxes someone has no use for are left out and the rest fill the row. */
+.q-top { display: flex; flex-wrap: wrap; gap: 14px; margin-bottom: 14px; }
+.q-top > .box { min-width: 0; }
+.q-act { flex: 3.6 1 500px; } .q-pc, .q-lim { flex: 1 1 240px; }
+.q-top details.more { margin-top: 10px; padding-top: 7px; } .q-top .legend { margin: 6px 0 0; } .q-top .box { padding: 12px 16px; }
+.q-lim .limits .faint-note { display: block; margin: -2px 0 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.q-head { display: flex; align-items: center; justify-content: space-between; gap: 8px 12px; min-height: 26px; margin-bottom: 8px; }
+.q-head h2 { margin: 0 !important; display: flex; align-items: center; gap: 4px; }
+.q-head .side { font-variant-numeric: tabular-nums; text-align: right; }
+.act-name, .q-tog { display: none; } .one .act-name { display: inline; } .one .act-word { text-transform: lowercase; }
+.lanes { display: flex; flex-wrap: wrap; margin: 0 -7px 6px; }
+.act-tab { display: flex; align-items: center; gap: 7px; flex: none; min-height: 32px; padding: 4px 7px; border: 0; border-radius: 7px; background: none;
+  color: var(--muted); font-size: .87rem; white-space: nowrap; cursor: pointer; transition: background .15s ease-out, color .15s ease-out; }
+.act-tab:hover { color: var(--text); background: var(--panel-2); }
+.act-tab[aria-selected=true] { color: var(--text); background: var(--accent-soft); font-weight: 600; }
+.act-tab:focus-visible { outline-offset: -2px; }
+.lamp { width: 10px; height: 10px; flex: none; border-radius: 50%; background: var(--faint); }
+.lamp.ready { background: var(--ok); } .lamp.down { background: var(--bad); }
+.lamp.work { background: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); animation: blink 1.6s ease-in-out infinite; }
+.lamp.off { background: none; border: 2px solid var(--faint); }
+@media (prefers-reduced-motion: reduce) { .lamp.work { animation: none; } }
+.act-say { margin: 0 0 8px; font-size: .95rem; overflow-wrap: anywhere; } .act-say b { font-weight: 600; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(108px, 1fr)); gap: 9px 20px; }
+.tile .l { font-size: .84rem; color: var(--muted); }
+.tile .v { font-size: 1.45rem; font-weight: 600; line-height: 1.2; letter-spacing: -.01em; }
+.tile .v small { font-size: .84rem; font-weight: 500; color: var(--muted); letter-spacing: 0; margin-left: 1px; }
+.tile .v .w { margin-left: 8px; color: var(--accent-text); } .tile.bad .v .w { color: var(--bad-text); }
+.tile .s { margin-top: 2px; font-size: .78rem; color: var(--muted); font-variant-numeric: tabular-nums; }
+.tile.warn .fill { background: var(--accent); } .tile.bad .fill { background: var(--bad); }
+.q-fold { display: inline-flex; align-items: center; gap: 8px; min-height: 32px; padding: 4px 0; border: 0; background: none; color: var(--muted);
+  font-size: .86rem; cursor: pointer; white-space: nowrap; }
+.q-fold:hover { color: var(--text); }
+.q-fold::after, .q-tog::after { content: ""; margin-right: 2px; width: 7px; height: 7px; flex: none; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor;
+  transform: translateY(-2px) rotate(45deg); transition: transform .2s cubic-bezier(.16,1,.3,1); }
+#q-close::after, [aria-expanded=true].q-fold::after, [aria-expanded=true].q-tog::after { transform: translateY(2px) rotate(-135deg); }
+.q-more { margin-top: 6px; color: var(--accent-text); }
+.today-row { display: flex; align-items: center; justify-content: space-between; gap: 8px 16px; margin-bottom: 8px; }
+.today-row .today { margin: 0; min-width: 0; }
+.q-line { display: flex; align-items: center; justify-content: space-between; gap: 8px 20px; padding: 8px 16px; margin-bottom: 14px; }
+.q-facts { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 32px; font-size: .93rem; min-width: 0; }
+.q-facts > span { display: inline-flex; align-items: center; gap: 9px; min-width: 0; overflow-wrap: anywhere; } .q-facts .alert { color: var(--switch); }
+.folded .q-top, .folded .lim-more, .folded #q-close { display: none; }
+.lim-more { margin-bottom: 14px; }
+.limits.lim-row { grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 14px 20px; align-items: end; }
+.lim-cell { display: grid; gap: 6px; min-width: 0; } .lim-cell select { width: 100%; }
+.wpm { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 28px; margin-bottom: 14px; padding: 10px 16px; }
+.wpm h2 { margin: 0; display: flex; align-items: center; gap: 4px; }
+.wpm .bars { flex: 1 1 320px; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 8px 24px; }
+.mk-held { margin-top: 12px; max-width: 560px; } .st-marks .box-head .h { display: flex; align-items: center; gap: 4px; flex: none; }
+@media (max-width: 640px) {       /* phones: the tabs are dots under the chart (swipe works too), and the other two boxes open on a tap */
+  .q-top { gap: 10px; } .q-act { display: flex; flex-direction: column; flex-basis: 100%; } .q-pc, .q-lim { flex-basis: 100%; }
+  .act-name { display: inline; } .act-word { text-transform: lowercase; }
+  .q-act .q-head { flex-wrap: wrap; } .q-act .q-head .side { text-align: left; }
+  #act-body { touch-action: pan-y; }
+  .lanes { order: 3; margin: 6px 0 -8px; justify-content: center; gap: 0; }
+  .act-tab { width: 44px; height: 44px; padding: 0; justify-content: center; } .act-tab .nm { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .act-tab[aria-selected=true] { background: none; } .act-tab[aria-selected=true] .lamp { outline: 2px solid var(--text); outline-offset: 3px; }
+  .q-tog { display: inline-flex; align-items: center; gap: 10px; min-height: 44px; margin: -9px 0; padding: 0; border: 0; background: none;
+    color: var(--muted); font-size: .86rem; text-align: right; }
+  .q-pc .q-head, .q-lim .q-head { margin-bottom: 0; } .q-pc:not(.open) .q-in, .q-lim:not(.open) .q-in { display: none; } .q-in { margin-top: 12px; }
+  #q-line, #q-close { display: none; } .folded .q-top { display: flex; } .folded .lim-more:not([hidden]) { display: block; }
+  .q-fold { min-height: 44px; } .limits select { min-height: 44px; }
+  .q-top:has(.q-lim:not(.open)) ~ .lim-more:not([hidden]) { display: none; }
+}
 .box { border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); padding: 14px 16px; }
 .box h2 { margin-bottom: 8px; }
 .bars { display: grid; gap: 10px; }
@@ -1424,8 +1580,6 @@ a.srv { color: inherit; text-decoration: none; } a.srv:hover { border-color: var
 .srv.lemon.on { border-color: var(--line-2); background: var(--panel); }
 .srv.lemon.on .dot { background: var(--wait); box-shadow: none; }
 
-.tl-sum { margin: 0 0 8px; font-size: .84rem; color: var(--muted); }
-.tl-sum b { color: var(--text); font-weight: 500; font-variant-numeric: tabular-nums; }
 .tl { display: flex; align-items: flex-end; gap: 1px; height: 40px; padding: 4px 4px 0; border: 1px solid var(--line);
   border-radius: 6px; overflow: hidden;
   background: var(--bg) repeating-linear-gradient(to right, transparent 0 calc(100% / 6 - 1px), var(--line) calc(100% / 6 - 1px) calc(100% / 6)); }
@@ -1831,9 +1985,81 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
 </div></header>
 <div id="banner" class="banner" hidden></div>
 <main id="v-queue">
+  <div class="q-line box" id="q-line" hidden><div class="q-facts" id="q-facts"></div>
+    <button class="q-fold" type="button" id="q-open" data-k="q-open">Open<span class="sr-only"> activity, this PC and limits</span></button></div>
+  <div class="q-top" id="q-top">
+    <section class="box q-act" id="box-act" aria-labelledby="act-h">
+      <div class="q-head"><h2 id="act-h"><span id="act-name" class="act-name"></span><span class="act-word">Activity</span> <button class="info" type="button" data-tip="Each server you have, one tab each, with its last hour. Strata's tab shows everyone who used it: batch jobs, other programs and model switches. The other tabs can only show this queue's own jobs." aria-label="About Activity: Each server you have, one tab each, with its last hour. Strata's tab shows everyone who used it: batch jobs, other programs and model switches. The other tabs can only show this queue's own jobs."><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M8 7.2v4M8 4.9v.1"/></svg></button></h2>
+        <p class="side" id="act-sum"></p></div>
+      <div class="lanes" id="lanes" role="tablist" aria-label="Activity for"></div>
+      <div id="act-body" role="tabpanel">
+        <p class="act-say" id="act-say"></p>
+        <div id="gate-tl"></div>
+        <details class="more" id="gate-more">
+          <summary id="gate-sum">In line and recent turns</summary>
+          <ul class="list" id="gate-now"></ul>
+          <h3 class="h" id="gate-h">Recent turns</h3>
+          <ul class="list" id="gate-recent"></ul>
+        </details>
+      </div>
+    </section>
+    <section class="box q-pc" id="pc-box" hidden aria-labelledby="pc-h">
+      <div class="q-head"><h2 id="pc-h">This PC <button class="info" type="button" data-tip="Memory in use, graphics card memory (VRAM), CPU busy, and pressure: the share of the last 10 seconds in which some program had to wait for the CPU or for memory. Pressure above a few percent means the PC is short of it, and local models slow down. Pressure bars are drawn four times larger, so a full bar means 25%." aria-label="About This PC: memory in use, VRAM, CPU busy, and pressure (time programs waited for CPU or memory in the last 10 seconds). Pressure bars are drawn four times larger: a full bar means 25%."><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M8 7.2v4M8 4.9v.1"/></svg></button></h2>
+        <button class="q-tog" type="button" id="pc-tog" data-k="pc-tog" aria-expanded="false" aria-controls="pc-in"></button></div>
+      <div class="q-in" id="pc-in"><div class="tiles" id="pc-tiles"></div>
+        <details class="more" id="pc-more"><summary id="pc-more-s">Swap and pressure</summary><div class="bars" id="pc-bars"></div></details></div>
+    </section>
+    <section class="box q-lim" id="lim-box" aria-labelledby="lim-h">
+      <div class="q-head"><h2 id="lim-h">Limits <button class="info" type="button" data-tip="How many jobs each place may run at the same time. A change applies to the next job a place starts; jobs already running finish. The cloud only takes jobs whose sender allowed it (cloud_ok), when no local model fits them or they have waited as long as the wait set here (5 minutes unless changed). Each cloud model gets that wait before the next one is tried; Codex and OpenCode, when on, are tried after the others, with no tools and no files from this PC." aria-label="About Limits: How many jobs each place may run at the same time. A change applies to the next job a place starts; jobs already running finish. The cloud only takes jobs whose sender allowed it (cloud_ok), when no local model fits them or they have waited as long as the wait set here (5 minutes unless changed). Each cloud model gets that wait before the next one is tried; Codex and OpenCode, when on, are tried after the others, with no tools and no files from this PC."><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M8 7.2v4M8 4.9v.1"/></svg></button></h2>
+        <button class="q-tog" type="button" id="lim-tog" data-k="lim-tog" aria-expanded="false" aria-controls="lim-in"></button></div>
+      <div class="q-in" id="lim-in"><div class="limits">
+        <label for="lim-cloud">Cloud</label><select id="lim-cloud" data-k="cloud_parallel"></select>
+        <label for="lim-pc">This PC <span class="faint-note" id="lim-pc-n"></span></label>
+        <select id="lim-pc" data-k="pc"><option value="1">1 at a time</option><option value="0">Off</option></select>
+        <label for="lim-spare" id="lim-spare-l" hidden>Spare servers <span class="faint-note" id="lim-spare-n"></span></label>
+        <select id="lim-spare" data-k="spare" hidden><option value="1">1 each</option><option value="0">Off</option></select>
+      </div>
+      <p class="side lim-note" id="lim-note" hidden></p>
+      <p class="side skips-line" id="skips" hidden></p>
+      <button class="q-fold q-more" type="button" id="lim-more-b" data-k="lim-more-b" aria-expanded="false" aria-controls="lim-more"></button></div>
+    </section>
+  </div>
+  <section class="box lim-more" id="lim-more" hidden aria-label="More limits">
+    <div class="limits lim-row">
+        <div class="lim-cell">
+          <label for="lim-learn">Learn from <span class="nw">marks <button class="info" type="button" data-tip="Chats mark answers from 1 to 10. While this is on, a helper model (the Ollama box or a spare server) whose marks for one kind of job average under 4 of 10, over at least 5 jobs, stops getting that kind of job when another model can take it. A notice says when that happens." aria-label="About Learn from marks: Chats mark answers from 1 to 10. While this is on, a helper model (the Ollama box or a spare server) whose marks for one kind of job average under 4 of 10, over at least 5 jobs, stops getting that kind of job when another model can take it. A notice says when that happens."><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M8 7.2v4M8 4.9v.1"/></svg></button></span></label>
+          <select id="lim-learn" data-k="learn"><option value="1">On</option><option value="0">Off</option></select>
+        </div>
+        <div class="lim-cell">
+          <label for="lim-lpc">Past this PC on poor <span class="nw">marks <button class="info" type="button" data-tip="While this is on, a job that already allows the cloud skips this PC and goes to the cloud at once, when marks say the model loaded here does that kind of job at that difficulty badly (5 or more marks in 30 days, average under 4). It uses more of the cloud allowance. Jobs that don't allow the cloud are never moved." aria-label="About sending jobs past this PC"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M8 7.2v4M8 4.9v.1"/></svg></button></span></label>
+          <select id="lim-lpc" data-k="learn_pc"><option value="0">Off</option><option value="1">On</option></select>
+        </div>
+        <div class="lim-cell">
+          <label for="lim-look">Second <span class="nw">look <button class="info" type="button" data-tip="When a helper model (the Ollama box or a spare server) answers, the model on this PC is asked one short question: does this answer do the job and is it complete? It does not check facts. A fail is shown with the answer. Both texts stay on this PC." aria-label="About the second look"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M8 7.2v4M8 4.9v.1"/></svg></button></span></label>
+          <select id="lim-look" data-k="second_look"><option value="1">On</option><option value="0">Off</option></select>
+        </div>
+        <div class="lim-cell">
+          <label for="lim-redo">Redo failed <span class="nw">answers <button class="info" type="button" data-tip="While this is on, a helper's answer that fails the second look is done again by a stronger model: this PC first, the cloud only if the job allows it. If none takes it within 10 minutes, the first draft is kept and says so." aria-label="About redoing failed answers"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M8 7.2v4M8 4.9v.1"/></svg></button></span></label>
+          <select id="lim-redo" data-k="redo"><option value="0">Off</option><option value="1">On</option></select>
+        </div>
+        <div class="lim-cell">
+          <label for="lim-wait">Wait per cloud model <a class="faint-note" href="#settings">chain</a></label>
+          <select id="lim-wait" data-k="cloud_wait"><option value="120">2 min</option><option value="180">3 min</option><option value="300">5 min</option><option value="600">10 min</option></select>
+        </div>
+    </div>
+    <details class="more" id="cloud-more">
+      <summary id="cloud-sum">Cloud models, tried in order</summary>
+      <ol class="list cloud-list" id="cloud"></ol>
+    </details>
+  </section>
+  <section class="box wpm" id="wpm-box" hidden>
+      <h2>Waiting per model <button class="info" type="button" id="wpm-info" data-tip="Waiting jobs that need a model other than the loaded one. The queue switches only for its own batched Lemonade turn; switch to another Strata model yourself." aria-label="About Waiting per model: Waiting jobs that need a model other than the loaded one. The queue switches only for its own batched Lemonade turn; switch to another Strata model yourself."><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M8 7.2v4M8 4.9v.1"/></svg></button></h2>
+      <div class="bars" id="bars"></div>
+  </section>
   <section aria-labelledby="jobs-h">
     <h2 id="jobs-h" class="sr-only">Jobs</h2>
-    <p class="today" id="today"></p>
+    <div class="today-row"><p class="today" id="today"></p>
+      <button class="q-fold" type="button" id="q-close" data-k="q-close">Fold<span class="sr-only"> activity, this PC and limits</span></button></div>
     <section class="box maint" id="maint-q" hidden aria-live="polite"></section>
     <section class="box" id="first-run" hidden aria-labelledby="first-h">
       <h2 id="first-h">No model server yet</h2>
@@ -1847,57 +2073,6 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
     <div class="filters" id="filters"></div>
     <div class="jobs" id="jobs" role="tabpanel" aria-label="Jobs"><div class="empty">Loading jobs…</div></div>
   </section>
-  <aside>
-    <div class="box" id="wpm-box" hidden>
-      <h2>Waiting per model <button class="info" type="button" id="wpm-info" data-tip="Waiting jobs that need a model other than the loaded one. The queue switches only for its own batched Lemonade turn; switch to another Strata model yourself." aria-label="About Waiting per model: Waiting jobs that need a model other than the loaded one. The queue switches only for its own batched Lemonade turn; switch to another Strata model yourself."><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M8 7.2v4M8 4.9v.1"/></svg></button></h2>
-      <div class="bars" id="bars"></div>
-    </div>
-    <div class="box" id="box-gate">
-      <h2>Strata activity <button class="info" type="button" data-tip="Everything that used Strata: batch jobs, other programs and model switches. Strata answers one at a time; the rest wait their turn." aria-label="About Strata activity: Everything that used Strata: batch jobs, other programs and model switches. Strata answers one at a time; the rest wait their turn."><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M8 7.2v4M8 4.9v.1"/></svg></button></h2>
-      <div id="gate-tl"></div>
-      <details class="more" id="gate-more">
-        <summary id="gate-sum">In line and recent turns</summary>
-        <ul class="list" id="gate-now"></ul>
-        <h3 class="h">Recent turns</h3>
-        <ul class="list" id="gate-recent"></ul>
-      </details>
-    </div>
-    <div class="box pc" id="pc-box" hidden>
-      <h2>This PC <button class="info" type="button" data-tip="Memory in use, graphics card memory (VRAM), CPU busy, and pressure: the share of the last 10 seconds in which some program had to wait for the CPU or for memory. Pressure above a few percent means the PC is short of it, and local models slow down. Pressure bars are drawn four times larger, so a full bar means 25%." aria-label="About This PC: memory in use, VRAM, CPU busy, and pressure (time programs waited for CPU or memory in the last 10 seconds). Pressure bars are drawn four times larger: a full bar means 25%."><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M8 7.2v4M8 4.9v.1"/></svg></button></h2>
-      <div class="bars" id="pc-bars"></div>
-    </div>
-    <div class="box">
-      <h2>Limits <button class="info" type="button" data-tip="How many jobs each place may run at the same time. A change applies to the next job a place starts; jobs already running finish. The cloud only takes jobs whose sender allowed it (cloud_ok), when no local model fits them or they have waited as long as the wait set here (5 minutes unless changed). Each cloud model gets that wait before the next one is tried; Codex and OpenCode, when on, are tried after the others, with no tools and no files from this PC." aria-label="About Limits: How many jobs each place may run at the same time. A change applies to the next job a place starts; jobs already running finish. The cloud only takes jobs whose sender allowed it (cloud_ok), when no local model fits them or they have waited as long as the wait set here (5 minutes unless changed). Each cloud model gets that wait before the next one is tried; Codex and OpenCode, when on, are tried after the others, with no tools and no files from this PC."><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M8 7.2v4M8 4.9v.1"/></svg></button></h2>
-      <div class="limits">
-        <label for="lim-cloud">Cloud</label><select id="lim-cloud" data-k="cloud_parallel"></select>
-        <label for="lim-pc">This PC <span class="faint-note" id="lim-pc-n"></span></label>
-        <select id="lim-pc" data-k="pc"><option value="1">1 at a time</option><option value="0">Off</option></select>
-        <label for="lim-spare" id="lim-spare-l" hidden>Spare servers <span class="faint-note" id="lim-spare-n"></span></label>
-        <select id="lim-spare" data-k="spare" hidden><option value="1">1 each</option><option value="0">Off</option></select>
-        <label for="lim-learn">Learn from <span class="nw">marks <button class="info" type="button" data-tip="Chats mark answers from 1 to 10. While this is on, a helper model (the Ollama box or a spare server) whose marks for one kind of job average under 4 of 10, over at least 5 jobs, stops getting that kind of job when another model can take it. A notice says when that happens." aria-label="About Learn from marks: Chats mark answers from 1 to 10. While this is on, a helper model (the Ollama box or a spare server) whose marks for one kind of job average under 4 of 10, over at least 5 jobs, stops getting that kind of job when another model can take it. A notice says when that happens."><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M8 7.2v4M8 4.9v.1"/></svg></button></span></label>
-        <select id="lim-learn" data-k="learn"><option value="1">On</option><option value="0">Off</option></select>
-        <label for="lim-lpc">Past this PC on poor <span class="nw">marks <button class="info" type="button" data-tip="While this is on, a job that already allows the cloud skips this PC and goes to the cloud at once, when marks say the model loaded here does that kind of job at that difficulty badly (5 or more marks in 30 days, average under 4). It uses more of the cloud allowance. Jobs that don't allow the cloud are never moved." aria-label="About sending jobs past this PC"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M8 7.2v4M8 4.9v.1"/></svg></button></span></label>
-        <select id="lim-lpc" data-k="learn_pc"><option value="0">Off</option><option value="1">On</option></select>
-        <label for="lim-look">Second <span class="nw">look <button class="info" type="button" data-tip="When a helper model (the Ollama box or a spare server) answers, the model on this PC is asked one short question: does this answer do the job and is it complete? It does not check facts. A fail is shown with the answer. Both texts stay on this PC." aria-label="About the second look"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M8 7.2v4M8 4.9v.1"/></svg></button></span></label>
-        <select id="lim-look" data-k="second_look"><option value="1">On</option><option value="0">Off</option></select>
-        <label for="lim-redo">Redo failed <span class="nw">answers <button class="info" type="button" data-tip="While this is on, a helper's answer that fails the second look is done again by a stronger model: this PC first, the cloud only if the job allows it. If none takes it within 10 minutes, the first draft is kept and says so." aria-label="About redoing failed answers"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M8 7.2v4M8 4.9v.1"/></svg></button></span></label>
-        <select id="lim-redo" data-k="redo"><option value="0">Off</option><option value="1">On</option></select>
-        <label for="lim-wait">Wait per cloud model <a class="faint-note" href="#settings">chain</a></label>
-        <select id="lim-wait" data-k="cloud_wait"><option value="120">2 min</option><option value="180">3 min</option><option value="300">5 min</option><option value="600">10 min</option></select>
-      </div>
-      <p class="side lim-note" id="lim-note" hidden></p>
-      <p class="side skips-line" id="skips" hidden></p>
-      <details class="more" id="cloud-more">
-        <summary id="cloud-sum">Cloud models, tried in order</summary>
-        <ol class="list cloud-list" id="cloud"></ol>
-      </details>
-    </div>
-    <div class="box" id="marks-box" hidden>
-      <h2>Marks <button class="info" type="button" data-tip="The average mark chats gave each model's answers, from 1 (useless) to 10 (used as it was), by kind of job. A helper model held back from a kind of job has averaged under 4 over at least 5 marks; Learn from marks under Limits turns that off." aria-label="About Marks: The average mark chats gave each model's answers, from 1 (useless) to 10 (used as it was), by kind of job. A helper model held back from a kind of job has averaged under 4 over at least 5 marks; Learn from marks under Limits turns that off."><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M8 7.2v4M8 4.9v.1"/></svg></button></h2>
-      <div class="bars" id="marks-bars"></div>
-      <p class="side" id="marks-more" hidden></p>
-    </div>
-  </aside>
 </main>
 <main id="v-stats" class="single" hidden>
   <div class="st-head">
@@ -1917,7 +2092,8 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
       <h3 class="h" style="margin-top:18px">Where done jobs ran</h3><div id="mix-srv"></div></section>
   </div>
   <section class="box st-marks" id="st-marks">
-    <div class="box-head"><h3 class="h">Marks</h3><p class="side" id="mk-sub"></p></div>
+    <div class="box-head"><h3 class="h">Marks <button class="info" type="button" data-tip="The average mark chats gave each model's answers, from 1 (useless) to 10 (used as it was), by kind of job. A helper model held back from a kind of job has averaged under 4 over at least 5 marks; Learn from marks under Limits turns that off." aria-label="About Marks: The average mark chats gave each model's answers, from 1 (useless) to 10 (used as it was), by kind of job. A helper model held back from a kind of job has averaged under 4 over at least 5 marks; Learn from marks under Limits turns that off."><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M8 7.2v4M8 4.9v.1"/></svg></button></h3><p class="side" id="mk-sub"></p></div>
+    <div class="mk-held" id="mk-held" hidden><h4 class="h mk-h">Held back now, from marks before this range</h4><div class="bars" id="mk-held-rows"></div></div>
     <div class="st-grid mk-grid" id="mk-grid">
       <div><h4 class="h mk-h">How answers were marked</h4><div id="mix-band"></div>
         <h4 class="h mk-h" style="margin-top:18px">Reasons given</h4><div id="mix-why"></div>
@@ -2353,7 +2529,7 @@ function cloudChip() {
   else if (!next) { cls += " down"; state = "every model sitting out"; }
   else { cls += " free"; state = "idle"; }
   return el("div", {class: cls,
-      title: "Now: " + state + ". " + "The cloud: jobs whose sender allowed it (cloud_ok) go here when no local model fits or they have waited as long as the wait under Limits (side panel). " +
+      title: "Now: " + state + ". " + "The cloud: jobs whose sender allowed it (cloud_ok) go here when no local model fits or they have waited as long as the wait under Limits. " +
         (limit === 0 ? "Turned off under Limits. " : limit ? "Up to " + limit + " at once (Limits). " : "") +
         (next ? "Tried first: " + next + ". " : "") +
         (running.length ? "Running now: " + running.map(j => j.description).join("; ") + ". " : "") +
@@ -2917,14 +3093,117 @@ function kindOf(r) {
   return /\(batch(, [^)]*)?\)$/.test(r.who || "") ? "batch" : "relay";
 }
 const KIND_NAME = {batch: "batch job", relay: "other program", switch: "model switch"};
-function renderGate() {
-  const nowBox = $("gate-now"), tl = $("gate-tl"), recent = $("gate-recent");
-  nowBox.replaceChildren(); tl.replaceChildren(); recent.replaceChildren();
-  const g = data.gate;
-  // Only for someone with Strata and strata-gate, which keeps the turns this box shows. On the hub they are on the PC.
-  $("box-gate").hidden = !!data.hub || !have("strata") || !have("gate");
-  $("gate-more").hidden = !g;
-  if (!g) { tl.append(el("p", {class: "side", text: "strata-gate isn't answering, so turns can't be shown."})); return; }
+
+// ---- the top row: Activity (one tab per server), This PC and Limits. What someone chose stays chosen on this device.
+const saved = (k) => { try { return localStorage.getItem(k); } catch (e) { return null; } };
+const save = (k, v) => { try { localStorage.setItem(k, v); } catch (e) {} };
+let lane = saved("mr-lane"), lanesSig = null;
+function laneNow() {
+  const all = data.activity || [];
+  let l = all.find(x => x.id === lane);
+  if (!l && all.length) { l = all.find(x => x.light === "work") || all[0]; lane = l.id; }     // nothing chosen: what works now
+  return l || null;
+}
+function pickLane(id, focus) {
+  lane = id; save("mr-lane", id); renderActivity();
+  const b = $("lanes").querySelector("[aria-selected=true]");
+  if (b) { b.scrollIntoView({block: "nearest", inline: "nearest"}); if (focus) b.focus({preventScroll: true}); }
+}
+function stepLane(by, focus) {
+  const all = data.activity || [], i = all.findIndex(x => x.id === lane);
+  if (all.length > 1) pickLane(all[(i + by + all.length) % all.length].id, focus);
+}
+$("lanes").addEventListener("keydown", (e) => {
+  const all = data.activity || [], by = {ArrowRight: 1, ArrowLeft: -1}[e.key];
+  if (by) stepLane(by, true); else if (e.key === "Home") pickLane(all[0].id, true); else if (e.key === "End") pickLane(all[all.length - 1].id, true); else return;
+  e.preventDefault();
+});
+let swipe = null;
+$("act-body").addEventListener("touchstart", (e) => { swipe = e.touches.length === 1 ? [e.touches[0].clientX, e.touches[0].clientY] : null; }, {passive: true});
+$("act-body").addEventListener("touchend", (e) => {
+  if (!swipe) return;
+  const dx = e.changedTouches[0].clientX - swipe[0], dy = e.changedTouches[0].clientY - swipe[1]; swipe = null;
+  if (Math.abs(dx) > 45 && Math.abs(dx) > 2 * Math.abs(dy)) stepLane(dx < 0 ? 1 : -1);
+}, {passive: true});
+const share = (busy) => busy < 60 ? secs(busy) : Math.max(1, Math.round(busy / 36)) + "% of the hour";
+function drawHour(bins, label) {
+  // One bar per minute: how much of it the server was busy. bins: {busy, k (colour), live, tip}
+  const top = Math.max(1, ...bins.map(b => b.busy)), strip = el("div", {class: "tl", role: "img", "aria-label": label});
+  for (const b of bins) strip.append(!b.busy ? el("b", {class: "idle"}) : el("b", {class: "k-" + b.k + (b.live ? " live" : ""), title: b.tip,
+    style: "height:" + Math.max(18, Math.round(100 * Math.min(1, b.busy / top))) + "%"}));
+  $("gate-tl").replaceChildren(strip, el("div", {class: "tl-axis"}, el("span", {text: "1 hour ago"}), el("span", {text: "30 min"}), el("span", {text: "now"})));
+}
+const agoMin = (i) => i < 59 ? 59 - i + " min ago" : "this minute";
+function renderActivity() {
+  const all = data.activity || [], l = laneNow(), box = $("lanes");
+  $("box-act").hidden = !l;
+  if (!l) return;
+  const sig = JSON.stringify(all.map(x => [x.id, x.name]));
+  if (sig !== lanesSig) {                          // only when the servers change, so focus and scroll stay put
+    lanesSig = sig;
+    box.replaceChildren(...all.map((x, i) => el("button", {class: "act-tab", type: "button", role: "tab", id: "lane-" + i, "aria-controls": "act-body",
+      onclick: () => pickLane(x.id)}, el("span", {class: "lamp"}), el("span", {class: "nm", text: x.name}))));
+  }
+  box.hidden = all.length < 2; $("box-act").classList.toggle("one", all.length < 2);      // one server: its name goes in the heading
+  all.forEach((x, i) => {
+    const b = box.children[i], on = x.id === l.id, says = x.name + ": " + x.state;
+    b.setAttribute("aria-selected", String(on)); b.tabIndex = on ? 0 : -1; b.title = says; b.setAttribute("aria-label", says);
+    b.firstChild.className = "lamp " + x.light;
+    if (on) $("act-body").setAttribute("aria-labelledby", b.id);
+  });
+  $("act-name").textContent = l.name; $("gate-now").replaceChildren(); $("gate-recent").replaceChildren();
+  if (l.id === "strata" && data.gate) renderGate(l); else renderLane(l);
+}
+function renderLane(l) {
+  // Every server but Strata: only this queue's own jobs are known, so that is what it says.
+  const q = l.now[0];
+  $("act-say").replaceChildren(...(q ? [el("b", {text: "Running a job for " + shortWho(q.who)}), ", " + secs(q.seconds) + "." +
+    (l.now.length > 1 ? " " + (l.now.length - 1) + " more running." : "")] : [el("b", {text: l.state}), "."]));
+  $("act-sum").textContent = l.jobs ? l.jobs + (l.jobs === 1 ? " job" : " jobs") + ", busy " + share(l.busy) : "No jobs in the last hour";
+  const from = q ? 59 - Math.floor(Math.max(...l.now.map(x => x.seconds)) / 60) : 60;
+  drawHour(l.bins.map((busy, i) => ({busy, k: l.failed.includes(i) ? "fail" : "batch", live: i >= from,
+    tip: agoMin(i) + " · busy " + secs(busy) + (l.failed.includes(i) ? " · a job failed" : "")})),
+    l.name + ": " + l.jobs + (l.jobs === 1 ? " job" : " jobs") + " in the last 60 minutes, busy " + secs(l.busy) + ". Each bar is one minute.");
+  const item = (k, label) => el("li", {}, el("span", {class: "kd " + k}), label);
+  $("gate-tl").append(el("ul", {class: "legend"}, l.jobs ? item("k-batch", "batch job") : null, l.failed.length ? item("k-fail", "failed") : null,
+    q ? item("k-batch holds", "striped: still running") : null, el("li", {text: "Only this queue's jobs; other programs' use isn't known."})));
+  $("gate-more").hidden = !l.recent.length; $("gate-h").textContent = "Recent jobs";
+  if (!l.recent.length) return;
+  $("gate-sum").textContent = "Recent: " + [...new Set(l.recent.map(r => shortWho(r.who)))].slice(0, 3).join(", ") + " · last " + ago(l.recent[0].ended);
+  for (const r of l.recent) $("gate-recent").append(el("li", {}, el("span", {class: "who"}, el("span", {class: "kd k-" + (r.ok ? "batch" : "fail")}),
+    el("span", {class: "mono", text: shortWho(r.who)})), el("span", {class: r.ok ? "t" : "t warn", text: (r.ok ? secs(r.seconds) : "failed") + " · " + ago(r.ended)})));
+}
+function setFold(on, focus) {
+  save("mr-fold", on ? "1" : "0"); $("v-queue").classList.toggle("folded", on); $("q-line").hidden = !on;
+  if (focus) $(on ? "q-open" : "q-close").focus();
+}
+setFold(saved("mr-fold") === "1");
+$("q-close").addEventListener("click", () => setFold(true, true));
+$("q-open").addEventListener("click", () => setFold(false, true));
+for (const [tog, box, key] of [["pc-tog", "pc-box", "mr-pc"], ["lim-tog", "lim-box", "mr-lim"]]) {        // phones only
+  const set = (on) => { $(box).classList.toggle("open", on); $(tog).setAttribute("aria-expanded", String(on)); save(key, on ? "1" : "0"); };
+  set(saved(key) === "1");
+  $(tog).addEventListener("click", () => set(!$(box).classList.contains("open")));
+}
+let limMore = saved("mr-more") === "1";
+$("lim-more-b").addEventListener("click", () => { limMore = !limMore; save("mr-more", limMore ? "1" : "0"); renderLimits(); });
+function renderFacts() {
+  // The folded row: who is working now, this PC's memory, and anything about the limits that needs attention.
+  const all = data.activity || [], work = all.filter(x => x.light === "work").slice(0, 2), l = laneNow(), p = data.pc, out = [];
+  for (const x of work.length ? work : l ? [l] : []) {
+    const g = x.id === "strata" && data.gate ? data.gate.now.filter(q => q.doing === "using")[0] : x.now[0];
+    out.push(el("span", {}, el("span", {class: "lamp " + x.light}), el("span", {}, el("b", {text: x.name}), ": " +
+      (g && g.who ? shortWho(g.who) + ", " + secs(g.seconds) : x.state.toLowerCase()))));
+  }
+  if (p && p.mem_total) out.push(el("span", {text: "Memory " + Math.round(100 * (p.mem_total - p.mem_avail) / p.mem_total) + "%"}));
+  if (limSays) out.push(el("span", {text: limSays}));
+  for (const id of ["lim-note", "skips"]) if (!$(id).hidden) out.push(el("span", {class: "alert", text: $(id).textContent}));
+  $("q-facts").replaceChildren(...out);
+}
+let limSays = "";
+function renderGate(l) {
+  const nowBox = $("gate-now"), recent = $("gate-recent"), g = data.gate;      // Strata, from strata-gate: everyone who uses it
+  $("gate-more").hidden = false; $("gate-h").textContent = "Recent turns";
   const inLine = g.now.filter(q => q.doing !== "using").length;
   // Name the recent callers on the folded line, so other programs show without opening it.
   const last = g.recent.find(r => r.ended), who = [...new Set(g.recent.slice(0, 15).map(r => shortWho(r.who)))].slice(0, 3);
@@ -2942,13 +3221,13 @@ function renderGate() {
   }
 
   // Last hour: one mark per turn, placed by when it ran.
-  const SPAN = 3600, t0 = data.now - SPAN, pct = (t) => Math.max(0, Math.min(100, 100 * (t - t0) / SPAN));
+  const SPAN = 3600, t0 = data.now - SPAN;
   const hour = g.recent.filter(r => r.ended && r.ended > t0);
   const busy = hour.reduce((a, r) => a + Math.max(0, r.ended - Math.max(r.started || r.ended, t0)), 0)
     + g.now.filter(q => q.doing === "using").reduce((a, q) => a + Math.min(q.seconds || 0, SPAN), 0);
-  tl.append(el("p", {class: "tl-sum"}, el("b", {text: String(hour.length)}), hour.length === 1 ? " turn" : " turns",
-    ", Strata busy ", el("b", {text: busy < 60 ? secs(busy) : Math.max(1, Math.round(100 * busy / SPAN)) + "%"}),
-    busy < 60 ? "" : " of the hour"));
+  $("act-sum").textContent = hour.length + (hour.length === 1 ? " turn" : " turns") + ", busy " + share(busy);
+  $("act-say").replaceChildren(...(holding.length ? [el("b", {text: "Answering " + shortWho(holding[0].who)}), ", " + secs(holding[0].seconds) + "."]
+    : [el("b", {text: l.state}), "."]), inLine ? " " + inLine + " in line." : "");
   // One bar per minute: how much of that minute Strata was busy, coloured by who used it most.
   const bins = Array.from({length: 60}, () => ({busy: 0, by: {}, who: {}, live: false}));
   const spread = (a, b, k, who, live) => {
@@ -2961,26 +3240,18 @@ function renderGate() {
   };
   for (const r of hour) spread(r.started || r.ended, r.ended, r.outcome === "done" ? kindOf(r) : "fail", r.who, false);
   for (const q of g.now.filter(q => q.doing === "using")) spread(data.now - (q.seconds || 0), data.now, kindOf(q), q.who, true);
-  const top = Math.max(1, ...bins.map(b => b.busy));
-  const strip = el("div", {class: "tl", role: "img",
-    "aria-label": hour.length + (hour.length === 1 ? " Strata turn" : " Strata turns") + " in the last 60 minutes. Total busy time: " + secs(busy) + ". Each bar shows one minute; its height shows relative busy time."});
-  bins.forEach((b, i) => {
-    if (!b.busy) { strip.append(el("b", {class: "idle"})); return; }
-    const k = b.by.fail && !b.live ? "fail" : Object.entries(b.by).sort((x, y) => y[1] - x[1])[0][0];
-    const mins = 59 - i;
-    strip.append(el("b", {class: "k-" + k + (b.live ? " live" : ""),
-      style: "height:" + Math.max(18, Math.round(100 * Math.min(1, b.busy / top))) + "%",
-      title: (mins ? mins + " min ago" : "this minute") + " · busy " + secs(b.busy) + " · " +
-        Object.entries(b.who).map(([w, n]) => w + (n > 1 ? " ×" + n : "")).join(", ")}));
-  });
-  tl.append(strip, el("div", {class: "tl-axis"}, el("span", {text: "60 min ago"}), el("span", {text: "30 min"}), el("span", {text: "now"})));
+  drawHour(bins.map((b, i) => !b.busy ? b : ({busy: b.busy, live: b.live,
+    k: b.by.fail && !b.live ? "fail" : Object.entries(b.by).sort((x, y) => y[1] - x[1])[0][0],
+    tip: agoMin(i) + " · busy " + secs(b.busy) + " · " + Object.entries(b.who).map(([w, n]) => w + (n > 1 ? " ×" + n : "")).join(", ")})),
+    hour.length + (hour.length === 1 ? " Strata turn" : " Strata turns") + " in the last 60 minutes. Total busy time: " + secs(busy) + ". Each bar shows one minute; its height shows relative busy time.");
   const kinds = new Set(hour.map(r => r.outcome === "done" ? kindOf(r) : "fail"));
   for (const q of holding) kinds.add(kindOf(q));
   const LEG = [["batch", "batch job"], ["relay", "other programs"], ["switch", "model switch"], ["fail", "failed or gave up"]];
   const leg = el("ul", {class: "legend"});
   for (const [k, label] of LEG) if (kinds.has(k)) leg.append(el("li", {}, el("span", {class: "kd k-" + k}), label));
   if (holding.length) leg.append(el("li", {}, el("span", {class: "kd k-" + kindOf(holding[0]) + " holds"}), "striped: still running"));
-  if (leg.children.length) tl.append(leg); else tl.append(el("div", {style: "height:14px"}));
+  if (!leg.children.length) leg.append(el("li", {text: "Nobody used Strata in the last hour."}));
+  $("gate-tl").append(leg);
 
   // Recent turns, with back-to-back turns by the same caller folded into one line.
   if (!g.recent.length) { recent.append(el("li", {class: "side", text: "No recent Strata turns."})); return; }
@@ -3030,7 +3301,8 @@ function renderLimits() {
   const pcNames = (have("strata") ? ["Strata"] : []).concat(have("lemonade") ? ["Lemonade"] : []);
   const onPC = pcNames.length > 0 || spares.some(p => /^https?:\/\/(localhost|127\.|\[::1\])/.test(p.base_url || ""));
   $("lim-pc-n").textContent = pcNames.join(", ");
-  const row = (id, on) => { $(id).hidden = !on; document.querySelector('label[for="' + id + '"]').hidden = !on; };
+  const row = (id, on) => { const c = $(id).closest(".lim-cell");
+    $(id).hidden = !on; document.querySelector('label[for="' + id + '"]').hidden = !on; if (c) c.hidden = !on; };
   row("lim-pc", onPC); row("lim-lpc", pcNames.length > 0 && cloudSetUp());
   row("lim-look", pcNames.length > 0); row("lim-redo", pcNames.length > 0);
   row("lim-cloud", cloudSetUp()); row("lim-wait", cloudSetUp()); $("cloud-more").hidden = !cloudSetUp();
@@ -3047,6 +3319,14 @@ function renderLimits() {
   else if (!s.pc) note = "This PC is off: jobs go to " + joinOr(dests) + ", or wait until you turn it back on.";
   else if (!s.cloud_parallel) note = "The cloud is off: jobs that allow it wait for a local model instead.";
   $("lim-note").textContent = note; $("lim-note").hidden = !note;
+  const shown = (id) => !$(id).hidden, more = document.querySelectorAll("#lim-more .lim-cell:not([hidden])").length;
+  $("lim-box").hidden = !["lim-cloud", "lim-pc", "lim-spare"].some(shown);       // nowhere to send a job: nothing to limit
+  $("lim-more-b").hidden = !more; $("lim-more-b").textContent = more + (more === 1 ? " more setting" : " more settings");
+  $("lim-more-b").setAttribute("aria-expanded", String(limMore)); $("lim-more").hidden = !limMore || !more || $("lim-box").hidden;
+  const says = (id, name) => shown(id) ? [name + " " + $(id).selectedOptions[0].text.replace(/ at a time| at once/, "").toLowerCase()] : [];
+  limSays = says("lim-cloud", "Cloud").concat(says("lim-pc", "this PC"), shown("lim-cloud") ? [] : says("lim-spare", "spares")).join(", ");
+  limSays = limSays.charAt(0).toUpperCase() + limSays.slice(1);
+  $("lim-tog").textContent = limSays;
 }
 for (const sel of document.querySelectorAll(".limits select")) sel.addEventListener("change", async () => {
   const k = sel.dataset.k, v = k === "cloud_parallel" || k === "cloud_wait" ? Number(sel.value) : sel.value === "1";
@@ -3069,18 +3349,28 @@ function renderPC() {
   const p = data.pc, box = $("pc-box");
   box.hidden = !p || (!p.mem_total && p.cpu == null && !(p.gpus || []).length && p.cpu_pressure == null && p.mem_pressure == null);
   if (box.hidden) return;
-  const rows = [];
-  if (p.mem_total) { const used = p.mem_total - p.mem_avail, mp = 100 * used / p.mem_total;
-    rows.push(["Memory", gb(used) + " of " + gb(p.mem_total) + " GB", mp, mp > 90 ? "bad" : mp > 80 ? "warn" : ""]); }
+  // The four that matter as tiles; swap and pressure under them, named on the fold when they need a look.
+  const tiles = [], rows = [];
+  if (p.mem_total) { const used = p.mem_total - p.mem_avail, mp = 100 * used / p.mem_total, c = mp > 90 ? "bad" : mp > 80 ? "warn" : "";
+    tiles.push(["Memory", mp, gb(used) + " of " + gb(p.mem_total) + " GB", c, c === "bad" ? "nearly full" : ""]); }
+  (p.gpus || []).forEach((g, i) => {
+    const vp = 100 * g.used / g.total, n = p.gpus.length > 1 ? " " + (i + 1) : "", c = vp > 88 ? "warn" : "";      // full is normal with a model loaded: never red
+    tiles.push(["Graphics memory" + n, vp, gb(g.used) + " of " + gb(g.total) + " GB", c, ""]);
+  });
+  if (p.cpu != null) tiles.push(["Processor", p.cpu, p.load != null ? "load " + p.load.toFixed(1) + (p.cpus ? " on " + p.cpus : "") : "busy", p.cpu > 90 ? "warn" : "", ""]);
+  (p.gpus || []).forEach((g, i) => { if (g.busy != null) tiles.push(["Graphics card" + (p.gpus.length > 1 ? " " + (i + 1) : ""), g.busy, "busy", "", ""]); });
+  $("pc-tiles").replaceChildren(...tiles.map(([k, v, sub, cls, word]) => el("div", {class: "tile " + cls}, el("div", {class: "l", text: k}),
+    el("div", {class: "v"}, String(Math.round(v)), el("small", {text: "%"}), word ? el("small", {class: "w", text: word}) : null),
+    el("div", {class: "track"}, el("div", {class: "fill", style: "width:" + Math.max(1, Math.min(100, v)).toFixed(1) + "%"})), el("div", {class: "s", text: sub}))));
+  $("pc-tog").textContent = tiles.filter(t => t[0] === "Memory" || t[0].startsWith("Graphics card")).slice(0, 2)
+    .map(([k, v]) => (k === "Memory" ? "Memory " : "card ") + Math.round(v) + "%").join(", ") || "Show";
   if (p.swap_total) { const sp = 100 * (p.swap_total - p.swap_free) / p.swap_total;
     if (sp >= 1) rows.push(["Swap", gb(p.swap_total - p.swap_free) + " of " + gb(p.swap_total) + " GB", sp, sp > 50 ? "warn" : ""]); }
-  (p.gpus || []).forEach((g, i) => {
-    const vp = 100 * g.used / g.total, label = (p.gpus.length > 1 ? "GPU " + (i + 1) + " " : "") + "VRAM";
-    rows.push([label, gb(g.used) + " of " + gb(g.total) + " GB" + (g.busy != null ? " · " + g.busy + "% busy" : ""), vp, vp > 95 ? "bad" : vp > 88 ? "warn" : ""]);
-  });
-  if (p.cpu != null) rows.push(["CPU", p.cpu.toFixed(0) + "% busy" + (p.load != null ? " · load " + p.load.toFixed(1) + (p.cpus ? " on " + p.cpus : "") : ""), p.cpu, p.cpu > 90 ? "warn" : ""]);
-  if (p.cpu_pressure != null) rows.push(["CPU pressure", p.cpu_pressure.toFixed(1) + "%", Math.min(100, p.cpu_pressure * 4), p.cpu_pressure > 10 ? "bad" : p.cpu_pressure > 2 ? "warn" : ""]);
-  if (p.mem_pressure != null) rows.push(["Memory pressure", p.mem_pressure.toFixed(1) + "%", Math.min(100, p.mem_pressure * 4), p.mem_pressure > 10 ? "bad" : p.mem_pressure > 2 ? "warn" : ""]);
+  for (const [k, v] of [["CPU pressure", p.cpu_pressure], ["Memory pressure", p.mem_pressure]])
+    if (v != null) rows.push([k, v.toFixed(1) + "%", Math.min(100, v * 4), v > 10 ? "bad" : v > 2 ? "warn" : ""]);
+  $("pc-more").hidden = !rows.length;
+  const look = rows.filter(r => r[3]);
+  $("pc-more-s").textContent = look.length ? "High: " + look.map(r => r[0].toLowerCase() + " " + r[1]).join(", ") : rows.some(r => r[0] === "Swap") ? "Swap and pressure" : "Pressure";
   $("pc-bars").replaceChildren(...rows.map(([k, v, pct, cls]) => el("div", {class: "bar " + cls},
     el("div", {class: "bar-top"}, el("span", {text: k}), el("span", {class: "c", text: v})),
     el("div", {class: "track"}, el("div", {class: "fill", style: "width:" + Math.max(1, Math.min(100, pct)).toFixed(1) + "%"})))));
@@ -3099,18 +3389,13 @@ function markRow(m, held) {
 }
 function renderSide() {
   renderLimits();
-  renderGate();
+  renderActivity();
   renderPC();
   const anyWaiting = Object.keys(data.per_model).length > 0;
   $("wpm-box").hidden = !anyWaiting;
   const wtip = "Waiting jobs that need a model other than the loaded one. " + (data.batch_rule ? data.batch_rule + " " : "") +
     "The queue switches only for its own batched Lemonade turn; switch to another Strata model yourself.";
   $("wpm-info").dataset.tip = wtip; $("wpm-info").setAttribute("aria-label", "About Waiting per model: " + wtip);
-  const mk = data.marks || [];
-  $("marks-box").hidden = !mk.length;
-  $("marks-bars").replaceChildren(...mk.slice(0, 8).map(m => markRow(m, m.held_back)));
-  $("marks-more").textContent = mk.length > 8 ? (mk.length - 8) + " more: model-router batch field-stats" : "";
-  $("marks-more").hidden = mk.length <= 8;
   const bars = $("bars"); bars.replaceChildren();
   const entries = Object.entries(data.per_model).sort((a, b) => b[1] - a[1]);
   const max = Math.max(1, ...entries.map(e => e[1]));
@@ -3133,6 +3418,7 @@ function renderSide() {
   const s = Object.entries(data.cloud_skips), skips = $("skips");
   skips.hidden = !s.length;
   skips.textContent = s.length ? "Sitting out for now: " + s.map(([m, t]) => m.split("/").pop() + " (back in " + until(t) + ")").join(", ") : "";
+  renderFacts();
 }
 
 // Two kinds of message share the banner: a failed refresh (cleared by the next good one) and a failed action
@@ -4006,6 +4292,9 @@ function renderStats() {
   $("mk-sub").textContent = M.rated ? M.rated + " of " + (M.finished || M.done || 0) + " finished jobs marked · average " + Number(M.avg).toFixed(1) + " of 10"
     : "No answers marked in this range. A chat marks an answer with the rate tool once it has checked it.";
   $("mk-grid").hidden = !M.rated;
+  // A model held back now shows whatever the range: its marks may be older than it.
+  const late = (data.marks || []).filter(x => x.held_back && !(M.rated ? M.models : []).some(m => m.server === x.server && m.model === x.model && m.task === x.task));
+  $("mk-held").hidden = !late.length; $("mk-held-rows").replaceChildren(...late.map(m => markRow(m, true)));
   if (M.rated) {
     const WHY = {correct: "Correct", partly: "Partly right", wrong: "Wrong", made_things_up: "Made things up", missed_the_point: "Missed the point",
       false_finding: "False finding", empty: "Empty", cut_off: "Cut off", too_slow: "Too slow", not_verified: "Not verified"};

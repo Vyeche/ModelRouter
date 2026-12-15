@@ -45,7 +45,9 @@ are, so it stays calm: dark panels, one warm accent, and colour only where it me
   background at about 13% for chips and rows.
 - **Where a job ran:** a bold **Local** in `ok` green (it stayed on this PC or your network) or **Cloud** in the
   accent's text colour (it left this PC), before the model's name in each job row.
-- **Callers on the Strata activity chart:** `relay` lavender and `switch` yellow, so a model switch never looks like
+- **Status lights** (Activity tabs): green ready, accent working, red not answering, an empty ring for off. Always with
+  the state as a word: in the tab's name for screen readers and in the line under the tabs.
+- **Callers on the Activity chart:** `relay` lavender and `switch` yellow, so a model switch never looks like
   an ordinary job.
 - Text runs `text` > `muted` > `faint`. Never put body text in `faint`. `faint` is set so small labels still reach 4.5:1 on `panel_2`
   (hovered and open rows). Red pill text uses `bad_text` for the same reason.
@@ -58,5 +60,6 @@ loads no web fonts.
 ## Rules
 
 - New colours go into `:root` as variables first, then here.
+- Controls side by side in one row share one height.
 - Keep the page readable without colour: every state also has a word.
 - Prompts and answers can be private: screenshots and GIFs for docs or posts use demo data, never the live queue.

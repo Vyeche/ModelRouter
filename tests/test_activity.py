@@ -1,0 +1,139 @@
+"""The Activity box on the Queue page (#220): one tab for each server someone has, its light and state, and its last hour.
+    python3 -I -m unittest discover -s tests -p test_activity.py
+"""
+import json
+import os
+import re
+import sys
+import unittest
+from unittest import mock
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import test_batch as tb  # noqa: E402  (sets the test environment: throwaway queue, no real servers or config)
+
+sys.path.insert(0, tb.ROOT)
+import batch_queue as bq  # noqa: E402
+import dashboard  # noqa: E402
+
+NOW = 10000.0
+START = NOW - 3600
+NONE = {"gate": False, "strata": False, "lemonade": False, "ollama": False}
+ALL = {"gate": True, "strata": True, "lemonade": True, "ollama": True}
+LM = {"id": "lm", "name": "LM Studio", "kind": "local", "on": True, "status": True, "models": ["m"]}
+
+
+def job(server, a, b=None, status="done", **kw):
+    """A job on this server from a to b seconds ago (b None: still running)."""
+    return dict({"who": "unit", "status": "running" if b is None else status, "started": NOW - a,
+                 "finished": None if b is None else NOW - b, "ran_on": {"server": server}}, **kw)
+
+
+def tabs(jobs=(), have=NONE, provs=(), nas=None, st=None, spare=True, **kw):
+    settings = dict({"spare": spare, "cloud_parallel": 2, "local_only": False}, **kw.pop("settings", {}))
+    return {t["id"]: t for t in dashboard.activity(list(jobs), st or {}, have, list(provs), nas, settings, now=NOW, **kw)}
+
+
+class LastHour(unittest.TestCase):
+    def test_which_tab_a_job_belongs_to(self):
+        for server, tab in (("strata", "strata"), ("lemonade", "lemonade"), ("ollama", "ollama"), ("nvidia", "cloud"), ("codex", "cloud")):
+            self.assertEqual(dashboard._lane_of({"ran_on": {"server": server}}), tab)
+        self.assertEqual(dashboard._lane_of({"ran_on": {"server": "provider", "provider": "lm"}}), "prov:lm")
+        self.assertIsNone(dashboard._lane_of({"ran_on": None}))
+        self.assertIsNone(dashboard._lane_of({}))
+
+    def test_jobs_side_by_side_count_once(self):
+        h = dashboard._hour([job("cloud", 300, 100), job("cloud", 250, 50)], NOW)
+        self.assertEqual((h["busy"], h["jobs"], len(h["bins"])), (250.0, 2, 60))
+        self.assertAlmostEqual(sum(h["bins"]), 250, delta=1)
+        self.assertLessEqual(max(h["bins"]), 60)
+
+    def test_only_the_part_inside_the_hour_counts(self):
+        h = dashboard._hour([job("x", 3700, 3590)], NOW)
+        self.assertEqual((h["busy"], h["bins"][0], h["jobs"]), (10.0, 10.0, 1))
+        for gone in (job("x", 4000, 3601), job("x", 100, 50, started=None), {"status": "waiting"}):
+            self.assertEqual(dashboard._hour([gone], NOW)["jobs"], 0)
+
+    def test_a_running_job_counts_up_to_now_and_a_failed_one_marks_its_minute(self):
+        h = dashboard._hour([job("x", 90), job("x", 1830, 1810, status="failed")], NOW)
+        self.assertEqual((h["bins"][59], h["bins"][58], h["failed"]), (60.0, 30.0, [29]))
+        self.assertEqual(dashboard._hour([job("x", 30, 0, status="failed")], NOW)["failed"], [59])
+
+
+class Tabs(unittest.TestCase):
+    def test_nobody_gets_a_tab_for_a_server_they_dont_have(self):
+        self.assertEqual(tabs(), {})
+        self.assertEqual(tabs([job("strata", 60, 30)]), {})                 # an old job doesn't bring one back
+        self.assertEqual(list(tabs(provs=[LM])), ["prov:lm"])
+        self.assertEqual(tabs(provs=[dict(LM, kind="cloud")]), {})          # no queue jobs go there
+        self.assertEqual(list(tabs(have=ALL, provs=[LM], nas={"loaded": ["m"]}, cloud=True)),
+                         ["strata", "lemonade", "ollama", "prov:lm", "cloud"])
+
+    def test_an_added_servers_light_and_words(self):
+        for change, spare, want in (({}, True, ("ready", "Ready")), ({"status": False}, True, ("down", "Not answering")),
+                                    ({"status": None}, True, ("off", "Checking")), ({"on": False}, True, ("off", "Switched off")),
+                                    ({"models": []}, True, ("off", "No model chosen")),
+                                    ({}, False, ("off", "Takes no jobs: Spare servers is off"))):
+            t = tabs(provs=[dict(LM, **change)], spare=spare)["prov:lm"]
+            self.assertEqual((t["light"], t["state"]), want, change)
+
+    def test_a_running_job_lights_its_own_tab_only(self):
+        t = tabs([job("provider", 12, ran_on={"server": "provider", "provider": "lm"})], provs=[LM, dict(LM, id="b")])
+        self.assertEqual((t["prov:lm"]["light"], t["prov:lm"]["state"], t["prov:lm"]["now"]), ("work", "Working", [{"who": "unit", "seconds": 12.0}]))
+        self.assertEqual((t["prov:b"]["light"], t["prov:b"]["now"], t["prov:b"]["jobs"]), ("ready", [], 0))
+
+    def test_strata_and_lemonade(self):
+        st, gate = {"server": "strata"}, {"now": [{"doing": "using"}]}
+        t = tabs(have=ALL, st=st)
+        self.assertEqual((t["strata"]["light"], t["lemonade"]["light"]), ("ready", "off"))
+        self.assertEqual(tabs(have=ALL, st={"server": "lemonade"})["strata"]["state"], "Off")
+        self.assertEqual(tabs(have=ALL, st=st, gate=gate)["strata"]["state"], "In use")
+        self.assertEqual(tabs(have=ALL, st=st, gate={"now": [{"doing": "waiting"}]})["strata"]["state"], "Ready")
+        self.assertEqual(tabs(have=ALL, st=st, gate=gate, maint={"by": "x"})["strata"]["state"], "Maintenance")
+
+    def test_the_ollama_box_and_the_cloud(self):
+        for nas, want in (({"loaded": None}, "Not answering"), ({"loaded": []}, "No model loaded"), ({"loaded": ["m"]}, "Ready"),
+                          ({"loaded": ["m"], "paused": True}, "Paused"), ({"loaded": ["m"], "off": True}, "Takes no jobs: Spare servers is off")):
+            self.assertEqual(tabs(nas=nas)["ollama"]["state"], want)
+        self.assertEqual(tabs(cloud=True)["cloud"]["state"], "Ready")
+        self.assertEqual(tabs(cloud=True, settings={"cloud_parallel": 0})["cloud"]["state"], "Off")
+        self.assertEqual(tabs(cloud=True, settings={"local_only": True})["cloud"]["state"], "Off: Local only is on")
+
+    def test_on_the_hub_a_machine_that_is_away_and_the_servers_machines_offer(self):
+        offered = [dict(LM, id="lm@attic", name="LM Studio (attic)", machine="attic", status=None)]
+        t = tabs([job("provider", 9, ran_on={"server": "provider", "provider": "lm@attic", "machine": "attic"})],
+                 have=ALL, offered=offered, away=True)
+        self.assertEqual((t["strata"]["state"], t["lemonade"]["light"]), ("Not connected", "down"))
+        self.assertEqual(t["prov:lm@attic"]["light"], "work")
+        self.assertEqual(tabs(offered=offered)["prov:lm@attic"]["state"], "Ready")
+
+    def test_numbers_only_never_what_a_job_says(self):
+        words = {k: "zebra" for k in ("prompt", "description", "answer", "error", "handoff")}
+        t = tabs([job("strata", 60, 30, **words), job("strata", 10, **words), job("strata", 90, 70, status="failed", **words)], have=ALL)
+        self.assertNotIn("zebra", json.dumps(t))
+        self.assertEqual([r["ok"] for r in t["strata"]["recent"]], [True, False])
+
+
+class ThePage(unittest.TestCase):
+    def test_the_state_has_the_tabs_and_one_bad_record_never_breaks_it(self):
+        self.assertIsInstance(dashboard.state()["activity"], list)
+        with mock.patch.object(dashboard, "activity", side_effect=ValueError("odd")):
+            self.assertEqual(dashboard.state()["activity"], [])
+
+    def test_every_limit_can_still_be_saved(self):
+        # The page finds the limits by ".limits select" and names each by its label: one outside would stop saving, silently.
+        page = dashboard.PAGE
+        for block, names in (('<div class="limits">', ("cloud", "pc", "spare")), ('<div class="limits lim-row">', ("learn", "lpc", "look", "redo", "wait"))):
+            inside = page.split(block, 1)[1].split('<section class="box', 1)[0]
+            for n in names:
+                self.assertRegex(inside, r'<label for="lim-%s"' % n)
+                key = re.search(r'<select id="lim-%s" data-k="(\w+)"' % n, inside).group(1)
+                self.assertIn(key, bq.queue_settings())
+
+    def test_the_marks_are_on_the_stats_page(self):
+        queue, stats = dashboard.PAGE.split('<main id="v-stats"', 1)
+        self.assertNotIn("Marks <button", queue)
+        self.assertIn('id="mk-held"', stats)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -295,9 +295,9 @@ Lab scores say how a model did on tests. The queue also keeps how it did on your
   model can take it. A job that has waited 15 minutes may go to it anyway. A notice says when that starts, and `field-stats` shows it as `held_back`. Marks never make
   a model fit a job, never touch Strata, Lemonade, the cloud order or a model named for the job, and never
   override Local only or `cloud_ok`. "Learn from marks" under Limits turns it off.
-- **On the page.** The Queue view's side column has a Marks card: each model's average mark by kind of job, and
-  which ones are held back. The Stats page has a Marks section for the chosen range: how many answers were marked,
-  how they split into good, mixed and poor, the reasons given, and each model by kind of job.
+- **On the page.** The Stats page has a Marks section for the chosen range: how many answers were marked,
+  how they split into good, mixed and poor, the reasons given, and each model by kind of job. A model held back now shows
+  there whatever the range.
 - **Without AI Model Lab.** A fresh install has no test scores, so these marks are its own evidence of which
   added model does what well.
 
@@ -344,7 +344,7 @@ sent alongside it. A handoff note waits at most 90 seconds for Strata's turn; af
 ## Dashboard
 (details: wiki [Dashboard](../../wiki/Dashboard))
 
-![The batch queue dashboard: three jobs waiting in line, each with Run next, move and Cancel buttons. On the right, Strata activity shows who has Strata and who is waiting, a bar chart of the last hour, and recent turns.](docs/images/dashboard-queue.png)
+![The Queue page on demo data. A row of three boxes on top: Activity, with a tab and a status light for each server and Strata's last hour as a bar chart; This PC, with memory, graphics memory, processor and graphics card in big numbers; and Limits. Below them, two running and two waiting jobs, with Run next, move and Cancel buttons.](docs/images/dashboard-queue.png)
 
 ![The Stats view: jobs done, success rate, share kept local and work handed off, a jobs-per-hour chart, and breakdowns by caller and by where each job ran (Strata, the Ollama box, NVIDIA).](docs/images/dashboard-stats.png)
 
@@ -369,17 +369,23 @@ The GIF and both screenshots use demo data.
   servers switch, the Ollama box, added servers) and **Cloud** (the Local only switch, the cloud and cloud providers),
   with short model names (the full ones on hover); jobs (waiting and running, finished, all) with what each waits for or where it ran, live progress for jobs
   on Strata and in the cloud, its prompt, answer and handoff note, and its chain (step N, which job it continues and
-  which jobs continue it). The side column starts with waiting jobs per model, with the loaded model marked, to
-  judge a switch (shown only when jobs wait for another model), then Strata activity, then Limits with the cloud
-  order folded under it. Refreshes every 4 s while the tab is visible.
+  which jobs continue it). Above the jobs, one row holds **Activity**, **This PC** and
+  **Limits**. **Fold** shrinks it to one line (who is working now, memory, the limits and any warning about them);
+  the browser remembers that, and which tab is open. On a phone, This PC and Limits open on a tap. Under the row,
+  when jobs wait for another model: waiting jobs per model, with the loaded model marked, to judge a switch.
+  Refreshes every 4 s while the tab is visible.
 - **Queue tab count:** the Queue tab at the top shows how many jobs are waiting or running, on every view.
 - **Only what you have:** nothing here needs Strata, Lemonade, strata-gate, an Ollama box or the cloud, and the page
   leaves out the chips, boxes, limits and Servers entries of the ones you don't have. One counts as yours when its
   address is set, its program is installed, or it answered in the last 30 days, so a server that is only off still
   shows as off. With none at all, the queue page offers **+ Add a server**.
-- **Strata activity** (only with Strata and strata-gate): the last hour as a bar chart; folded under it, who is waiting (any strata-gate turn: batch
-  jobs, other strata-relay callers such as a review bot, model switches) and the last 15 turns that ended (how long each took, or
-  why it gave up) (details: wiki [Strata Gate and Activity](../../wiki/Strata-Gate-and-Activity)).
+- **Activity:** a tab for each server you have (Strata, Lemonade, Ollama, added servers, the cloud), with a status light
+  and a word, and its last hour as a bar chart. On a phone the tabs are dots, and a swipe goes to the next one.
+  - **Strata** (with strata-gate): everyone who used it. Folded under the chart: who is waiting (any strata-gate turn:
+    batch jobs, other strata-relay callers such as a review bot, model switches) and the last 15 turns that ended (how
+    long each took, or why it gave up).
+  - **The others:** only this queue's own jobs, since nothing tells the queue who else uses them.
+  (details: wiki [Strata Gate and Activity](../../wiki/Strata-Gate-and-Activity)).
   The header shows "In use by …" while someone holds a turn. strata-gate keeps that history in
   its runtime folder (`history.jsonl`, last 200 turns, cleared on reboot). The MCP `queue` tool and
   `model-router batch list` start with the same one-line "Strata: busy, used by …" summary.
@@ -389,8 +395,9 @@ The GIF and both screenshots use demo data.
   (Strata and Lemonade) on or off, and the spare servers (the Ollama box among them) on or off. A change applies to
   the next job a place starts; jobs already running finish. With this PC off, jobs go to the spare servers or the
   cloud (only jobs that allow it),
-  or wait until it's back on. Saved in `~/.local/state/model-router/batch/settings.json`. Under it, the cloud
-  models in the order they are tried (full names), and a line for any model sitting out after a failure.
+  or wait until it's back on. Saved in `~/.local/state/model-router/batch/settings.json`. A line
+  under it names any cloud model sitting out after a failure. **More settings** opens the rest across the page, with
+  the cloud models in the order they are tried (full names).
 - **Split jobs:** a switch in the top bar, under Jobs, on every view. Off by default. While it's on, a job that
   asks to be split (see "One long job split across servers") is cut into parts on different servers; off, it runs
   whole.
@@ -491,9 +498,8 @@ The GIF and both screenshots use demo data.
   jobs from it, or put it before every model of this PC to send it those jobs without the 1-minute wait (the
   **Spare servers** switch must be on; **+ Add a server** there opens the same dialog as Providers). If every model that fits a job is off, a job that allows the cloud goes there at once; otherwise it waits
   and says why. Tools jobs (Strata only) are not affected.
-- **This PC:** below Strata activity, memory in use, swap (when used), graphics card memory (VRAM) and how busy the card is (AMD cards; ones under
-  4 GB, built into the CPU, are left out), CPU busy and load, and CPU and memory
-  pressure (the share of the last 10 seconds in which programs waited; Linux only).
+- **This PC:** memory in use, graphics card memory (VRAM) and how busy the card is (AMD cards; ones under 4 GB, built
+  into the CPU, are left out), CPU busy and load; folded under them, swap (when used) and CPU and memory pressure (the share of the last 10 seconds in which programs waited; Linux only).
 - **Backup cloud models:** on the Settings page, **Codex** and **OpenCode** can be turned on (off by default; shown
   only when installed). They are tried after the NVIDIA list, for jobs that allow the cloud, text only:
   - Codex uses your own `codex` sign-in and runs inside a bubblewrap box (`bwrap` is required) that holds only the
@@ -697,7 +703,7 @@ Tasks: `code`, `reasoning`, `long`, `vision`, `chat`, `agent`, `review`. Add `--
 **Without Strata.** strata-gate (the turn-taker in front of Strata) is a separate project that isn't public yet.
 Without it, and without AI Model Lab's scores file, the queue still runs jobs on the servers you add under
 Settings, Providers (LM Studio, a phone), on an Ollama box and in the cloud; only the Strata and Lemonade lanes,
-tools jobs and the Strata activity panel need it. The page leaves out what you don't have, and a job nothing here
+tools jobs and the Strata tab under Activity need it. The page leaves out what you don't have, and a job nothing here
 could run fails at once and says what to do. Your setup is likely different from the one the defaults describe. To start:
 
 - **Your own local servers** (Ollama, LM Studio, llama.cpp or any OpenAI-style server, on this PC or your
