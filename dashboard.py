@@ -261,6 +261,14 @@ def _builtin_url(which):
     return mr.config_str(prov.BUILTIN_KEYS[which]) or None
 
 
+def _forget_ollama():
+    """The Ollama box's address changed: what is known, and its last hour, are about the old one."""
+    with _pstat_lock:
+        _nas.update(t=0, v=None, ok=None, url=None)
+    with _seen_lock:
+        _seen_up.pop("ollama", None)
+
+
 def undo_change(entry_id):
     """The Settings page's Undo for one entry of the history."""
     e = bq.history_entry(entry_id)
@@ -272,6 +280,9 @@ def undo_change(entry_id):
         # checked and written under config.json's own lock, so a change made meanwhile is never overwritten
         prov.set_builtin_url(e["key"], e.get("before") or "", only_if=e.get("after"))
         bq.record_setting("Undo: " + e["what"], "address", e["key"], e.get("after"), e.get("before"), undo_of=e["id"])
+        if e["key"] == "ollama":
+            mr.refresh_config()
+            _forget_ollama()
         bq.notify("changed", e["what"], "Undone on the Settings page")
         return {"ok": True}
     raise ValueError("that change can't be undone here (provider changes aren't: their keys are never kept)")
@@ -325,10 +336,7 @@ def provider_action(body):
             bq.record_setting(name + "'s address", "address", a, before or None, url or None)
             if a == "ollama":
                 mr.refresh_config()
-                with _pstat_lock:
-                    _nas.update(t=0, v=None, ok=None, url=None)      # what is known is about the old address
-                with _seen_lock:
-                    _seen_up.pop("ollama", None)
+                _forget_ollama()
         bq.notify("changed", name, (f"Address changed to {urllib.parse.urlsplit(url).netloc}" if url
                                     else "Address back to the default") + " on the Settings page")
         return {"ok": True}
@@ -556,6 +564,8 @@ def nas_state(policy):
     if not o.get("enabled"):
         return None
     url = mr.OLLAMA
+    if _nas.get("url") not in (None, url):           # changed some other way, such as in config.json by hand
+        _forget_ollama()
     if time.time() - _nas["t"] > 15 or _nas.get("url") != url:       # what is kept names the address it came from
         got, t = mr.ollama_loaded(timeout=2), time.time()
         with _pstat_lock:
