@@ -50,6 +50,9 @@ servers, and chats on other machines can use the queue.
   on a tap.
 - **Activity for every server:** one tab for each server you have, with a status light, its state in words and its
   last hour. Strata's tab shows everyone who used it; the others can only show this queue's own jobs, and say so.
+- **Soft sounds and small motions:** press **Sounds** at the top right and each finished job plays the next note of a
+  small tune; a failed job and an empty queue have their own. Off by default, and kept for that browser. New jobs
+  slide in, and bars glide to their new number.
 - **Marks moved to the Stats page,** next to the marks already there. A model held back because of poor marks shows
   there whatever time range is picked.
 
@@ -61,6 +64,9 @@ servers, and chats on other machines can use the queue.
 
 ### Fixed
 
+- **A page in the background keeps counting:** it never refreshed while its tab was hidden, so the count of finished
+  jobs in the tab's title and the failed-job notice came late. It now looks about every 16 seconds (browsers may
+  make that a minute).
 - **Only what you have:** the page no longer shows Strata, Lemonade, the Ollama box, the cloud, the Strata activity
   box or Strata maintenance to someone who doesn't have them, and the queue page offers to add a first server. A
   server that is set up but off still shows as off.

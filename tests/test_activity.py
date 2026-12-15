@@ -134,6 +134,20 @@ class ThePage(unittest.TestCase):
         self.assertNotIn("Marks <button", queue)
         self.assertIn('id="mk-held"', stats)
 
+    def test_sounds_are_off_until_someone_turns_them_on(self):
+        page = dashboard.PAGE
+        self.assertRegex(page, r'id="snd" type="button" aria-pressed="false"')
+        self.assertIn('soundsOn = saved("mr-sounds") === "1"', page)       # nothing saved: off
+        self.assertIsNone(re.search(r"new Audio\(|<audio|\.(mp3|wav|ogg)\b", page), "the page makes its sounds itself")
+
+    def test_every_motion_stops_for_people_who_ask_for_less(self):
+        css = dashboard.PAGE.split("</style>", 1)[0]
+        calm = " ".join(re.findall(r"@media \(prefers-reduced-motion: reduce\) \{(.*)", css))
+        for name in ("arrive", "hop", "ring-out", "grow"):
+            for rule in re.findall(r"([^{}\n]+)\{[^{}]*animation: %s\b" % name, css):
+                for sel in rule.split(","):
+                    self.assertIn(sel.strip().split("} ")[-1], calm, name)
+
 
 if __name__ == "__main__":
     unittest.main()

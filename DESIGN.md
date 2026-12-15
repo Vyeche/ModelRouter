@@ -60,6 +60,9 @@ loads no web fonts.
 ## Rules
 
 - New colours go into `:root` as variables first, then here.
+- **Motion** is small, plays once and only when something happened (a new job slides in, the Finished count hops, a
+  light that changed sends out a ring, bars glide to a new number). None of it plays with reduced motion on.
+- **Sounds** are soft, off by default and at most one for each refresh. Nothing is said by sound alone.
 - Controls side by side in one row share one height.
 - Keep the page readable without colour: every state also has a word.
 - Prompts and answers can be private: screenshots and GIFs for docs or posts use demo data, never the live queue.
