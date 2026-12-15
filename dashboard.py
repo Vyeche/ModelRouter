@@ -260,12 +260,13 @@ def _builtin_url(which):
     return mr.config_str(prov.BUILTIN_KEYS[which]) or None
 
 
-def _forget_ollama(unless=None):
-    """The Ollama box's address changed: what is known, and its last hour, are about the old one. unless: the address in
-    use now; what is already about that one is kept. Looked at and cleared in one step, so of two callers that both saw
-    the old address, the slower one never clears what the faster one has since learned about the new one."""
+def _forget_ollama(if_moved=False):
+    """The Ollama box's address changed: what is known, and its last hour, are about the old one. if_moved: only when
+    what is known is about another address than the one in use now. That is read here, under the locks, never taken
+    from the caller: of two callers that both saw the old address, the slower one never clears what the faster one has
+    since learned about the new one."""
     with _pstat_lock, _seen_lock:
-        if unless is not None and _nas.get("url") in (None, unless):
+        if if_moved and _nas.get("url") in (None, mr.OLLAMA):
             return
         _nas.update(t=0, v=None, ok=None, url=None)
         _seen_up.pop("ollama", None)
@@ -565,8 +566,8 @@ def nas_state(policy):
     o = bq.ollama_settings(policy)
     if not o.get("enabled"):
         return None
+    _forget_ollama(if_moved=True)                    # changed some other way, such as in config.json by hand
     url = mr.OLLAMA
-    _forget_ollama(unless=url)                       # changed some other way, such as in config.json by hand
     if time.time() - _nas["t"] > 15 or _nas.get("url") != url:       # what is kept names the address it came from
         got, t = mr.ollama_loaded(timeout=2), time.time()
         with _pstat_lock:
