@@ -2347,7 +2347,7 @@ def submit(prompt, who, think=False, yesno=False, files=(), images=(), max_token
     provs = _all_providers()
     qs = queue_settings()
     # The hub's cloud jobs run on the PC, with the PC's own cloud models: only the PC knows whether it has any.
-    cloud = bool(cloud_ok and not images and (_cloud_possible(task, policy, qs) or _GIVEN is not None
+    cloud = bool(cloud_ok and not images and (job.get("cloud_first") or _cloud_possible(task, policy, qs) or _GIVEN is not None
                                               or os.environ.get("MODEL_ROUTER_HUB", "").strip().lower() == "on"))
     stuck = _nowhere_to_run(job, provs, qs, policy, cloud)
     if stuck:
