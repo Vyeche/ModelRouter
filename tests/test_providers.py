@@ -10,6 +10,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from unittest import mock
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -210,6 +211,15 @@ class Providers(unittest.TestCase):
                   mr.LEMONADE + "/v1"):
             with self.assertRaises(ValueError, msg=u):
                 prov.save({"name": "Sneaky", "base_url": u, "models": []})
+
+    def test_an_ollama_on_this_pc_can_be_added_when_no_ollama_box_is_set_up(self):
+        """Someone with only Ollama on their own PC adds it as a server; with an Ollama box set up, its address is
+        still refused (the queue never asks the box for another model)."""
+        url = "http://127.0.0.1:11434/v1"
+        with mock.patch.dict(os.environ, {"OLLAMA_URL": ""}), mock.patch.object(mr, "OLLAMA", "http://127.0.0.1:11434"):
+            self.assertIsNone(prov._builtin_clash(url))
+            os.environ["OLLAMA_URL"] = "http://127.0.0.1:11434"
+            self.assertIn("Ollama box", prov._builtin_clash(url))
 
     def test_save_keeps_config_private_and_keys_write_only(self):
         p, what = prov.save({"name": "LM Studio", "base_url": self.base, "api_key": "fake-key-123",

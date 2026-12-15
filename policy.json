@@ -13,7 +13,7 @@
   },
   "cloud_only_tasks": ["review"],
   "refuse_tasks": {
-    "review": "Every local model is weak at real code review (best 3 of 10 key bugs found). Use Claude for reviews; a local model may only pre-filter."
+    "review": "Every local model is weak at real code review (best 3 of 10 key bugs found). Use a strong cloud model for reviews; a local model may only pre-filter."
   },
   "strata_switch_s": {
     "measured": {

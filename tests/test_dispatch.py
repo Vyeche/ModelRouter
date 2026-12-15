@@ -331,8 +331,8 @@ class StrataMaintenance(unittest.TestCase):
                 mock.patch.object(bq, "ensure_dispatcher", lambda *a, **k: None), mock.patch("sys.stdout"):
             bq.main(["maintenance", "on", "--reason", "agent builds"])
             self.assertEqual(bq.strata_maintenance()["by"], "AI-Model-Lab")    # the folder, as submit names jobs
-            bq.main(["maintenance", "on", "--who", "AI Model Lab"])
-            self.assertEqual(bq.strata_maintenance()["by"], "AI Model Lab")
+            bq.main(["maintenance", "on", "--who", "benchmark script"])
+            self.assertEqual(bq.strata_maintenance()["by"], "benchmark script")
             bq.main(["maintenance", "off"])
         self.assertIsNone(bq.strata_maintenance())
 
@@ -363,3 +363,21 @@ class StrataMaintenance(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class WithoutStrataGate(unittest.TestCase):
+    """strata-gate is optional: without it, this PC isn't read as busy, so a server added on this PC (LM Studio on
+    localhost, say) still gets jobs. One that's installed but not answering still reads as busy."""
+
+    def test_a_missing_gate_is_free_and_a_broken_one_is_busy(self):
+        import batch_queue as bq
+
+        def missing():
+            raise bq.NoGate("strata-gate is not installed here")
+
+        def broken():
+            raise RuntimeError("no answer")
+        for gate, busy in ((missing, False), (broken, True)):
+            with mock.patch.object(bq, "gate", gate), mock.patch.object(bq, "last_turn", lambda: None):
+                self.assertIs(bq.LocalPC().report([])["gate_busy"], busy)
+

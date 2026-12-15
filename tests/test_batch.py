@@ -461,6 +461,16 @@ class NoGate(unittest.TestCase):
         finally:
             mr.LAB = old
 
+    def test_the_install_checks_run_on_a_fresh_machine_without_scores(self):
+        """README's install step runs `model-router status`: it must work before any scores exist."""
+        env = dict(os.environ, MODEL_ROUTER_LAB=os.path.join(self.tmp, "no-lab.json"), HOME=self.tmp,
+                   STRATA_URL="http://127.0.0.1:9", LEMONADE_URL="http://127.0.0.1:9")
+        for args in (["status"], ["table"], ["advise", "--task", "code"]):
+            p = subprocess.run([sys.executable, "-I", os.path.join(ROOT, "model_router.py"), *args],
+                               capture_output=True, text=True, env=env, timeout=60)
+            self.assertEqual(p.returncode, 0, (args, p.stderr))
+            self.assertNotIn("Traceback", p.stderr)
+
 
 @unittest.skipUnless(GATE, "strata-gate is not installed")
 class BatchUnits(unittest.TestCase):
@@ -2156,7 +2166,7 @@ class Dashboard(unittest.TestCase):
 
     def test_lane_limits_saved_checked_and_changed_from_the_page(self):
         import batch_queue as bq
-        D = {"cloud_parallel": 2, "pc": True, "ollama": True, "codex": False, "opencode": False, "cloud_wait": 300, "chains": {}, "models": [], "local": {}, "cloud_after": bq.CLOUD_AFTER_S, "cloud_spread": True, "cloud_rounds": 3, "cloud_spill": 3, "cloud_ctx": {}, "local_only": False, "spare": False, "learn": True, "second_look": True, "redo": False, "learn_pc": False,
+        D = {"cloud_parallel": 2, "pc": True, "ollama": True, "codex": False, "opencode": False, "cloud_wait": 300, "chains": {}, "models": [], "local": {}, "cloud_after": bq.CLOUD_AFTER_S, "cloud_spread": True, "cloud_rounds": 3, "cloud_spill": 3, "cloud_ctx": {}, "local_only": False, "spare": False, "learn": True, "second_look": True, "redo": False, "learn_pc": False, "split": False,
              "remind_on": ["agent", "doc", "doc_edit", "page"],
              "remind_agents": ["claude", "codex", "agy", "omp", "opencode"], "remind_every": 300, "remind_ask_every": 0}
         self.assertEqual(bq.queue_settings(), D)   # defaults

@@ -1240,10 +1240,13 @@ def main(argv=None):
             print(out)
         return 0
     if a.cmd != "hint":
-        for path, what in ((LAB, "AI Model Lab scores (MODEL_ROUTER_LAB)"), (POLICY, "policy (MODEL_ROUTER_POLICY)")):
-            if not os.path.isfile(path):
-                print(f"model-router: can't read the {what}: {path}", file=sys.stderr)
-                return 1
+        if not os.path.isfile(POLICY):
+            print(f"model-router: can't read the policy (MODEL_ROUTER_POLICY): {POLICY}", file=sys.stderr)
+            return 1
+        if not os.path.isfile(LAB) and a.cmd != "status":
+            # A fresh install has no scores yet: say so once, then carry on with none (as the queue and MCP do).
+            print(f"model-router: no test scores yet ({LAB}; MODEL_ROUTER_LAB), so no local model is ranked",
+                  file=sys.stderr)
 
     if a.cmd == "status":
         st = live_state()
@@ -1253,7 +1256,7 @@ def main(argv=None):
               f"busy {st['busy']}; {st['detail']}")
         return 0
     if a.cmd == "table":
-        lab, policy = load_json(LAB), load_json(POLICY)
+        lab, policy = load_lab(), load_json(POLICY)
         for task in TASKS:
             if task in policy.get("refuse_tasks", {}):
                 print(f"{task:9} refused: {policy['refuse_tasks'][task]}")

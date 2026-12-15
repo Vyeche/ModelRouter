@@ -48,7 +48,16 @@ MCP_CMDS = _mcp_commands()
 # Each group: one server, the tools it may use, and a check on each tool's arguments.
 # "args": {name: rule}; a rule is a set of allowed values, a regex string, or None (any value).
 # Arguments not listed are refused, so a new write flag in a server update is refused until added here.
-GITEA_OWNERS = {"Public"}          # private repos stay out unless you add them here
+def _gitea_owners():
+    """The Gitea owners (users or orgs) whose repos the gitea tools may read: config.json's "gitea_owners", else the
+    one shown in config.example.json. Private repos stay out unless their owner is listed."""
+    v = mr.CONFIG.get("gitea_owners")
+    if isinstance(v, list) and v and all(isinstance(o, str) and o for o in v):
+        return set(v)
+    return {"Public"}
+
+
+GITEA_OWNERS = _gitea_owners()
 
 GROUPS = {
     "web": {
@@ -64,7 +73,7 @@ GROUPS = {
         },
     },
     "gitea": {
-        "about": "reading repos in Gitea's Public org: files, commits, issues and pull requests",
+        "about": "reading repos in Gitea (only the owners in config.json's gitea_owners): files, commits, issues and pull requests",
         "cmd": MCP_CMDS.get("gitea") or ["gitea-mcp"],
         "env": {},
         "owner_arg": "owner",

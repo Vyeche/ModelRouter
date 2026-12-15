@@ -85,7 +85,10 @@ def _builtin_clash(url):
     loop = host == "localhost" or (host.replace("[", "").replace("]", "") in ("::1",) or host.startswith("127."))
     if loop and port in STRATA_PORTS:
         return "that is Strata's address: Strata is used only through strata-gate"
+    box_set = bool(os.environ.get("OLLAMA_URL") or mr.config_str("ollama_url"))
     for name, other in (("Lemonade", mr.LEMONADE), ("the Ollama box", mr.OLLAMA)):
+        if name == "the Ollama box" and not box_set:
+            continue                   # no Ollama box set up: an Ollama on this PC may be added as a server
         oh, op = _host_port(other)
         o_loop = oh == "localhost" or oh.startswith("127.")
         if port == op and (host == oh or (loop and o_loop)):

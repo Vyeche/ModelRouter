@@ -18,7 +18,7 @@ Rules:
   go to the model Strata has loaded; Lemonade jobs name
   the exact model Lemonade reports as loaded (any other name would make Lemonade load it) and go through the
   lemonade-strata-proxy port, which refuses while Strata has a model.
-- Code reviews are refused (local models found at most 3 of 10 real bugs). Use Claude.
+- Code reviews are refused (local models found at most 3 of 10 real bugs). Use a strong cloud model.
 - A prompt the router can't place (most drafts and summaries) runs on whatever local model is loaded. A loaded
   model the lab data doesn't know runs only those jobs.
 - NVIDIA (through omp, which keeps the key) only for jobs submitted with --cloud-ok, because the prompt and its
@@ -33,7 +33,7 @@ Rules:
 
 Read-only tools (--tools web|gitea, tool_bridge.py):
 - The model may call read-only tools while it works: web (search and read pages through SearXNG) or gitea (read
-  repos in the Public org). One group per job, and per chain: web and private data never meet in one job.
+  repos of the owners in config.json's gitea_owners). One group per job, and per chain: web and private data never meet in one job.
 - tool_bridge checks every call in code (default deny) before anything reaches a server; nothing can write.
 - Tools jobs run on Strata only (never Lemonade, the Ollama box or the cloud), in one strata-gate turn, with at most
   TOOL_MAX_CALLS calls and TOOL_MAX_S seconds. Every call is saved in the job.
@@ -1115,7 +1115,7 @@ SETTINGS_DEFAULTS = {"cloud_parallel": CLOUD_PARALLEL, "pc": True, "ollama": Tru
                      "cloud_wait": CLOUD_TIMEOUT, "chains": {}, "models": [], "local": {}, "cloud_after": CLOUD_AFTER_S,
                      "cloud_spread": True, "cloud_rounds": 3, "cloud_spill": 3, "cloud_ctx": {},
                      "local_only": False, "spare": False, "learn": True,
-                     "second_look": True, "redo": False, "learn_pc": False,
+                     "second_look": True, "redo": False, "learn_pc": False, "split": False,
                      "remind_on": list(mr.REMIND_DEFAULT), "remind_agents": list(mr.NUDGE_AGENTS), "remind_every": 300, "remind_ask_every": 0}
 CLOUD_ROUNDS = (0, 1, 2, 3, 5, 10)    # times the whole cloud chain is tried for one job; 0 = no limit
 CLOUD_AFTERS = (0, 60, 120, 300, 600, 900)     # how long a job that allows the cloud waits for a local model first
@@ -1252,7 +1252,8 @@ def _settings_from(saved):
     c = saved.get("cloud_parallel")
     if isinstance(c, int) and not isinstance(c, bool) and 0 <= c <= CLOUD_MAX:
         s["cloud_parallel"] = c
-    for k in ("pc", "ollama", "codex", "opencode", "cloud_spread", "local_only", "spare", "learn", "second_look", "redo", "learn_pc"):
+    for k in ("pc", "ollama", "codex", "opencode", "cloud_spread", "local_only", "spare", "learn", "second_look", "redo", "learn_pc",
+              "split"):
         if isinstance(saved.get(k), bool):
             s[k] = saved[k]
     r = saved.get("cloud_rounds")
@@ -1399,7 +1400,8 @@ def _change_settings(changes):
         if k == "cloud_parallel":
             if isinstance(v, bool) or not isinstance(v, int) or not 0 <= v <= CLOUD_MAX:
                 raise ValueError(f"cloud jobs at once must be a whole number from 0 to {CLOUD_MAX}")
-        elif k in ("pc", "ollama", "codex", "opencode", "cloud_spread", "local_only", "spare", "learn", "second_look", "redo", "learn_pc"):
+        elif k in ("pc", "ollama", "codex", "opencode", "cloud_spread", "local_only", "spare", "learn", "second_look", "redo", "learn_pc",
+              "split"):
             if not isinstance(v, bool):
                 raise ValueError(f"{k} must be on or off")
         elif k == "chains":
@@ -2101,7 +2103,12 @@ def submit(prompt, who, think=False, yesno=False, files=(), images=(), max_token
     """combine: two models work on it. The job is submitted as a first draft, and a second job (the one returned)
     has a different model check the draft against the task and give the final answer. Both are ordinary jobs:
     each goes only where it would be allowed on its own, and each counts against the limits.
-    split: cut the files' text into parts that run at the same time, then join them (see submit_split)."""
+    split: cut the files' text into parts that run at the same time, then join them (see submit_split). Only while
+    Split jobs is on (the switch at the top of the queue page; off by default): off, the job runs whole, and says so."""
+    if split and not queue_settings().get("split"):
+        job = submit(prompt, who, think, yesno, files, images, max_tokens, cloud_ok, description, continue_from, task,
+                     tools, model, difficulty, combine, _check_of, copies, image_copies)
+        return update(job["id"], split_off=True)
     if split:
         return submit_split(prompt, who, think, yesno, files, images, max_tokens, cloud_ok, description, continue_from,
                             task, tools, model, difficulty, combine, split, copies, image_copies)
@@ -2210,7 +2217,7 @@ def submit(prompt, who, think=False, yesno=False, files=(), images=(), max_token
                                      cloud_ok=bool(cloud_ok) and not tools)
     except ValueError as e:
         job.update(status="refused", finished=time.time(), error=str(e).replace("refused: ", "not run: ", 1)
-                   + ("" if "cloud_ok" in str(e) else " Do it with Claude."))
+                   + ("" if "cloud_ok" in str(e) else " Use a strong cloud model."))
         save(job)
         return job
     if tools:
@@ -2236,7 +2243,10 @@ def submit(prompt, who, think=False, yesno=False, files=(), images=(), max_token
     if fits == {} and not (cloud_ok and not images) and not provider_could_take(job, provs, queue_settings()["spare"]):
         job.update(status="failed", finished=time.time(),
                    error=f"no lab-tested local model fits this {task} job" + (f" ({ctx} tokens)" if ctx else "")
-                   + ("" if cloud_ok else "; submit with cloud_ok to let NVIDIA take it"))
+                   + ("; a server you added could take it: turn on Spare servers at the top of the queue page"
+                      if provider_could_take(job, provs, True) else
+                      "; add a server you run (Servers page, + Add a server)"
+                      + ("" if cloud_ok else ", or submit with cloud_ok to let a cloud model take it")))
         save(job)
         return job
     if _check_of:
@@ -2429,6 +2439,8 @@ def join_tokens(job):
 
 def split_lines(job):
     """Where a split job's parts ran, as lines for the sender."""
+    if job.get("split_off"):
+        return ["[split asked for, but Split jobs is off on the queue page, so this ran as one whole job]"]
     if job.get("split") == "part":
         return [f"[split: this is part {job.get('part')}; job {job.get('split_of')} joins the parts and gives the "
                 "final answer]"]
@@ -2462,7 +2474,8 @@ PC_SERVERS = ("strata", "lemonade")
 
 def chain_pc(job, jobs=None):
     """'strata' or 'lemonade' when another job of this job's chain ran (or runs) on that one on this PC: a chain
-    keeps to it, and never has steps on both (the maintainer's rule, 2026-12-14). None when none has yet."""
+    keeps to it, and never has steps on both (they share one GPU, so mixing them would stop one model for the
+    other in the middle of a chain). None when none has yet."""
     key = chain_key(job)
     for j in (all_jobs() if jobs is None else jobs):
         if j.get("id") != job.get("id") and chain_key(j) == key and j.get("status") in ("done", "running"):
@@ -2578,8 +2591,10 @@ class LocalPC:
         pressure and the last Lemonade turn. With nothing waiting only the gate and the last turn are read."""
         try:
             gate_busy = bool(gate().status().get("gate"))
+        except NoGate:
+            gate_busy = False          # no strata-gate here (it's optional): nobody else's turn to wait for
         except Exception:
-            gate_busy = True
+            gate_busy = True           # installed but not answering: wait, as before
         return {"state": mr.live_state(timeout=3) if waiting else {}, "gate_busy": gate_busy,
                 "mem": mem_pressure() if waiting else None, "last_turn": last_turn()}
 

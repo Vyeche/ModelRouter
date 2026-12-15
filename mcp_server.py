@@ -85,6 +85,8 @@ def tool_submit(args):
         chain = (f" It is a split job: its text was cut into {len(job['parts'])} parts (jobs {', '.join(job['parts'])}) "
                  f"that run at the same time on different servers, then this job joins their answers. Collect only "
                  f"this one.")
+    if job.get("split_off"):
+        chain = " Split jobs is off on the queue page (its switch at the top), so it runs as one whole job."
     room = bq.provider_room(job) if bq.provider_job_ok(job) else ""
     return (f"Queued as job {job['id']}, waiting for {job.get('waiting_for')}.{task}{chain} Keep working; collect it "
             f"with result (job_id {job['id']})." + (" " + room if room else ""))
@@ -145,7 +147,7 @@ TOOLS = [
                      "Each finished job gets a handoff note from the model that did it; to carry the work on (on "
                      "any server, by any caller), submit a new job with continue_from set to that job's id. "
                      "With tools set, the model may call one group of read-only tools while it works (web: search "
-                     "and read pages; gitea: read the Public org's repos). Such jobs run on Strata only, and never "
+                     "and read pages; gitea: read repos of the owners set in config.json). Such jobs run on Strata only, and never "
                      "change anything. To ask for one model, set model; the person at the dashboard can still "
                      "change it, and result says so."),
      "inputSchema": {"type": "object", "properties": {
@@ -164,7 +166,8 @@ TOOLS = [
                                     "cloud_ok). Not with tools, yesno, images or model."},
          "split": {"type": "integer", "minimum": 0, "maximum": 5,
                    "description": "Cut a long text into parts that run at the same time on different servers, then "
-                                  "one model joins their answers: 2 to 5 parts, or 1 to let the queue choose. The "
+                                  "one model joins their answers (only while Split jobs is on at the top of the queue "
+                                  "page; off, the job runs whole): 2 to 5 parts, or 1 to let the queue choose. The "
                                   "text is the file_paths or file_copies; the prompt is the instruction each part "
                                   "runs with. Good for summarising, extracting, classifying or listing over long "
                                   "text; not for jobs that need the whole text at once (reasoning across distant "
