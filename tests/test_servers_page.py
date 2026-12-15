@@ -228,7 +228,29 @@ class LoadedModels(unittest.TestCase):
                 mock.patch.object(prov, "set_builtin_url", lambda a, u: u), \
                 mock.patch.object(dashboard.bq, "record_setting"), mock.patch.object(dashboard.bq, "notify"):
             dashboard.provider_action({"action": "ollama", "url": "http://192.168.1.51:11434"})
-            self.assertEqual((dashboard._seen_up, dashboard._nas), ({}, {"t": 0, "v": None, "ok": None}))
+            self.assertEqual((dashboard._seen_up, dashboard._nas), ({}, {"t": 0, "v": None, "ok": None, "url": None}))
+
+    def test_an_ollama_answer_from_the_old_address_is_never_kept_for_the_new_one(self):
+        old, new = "http://192.168.1.50:11434", "http://192.168.1.51:11434"
+        mr, asked = dashboard.mr, []
+
+        def ask(timeout=2):                                      # the first answer comes after the address was changed
+            asked.append(mr.OLLAMA)
+            if len(asked) == 1:
+                mr.OLLAMA = new
+                return ["m"]
+            return None
+        with mock.patch.object(mr, "OLLAMA", old), mock.patch.object(mr, "ollama_loaded", ask), \
+                mock.patch.object(dashboard, "_nas", {"t": 0, "v": None}), mock.patch.object(dashboard, "_seen_up", {}), \
+                mock.patch.object(prov, "providers", lambda: []), \
+                mock.patch.object(dashboard.bq, "set_up_here", lambda *a: {"ollama": True}), \
+                mock.patch.object(dashboard.bq, "ollama_settings", lambda p: {"enabled": True}):
+            dashboard.look_at_servers()
+            self.assertEqual((dashboard._seen_up, dashboard._nas["v"]), ({}, None))
+            dashboard.look_at_servers()
+            self.assertEqual(asked, [old, new])
+            self.assertEqual([ok for _, ok in dashboard._seen_up["ollama"]], [False])     # only the new one's own answer
+            self.assertEqual((dashboard._nas["url"], dashboard._nas["ok"]), (new, None))
 
 
 if __name__ == "__main__":

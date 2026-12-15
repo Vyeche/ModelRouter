@@ -306,13 +306,14 @@ _ollama_ps = {"at": 0.0, "url": None, "models": []}      # the last reply, so on
 
 def ollama_loaded(timeout=3):
     """Model names the Ollama box has loaded now (its /api/ps), or None if it isn't answering."""
+    url = OLLAMA
     try:
-        models = _get(OLLAMA + "/api/ps", timeout).get("models") or []
+        models = _get(url + "/api/ps", timeout).get("models") or []
         names = [m.get("name") or m.get("model") for m in models]
     except Exception:
         _ollama_ps["at"] = 0.0
         return None
-    _ollama_ps.update(at=time.monotonic(), url=OLLAMA, models=models)
+    _ollama_ps.update(at=time.monotonic(), url=url, models=models)
     return names
 
 
