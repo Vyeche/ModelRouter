@@ -1767,7 +1767,8 @@ class Dashboard(unittest.TestCase):
             os.remove(bq._path(jid))
         mt = lambda b: self.req("POST", "/api/settings", json.dumps(dict(b, action="maintenance")), ok)   # Strata (#206)
         state = lambda: json.loads(self.req("GET", "/api/state", headers=jar)[3])["maintenance"]
-        with mock.patch.object(bq, "ensure_dispatcher", lambda *a, **k: None):
+        with mock.patch.object(bq, "ensure_dispatcher", lambda *a, **k: None), \
+                mock.patch.object(bq.mr, "strata_here", return_value=True):   # only with Strata is there maintenance to show
             self.assertIs(state(), False)
             self.assertEqual(mt({"on": True, "minutes": True})[0], 400)
             self.assertEqual(mt({"on": True, "reason": "benchmark", "minutes": 60})[0], 200)
