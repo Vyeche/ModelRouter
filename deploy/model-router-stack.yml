@@ -4,15 +4,17 @@
 # (COMPOSE_PROFILES=hub). Compose checks every required setting below even while that profile is off, so set the
 # hub's settings with the first update to this file (docs/HUB-SETUP.md). To stop the hub: stop its two containers,
 # then remove COMPOSE_PROFILES (removing it alone leaves running containers as they are).
-# The sync service reads main from Gitea's repository on the home server every 2 minutes and copies the code (the top-level
-# .py and .json files) into code/, replacing only files that changed and removing ones main no longer has; each
-# service restarts itself when its code changes.
+# The sync service fetches the code from a git address every 2 minutes (the public GitHub repository, unless you set
+# another) and copies it (the top-level .py and .json files) into code/, replacing only files that changed and
+# removing ones it no longer has; each service restarts itself when its code changes.
 #
 # Set these in Portainer (never in this file):
 #   MR_BIND         the home server's tailnet address: the only address the ports are published on
 #   MR_PORT         the front door's port on that address
 #   MR_DIR          a folder on the home server for this stack: code/ is written by sync, secrets/ is yours
-#   GITEA_REPOS     Gitea's repositories folder on the home server (read-only)
+# and, only to change where the code comes from:
+#   MR_REPO_URL     a git address that needs no sign-in (default: https://github.com/Vyeche/ModelRouter.git)
+#   MR_REPO_REF     the branch or tag to run (default: main; a release's tag, 0.2.0 or later, stays on it)
 # and for the hub (only with COMPOSE_PROFILES=hub):
 #   MR_JOBS_DIR       the hub's encrypted dataset, owned by MR_HUB_USER, mode 700
 #   MR_HUB_SECRETS    the hub's secrets folder, owned by MR_HUB_USER (never the front door's secrets/)
@@ -31,22 +33,30 @@ services:
     image: alpine/git:2.54.0
     restart: unless-stopped
     user: "0:0"
+    environment:
+      MR_REPO_URL: "${MR_REPO_URL:-https://github.com/Vyeche/ModelRouter.git}"
+      MR_REPO_REF: "${MR_REPO_REF:-main}"
+      GIT_TERMINAL_PROMPT: "0"
     volumes:
       - ${MR_DIR}/code:/code
-      - ${GITEA_REPOS}:/repos:ro
     entrypoint: ["/bin/sh", "-c"]
     command:
       - |
         while :; do
-          REPO=$$(ls -d /repos/*/modelrouter.git 2>/dev/null | head -1)
-          if [ -z "$$REPO" ]; then echo "SYNC ERROR: no modelrouter.git under /repos"; sleep 120; continue; fi
-          sha=$$(git -c safe.directory='*' --git-dir="$$REPO" rev-parse --verify main 2>/dev/null)
+          REPO=/tmp/repo.git
+          [ -d "$$REPO" ] || git init -q --bare "$$REPO"
+          sha=
+          # Only the newest commit is fetched; a fetch that stalls for a minute gives up and is tried again.
+          git -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=60 --git-dir="$$REPO" \
+            fetch -q --depth 1 --no-tags "$$MR_REPO_URL" "$$MR_REPO_REF" \
+            && sha=$$(git --git-dir="$$REPO" rev-parse --verify 'FETCH_HEAD^{commit}' 2>/dev/null)
+          if [ -z "$$sha" ]; then echo "SYNC ERROR: can't fetch $$MR_REPO_REF from MR_REPO_URL"; sleep 120; continue; fi
           # .deployed-all, not the old one-file sync's .deployed: the first pass after the change copies everything.
           if [ -n "$$sha" ] && [ "$$sha" != "$$(cat /code/.deployed-all 2>/dev/null)" ]; then
             rm -rf /code/.new /code/.new.tar && mkdir /code/.new
             ok=1
             # The archive is written whole to a file first: a git that dies midway fails here, never half-deployed.
-            git -c safe.directory='*' --git-dir="$$REPO" archive -o /code/.new.tar "$$sha" \
+            git --git-dir="$$REPO" archive -o /code/.new.tar "$$sha" \
               && tar -x -f /code/.new.tar -C /code/.new \
               && [ -s /code/.new/front_door.py ] && [ -s /code/.new/hub.py ] || ok=
             if [ -n "$$ok" ]; then
@@ -55,8 +65,8 @@ services:
                 n=$${f##*/}
                 cmp -s "$$f" "/code/$$n" || { chmod 644 "$$f" && mv -f "$$f" "/code/$$n"; } || ok=
               done
-              # Gone from main: gone here too, only when main's file list was read (never on a failed read).
-              names=$$(git -c safe.directory='*' --git-dir="$$REPO" ls-tree --name-only "$$sha") || names=
+              # Gone from the repository: gone here too, only when its file list was read (never on a failed read).
+              names=$$(git --git-dir="$$REPO" ls-tree --name-only "$$sha") || names=
               if echo "$$names" | grep -qxF hub.py; then
                 for f in /code/*.py /code/*.json; do
                   [ -e "$$f" ] || continue
@@ -73,7 +83,7 @@ services:
           fi
           sleep 120
         done
-    mem_limit: 64m
+    mem_limit: 192m
 
   front-door:
     image: python:3.13.18-alpine3.25

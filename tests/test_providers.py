@@ -528,7 +528,7 @@ class ProviderLane(unittest.TestCase):
 
     def test_never_reviews_tools_images_or_other_tasks(self):
         pf, now = bq.provider_for, 1000.0 + bq.PROVIDER_AFTER_S
-        for kw in ({"task": "review", "fits": {}}, {"tools": "web", "fits": None}, {"tool_groups": ["gitea"]},
+        for kw in ({"task": "review", "fits": {}}, {"tools": "web", "fits": None}, {"tool_groups": ["web"]},
                    {"images": ["/x.png"]}, {"task": "vision"}, {"task": "reasoning"}, {"task": "long"},
                    {"provider_skipped": True, "fits": {}}):
             self.assertIsNone(pf(self.job(**kw), [self.LM], set(), now, False), kw)

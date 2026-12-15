@@ -31,9 +31,9 @@ Rules:
 - At most MAX_OPEN unfinished jobs per caller. Finished jobs are deleted after KEEP_S (24 h); jobs with a
   handoff note or in a chain after KEEP_CHAIN_S (7 days).
 
-Read-only tools (--tools web|gitea, tool_bridge.py):
-- The model may call read-only tools while it works: web (search and read pages through SearXNG) or gitea (read
-  repos of the owners in config.json's gitea_owners). One group per job, and per chain: web and private data never meet in one job.
+Read-only tools (--tools web, tool_bridge.py):
+- The model may call read-only tools while it works: web (search through SearXNG). One
+  group per job, and per chain, so web and private data never meet in one job.
 - tool_bridge checks every call in code (default deny) before anything reaches a server; nothing can write.
 - Tools jobs run on Strata only (never Lemonade, the Ollama box or the cloud), in one strata-gate turn, with at most
   TOOL_MAX_CALLS calls and TOOL_MAX_S seconds. Every call is saved in the job.

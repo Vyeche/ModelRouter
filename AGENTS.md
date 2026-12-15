@@ -19,7 +19,7 @@ the pieces do.
 - Prompts and answers in the queue can be private. Never print them to logs, PRs or issues.
 
 ## Safety rules the code enforces (don't weaken them)
-- Tools are read-only and default-deny: a tool, an argument or an owner not on the list is refused before anything is
+- Tools are read-only and default-deny: a tool or an argument not on the list is refused before anything is
   sent. One tool group per chain; tools jobs never go to the cloud.
 - The cloud is used only for jobs with `cloud_ok`, and for guided mode only with `--cloud-approved`.
 - Code reviews never run on a local model (they are too weak at it); with `cloud_ok` they go to the cloud only.

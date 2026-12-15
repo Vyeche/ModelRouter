@@ -72,7 +72,7 @@ Each step is its own pull request, tested, and can be rolled back alone.
      already takes turns for Strata between them; the cloud limit must count both, so the machine reports its own
      running cloud jobs.
 3. **The hub.** The home server stack runs the queue, the dispatcher and the dashboard from the repo (still Python standard
-   library, still synced from Gitea's `main`). The PC's lanes become remote lanes fed by step 2. The Ollama box
+   library, fetched from a git address, GitHub's by default). The PC's lanes become remote lanes fed by step 2. The Ollama box
    is one of the spare servers (the owner's ask: it is turned on and off with them, not by its own switch), and the
    hub runs it itself.
    - **3a, the link (done, off):** `hub.py` is a service of its own, beside the front door, which it doesn't

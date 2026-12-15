@@ -30,7 +30,7 @@ CLOUD_REFUSED = ("cloud_ok isn't allowed for this client. Ask the owner to mark 
                  "(the front door's or the hub's), or leave cloud_ok off.")
 NOT_YOURS = ("no job with that id for this client: on the hub, each client sees and changes only its own jobs "
              "(12 hex characters, as submit returned them).")
-TOOLS_REFUSED = ("tools jobs (web search, reading Gitea and the like) aren't run on the hub yet: send them to your own "
+TOOLS_REFUSED = ("tools jobs (web search and the like) aren't run on the hub yet: send them to your own "
                  "machine's queue.")
 
 

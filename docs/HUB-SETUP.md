@@ -67,8 +67,10 @@ Never use one token in both `machines` and `hub-clients`: the hub then refuses i
 
 ## 3. The code
 
-The hub needs the whole repository, not one file. The stack's sync service copies `main` into a `code/` folder,
-mounted read-only in the hub and its dashboard. Both restart by themselves when their code changes.
+The hub needs the whole repository, not one file. The stack's sync service fetches it from the public GitHub
+repository into a `code/` folder, mounted read-only in the hub and its dashboard. Both restart by themselves when
+their code changes. `MR_REPO_REF` picks a branch or a release tag, 0.2.0 or later (default `main`), and `MR_REPO_URL` another git
+address, one that needs no sign-in.
 
 `deploy/model-router-stack.yml` is the whole stack: the front door, the sync, and the hub with its dashboard. The
 hub's two services are in the `hub` profile, so they start only when the stack's settings include

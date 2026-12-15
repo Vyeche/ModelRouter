@@ -1004,13 +1004,6 @@ class BatchUnits(unittest.TestCase):
             self.assertTrue(out.startswith("result of search"))
             self.assertLessEqual(len(out), tb.MAX_RESULT_CHARS + 60)                  # results are cut
         self.assertEqual([c["name"] for c in sent()], ["search"])
-        # Gitea: only the Public org, and never a write tool
-        for tool, args in (("list_org_repos", {"org": "SomeUser"}), ("get_file_contents", {"owner": "SomeUser", "repo": "x",
-                           "ref": "main", "path": "a"}), ("search_issues", {"query": "x"}), ("issue_write", {}),
-                           ("create_or_update_file", {"owner": "Public"})):
-            with self.assertRaises(tb.Denied):
-                tb.check("gitea", tool, args)
-        tb.check("gitea", "get_file_contents", {"owner": "Public", "repo": "x", "ref": "main", "path": "a"})
         os.environ["MODEL_ROUTER_TOOLS"] = "off"
         with self.assertRaises(RuntimeError):
             tb.Server("web")
@@ -1059,8 +1052,12 @@ class BatchUnits(unittest.TestCase):
         orig = bq.ensure_dispatcher
         bq.ensure_dispatcher = lambda: None
         self.addCleanup(lambda: setattr(bq, "ensure_dispatcher", orig))
-        j = bq.submit("What changed in the ModelRouter repo this week?", "unit", tools="gitea")
-        self.assertEqual((j["status"], j["tools"], j["fits"], j["tool_groups"]), ("waiting", "gitea", None, ["gitea"]))
+        self.assertEqual(list(bq.tb.GROUPS), ["web"])
+        private = mock.patch.dict(bq.tb.GROUPS, {"notes": dict(bq.tb.GROUPS["web"], about="private notes")})
+        private.start()                            # a stand-in for a group that reads private data
+        self.addCleanup(private.stop)
+        j = bq.submit("What changed in the ModelRouter repo this week?", "unit", tools="notes")
+        self.assertEqual((j["status"], j["tools"], j["fits"], j["tool_groups"]), ("waiting", "notes", None, ["notes"]))
         self.assertIn("Strata", j["waiting_for"])
         strata = {"server": "strata", "model_id": "qwen3.8-flash-next-iq3_s"}
         self.assertEqual(bq.runnable_here(j, strata, pol)[0], "strata")
@@ -1068,12 +1065,12 @@ class BatchUnits(unittest.TestCase):
         self.assertIsNone(bq.runnable_on_ollama(j, ["gemma4:e4b"], pol, fallback=True))
         self.assertIsNone(bq.lemonade_plan([dict(j, fits={"lemonade-gpt-oss-20b-Q4_K_M-nothink": False})], strata, pol))
         bq.update(j["id"], status="done", answer="a", finished=time.time())
-        with self.assertRaises(ValueError):        # gitea data, then the web, in one chain
+        with self.assertRaises(ValueError):        # private data, then the web, in one chain
             bq.submit("Now search the web for it", "unit", tools="web", continue_from=j["id"])
         with self.assertRaises(ValueError):        # what a tools job read never goes to the cloud
             bq.submit("Summarise", "unit", cloud_ok=True, continue_from=j["id"])
         k = bq.submit("Summarise it in 3 lines", "unit", continue_from=j["id"])
-        self.assertEqual(k["tool_groups"], ["gitea"])                             # the chain remembers
+        self.assertEqual(k["tool_groups"], ["notes"])                             # the chain remembers
         # the router no longer calls non-code audits a code review
         self.assertIsNone(self.mr.classify("Audit the backup snapshots and list the old ones")[0])
         self.assertEqual(self.mr.classify("Find bugs in this script")[0], "review")
