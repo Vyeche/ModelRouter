@@ -17,6 +17,9 @@ LOG = "".join(f"line {i}: backup of pool/data{i % 7} finished\n" + ("\n" if i % 
 class SplitJobs(unittest.TestCase):
     def setUp(self):
         td.DispatchRouting.setUp(self)
+        p = mock.patch.object(self.bq, "ensure_dispatcher", lambda *a, **k: None)      # no real dispatcher: one_pass is the only one
+        p.start()
+        self.addCleanup(p.stop)
         self.bq.set_queue_settings(split=True)          # the Split jobs switch (off by default; see the test below)
 
     tearDown = td.DispatchRouting.tearDown
@@ -167,6 +170,60 @@ class SplitJobs(unittest.TestCase):
             bq.update(pid, status="failed", finished=time.time(), error="x")
         self.assertEqual(bq.parent_hold(bq.load(join["id"])), "failed")
         self.assertEqual(bq.load(join["id"])["status"], "failed")
+
+    def test_a_part_that_is_done_at_once_is_still_a_part(self):
+        bq, real = self.bq, self.bq.submit
+
+        def quick(*a, **kw):
+            j = real(*a, **kw)
+            return bq.update(j["id"], status="done", finished=time.time(), answer="x") if "Part " in str(j["description"]) else j
+        with mock.patch.object(bq, "submit", quick):
+            join = bq.submit_split("List them.", "splitter", False, False, (), (), None, True, "d", None, None, None, None,
+                                   None, False, 2, [{"name": "b.log", "text": LOG}], ())
+        self.assertEqual((join["split"], len(join["parts"])), ("join", 2))
+        self.assertEqual(bq.load(join["parts"][0])["split_of"], join["id"])
+
+    def test_running_the_join_again_reads_the_parts_that_finished_and_runs_the_others_again(self):
+        bq = self.bq
+        join = self.split(3)
+        a, b, c = join["parts"]
+        for pid in (a, c):
+            bq.update(pid, status="done", finished=time.time(), answer="answer of " + pid)
+        bq.update(b, status="failed", finished=time.time(), error="x")
+        bq.update(join["id"], status="failed", finished=time.time(), error="x")
+        new = bq.retry(join["id"])
+        self.assertEqual((new["split"], new["status"], new["parts"][0], new["parts"][2]), ("join", "waiting", a, c))
+        self.assertNotIn(new["parts"][1], (a, b, c))
+        self.assertEqual({bq.load(p)["split_of"] for p in new["parts"]}, {new["id"]})        # so they are one chain
+        self.assertEqual(bq.load(new["parts"][1])["copies"], bq.load(b)["copies"])
+        bq.update(new["parts"][1], status="done", finished=time.time(), answer="answer two")
+        self.assertIsNone(bq.parent_hold(bq.load(new["id"])))
+        seen = bq.join_prompt(bq.load(new["id"]))
+        self.assertTrue("answer of " + a in seen and "answer two" in seen)
+        # old parts are kept for as long as a join still has to read them
+        bq.update(a, finished=time.time() - 30 * 86400)
+        bq.cleanup()
+        self.assertEqual(bq.load(a)["status"], "done")
+        # a model chosen for it on the dashboard goes with it; a part that is gone is said plainly, and nothing is left behind
+        bq.update(new["id"], status="done", finished=time.time())
+        bq.update(c, status="failed")
+        os.remove(bq._path(a))
+        before = len(bq.all_jobs())
+        with self.assertRaisesRegex(ValueError, "no longer kept"):
+            bq.set_model(new["id"], "")
+        self.assertEqual(len(bq.all_jobs()), before)
+
+    def test_two_servers_failing_at_once_are_both_noted(self):
+        import threading
+        bq = self.bq
+        join = self.split(3)
+        ids = join["parts"] * 2
+        ts = [threading.Thread(target=bq.provider_failed, args=(bq.load(i), f"s{n}", time.time() + 60)) for n, i in enumerate(ids)]
+        for t in ts:
+            t.start()
+        for t in ts:
+            t.join()
+        self.assertEqual(bq.load(join["id"])["prov_fails"], {f"s{n}": 1 for n in range(len(ids))})
 
     def test_cancelling_the_join_stops_its_parts(self):
         bq = self.bq

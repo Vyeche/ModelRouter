@@ -102,6 +102,7 @@ CLOUD_RUN_CAP = 5        # a cloud model still sending may run up to 5 times its
 CLOUD_PARALLEL = 2
 ID = re.compile(r"^[0-9a-f]{12}$")
 OPEN = ("waiting", "running")
+TAKEN = OPEN + ("done",)           # sent and not turned away: a quick server can be done before submit returns
 DEFAULT_CLOUD = []                 # cloud models are set up per machine, in config.json's "cloud"
 
 
@@ -888,9 +889,12 @@ def stats_records():
 
 
 def cleanup():
-    now = time.time()
-    for job in all_jobs():
+    now, jobs = time.time(), all_jobs()
+    needed = {p for j in jobs if j.get("status") in OPEN for p in j.get("parts") or []}    # a join still has to read them
+    for job in jobs:
         job = _settle(job)
+        if job.get("id") in needed:
+            continue
         keep = KEEP_CHAIN_S if (job.get("handoff") or job.get("chain")) else KEEP_S
         if job.get("status") not in OPEN and now - job.get("finished", job.get("created", now)) > keep:
             try:   # keep its numbers for the dashboard's stats before the job file goes
@@ -1097,6 +1101,12 @@ def any_model(job):
     return bool(job.get("no_scores")) and not job.get("override")
 
 
+def here_could(job, policy):
+    """Whether a job with no scores could still run on something set up here, so it waits for that when another lane
+    gave nothing back. A job with scores says so itself (fits)."""
+    return any_model(job) and _nowhere_to_run(job, _all_providers(), queue_settings(), policy, False) is None
+
+
 def runnable_here(job, state, policy, fallback=False):  # noqa: D401
     """Which local server can run this job now: ('strata'|'lemonade', model_id, think) or None."""
     server, model_id = state.get("server"), state.get("model_id")
@@ -1190,7 +1200,7 @@ def spill_ready(job, waiting, qs, now=None):
     for w in waiting:
         if w.get("id") == job.get("id"):
             return ahead >= need
-        if w.get("fits") != {} and not w.get("local_all_off"):     # waiting for a local model too
+        if (w.get("fits") != {} or any_model(w)) and not w.get("local_all_off"):     # waiting for a local model too
             ahead += 1
     return False
 MODEL_ID_MAX = 200           # no real id is longer
@@ -2084,7 +2094,7 @@ def waiting_for(job, policy, qs=None, short=False, provs=None):
                        + (f", or sooner once {qs['cloud_spill']} jobs are ahead of it for this PC" if qs["cloud_spill"] else ""))
                  if cloud_cap(qs)
                  else ("; the cloud is blocked: Local only is on" + (", so this job waits until it's turned off"
-                                                                       if fits == {} or job.get("task") == "review" else "")
+                                                                       if fits == {} and not any_model(job) or job.get("task") == "review" else "")
                        if qs.get("local_only") else "; the cloud is turned off in the queue's settings"))
     if cloud_first(job, short) and cloud_cap(qs) and job.get("cloud_not_before", 0) <= time.time():
         what += " (Strata's model is short of memory right now, so this job goes to the cloud first)"
@@ -2212,7 +2222,7 @@ def _save_image_copies(job_id, copies, folder=None):
 
 def submit(prompt, who, think=False, yesno=False, files=(), images=(), max_tokens=None, cloud_ok=False,
            description=None, continue_from=None, task=None, tools=None, model=None, difficulty=None, combine=False,
-           _check_of=None, copies=(), image_copies=(), split=None, _parts=None):
+           _check_of=None, copies=(), image_copies=(), split=None, _parts=None, _choice=None):
     """combine: two models work on it. The job is submitted as a first draft, and a second job (the one returned)
     has a different model check the draft against the task and give the final answer. Both are ordinary jobs:
     each goes only where it would be allowed on its own, and each counts against the limits.
@@ -2355,10 +2365,12 @@ def submit(prompt, who, think=False, yesno=False, files=(), images=(), max_token
     fb, gain = strata_fallback(task, ctx, fits, policy)
     if fb and not tools:
         job.update(fallback=fb, lemonade_gain=round(gain, 2) if gain else None)
-    if model:
-        # The sender asked for a model: the same rules as the dashboard's override, but a sender can't add cloud_ok.
-        job.update(_model_change(job, str(model).strip(), False, policy, "its sender"))
-        fits = job["fits"]
+    # The sender asked for a model: the same rules as the dashboard's override, but a sender can't add cloud_ok.
+    # _choice: the dashboard's, for a finished job run again (set_model), checked here before anything is saved.
+    choice = _choice or (str(model).strip() if model else "", False, "its sender")
+    if choice[0]:
+        job.update(_model_change(job, choice[0], choice[1], policy, choice[2]))
+        fits, cloud_ok = job["fits"], job["cloud_ok"]
     provs = _all_providers()
     qs = queue_settings()
     # The hub's cloud jobs run on the PC, with the PC's own cloud models: only the PC knows whether it has any.
@@ -2503,7 +2515,7 @@ def submit_split(prompt, who, think, yesno, files, images, max_tokens, cloud_ok,
         except ValueError:
             undo()
             raise
-        if part["status"] not in OPEN:        # refused or failed: no half job; the sender sees why
+        if part["status"] not in TAKEN:       # refused or failed: no half job; the sender sees why
             undo()
             return part
         made.append(part)
@@ -2514,7 +2526,7 @@ def submit_split(prompt, who, think, yesno, files, images, max_tokens, cloud_ok,
     except ValueError:
         undo()
         raise
-    if join["status"] not in OPEN:
+    if join["status"] not in TAKEN:
         undo()
         return join
     for k, j in enumerate(made, 1):
@@ -2611,7 +2623,7 @@ def chain_pc(job, jobs=None):
 def chain_note(job, jobs, state, policy):
     """Said on a waiting job that only the other one of Strata and Lemonade could take: its chain keeps to the one it
     used first (chain_pc), so without this it would look as if that server were idle for no reason."""
-    if not (job.get("chain") or job.get("split_of")) or job.get("tools") or job.get("fits") == {}:
+    if not (job.get("chain") or job.get("split_of")) or job.get("tools") or (job.get("fits") == {} and not any_model(job)):
         return ""
     used = chain_pc(job, jobs)
     keys = [*(job.get("fits") or {}), *(job.get("fallback") or {})]
@@ -2630,6 +2642,12 @@ def provider_failed(job, pid, pause, counts=True):
     until pause, or for PROVIDER_REST_S from the chain's PROVIDER_TRIES-th failure on. Never for good: it may be the
     only server that can take the job. counts False: it was only switched off, so it pauses and no failure is noted.
     Returns (failures, the pause given)."""
+    with open(os.path.join(jobs_dir(), "providers.lock"), "a") as lock:     # two parts can fail at once: one at a time
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        return _provider_failed(load(job["id"]), pid, pause, counts)
+
+
+def _provider_failed(job, pid, pause, counts):
     key = chain_key(job)
     mates = [job] + [j for j in all_jobs() if j.get("id") != job.get("id") and j.get("status") in OPEN
                      and chain_key(j) == key]
@@ -3212,11 +3230,11 @@ def look_over(job_id, asked, job, answer, ran_on):
     if bad and qs.get("redo") and not named.get("where") and not named.get("model"):
         route = redo_route(asked, qs, _policy())
         if route:
-            update(job_id, status="waiting", pid=None, ran_on=None, not_before=0, helpers_off=True, provider_skipped=True,
+            update(job_id, status="waiting", pid=None, ran_on=None, not_before=0, helpers_off=True,
                    second_look=look, draft={"answer": str(answer), "ran_on": ran_on, "at": time.time()},
                    last_retry=f"{ran_on.get('server')}/{ran_on.get('model')}'s draft didn't pass a second look; "
                               f"handed to {'this PC' if route == 'pc' else 'the cloud'} for a redo",
-                   **(dict(fits={}, cloud_not_before=0, **_unpin(asked)) if route == "cloud" else {}))
+                   **(_to_cloud(asked) if route == "cloud" else {"provider_skipped": True}))
             return "handed"
     return look
 
@@ -4239,7 +4257,7 @@ def cloud_round_failed(job_id, job, e):
                cloud_rounds=rounds, last_retry=f"cloud unavailable ({str(e)[:240]})")
         return "again"
     why = f"the cloud chain failed {rounds} time" + ("s" if rounds > 1 else "") + f" ({str(e)[:300]})"
-    if job.get("fits") == {} or job.get("task") == "review":
+    if (job.get("fits") == {} and not here_could(job, _policy())) or job.get("task") == "review":
         if keep_unchecked(dict(job, id=job_id)):       # a two-model job: the sender still gets the first draft
             update(job_id, pid=None, cloud_rounds=rounds)
             return "kept the draft"
@@ -4255,6 +4273,12 @@ def cloud_round_failed(job_id, job, e):
 def _unpin(job):
     """For a job handed on to the cloud: drop a model named on an added server, or it would wait for that server."""
     return {"override": None} if (job.get("override") or {}).get("where") == "provider" else {}
+
+
+def _to_cloud(job):
+    """For a job handed on to the cloud: only the cloud takes it from now on. Without no_scores off, any loaded model
+    might take it again, and provider_skipped keeps it off added servers."""
+    return dict(fits={}, no_scores=False, cloud_not_before=0, provider_skipped=True, **_unpin(job))
 
 
 def _run(job_id, where, model_id, think, inside_turn=None):
@@ -4295,9 +4319,7 @@ def _run(job_id, where, model_id, think, inside_turn=None):
         if isinstance(answer, Cut) and where != "nvidia" and asked.get("cloud_ok") and not asked.get("tools") \
                 and not asked.get("images") and asked.get("task") != "review" and not queue_settings().get("local_only"):
             # Cut off locally and the cloud is allowed: let the cloud do it whole; keep this part meanwhile.
-            # provider_skipped: fits {} would otherwise send it straight to an added server again.
-            update(job_id, status="waiting", pid=None, ran_on=None, fits={}, not_before=0, cloud_not_before=0,
-                   provider_skipped=True, **_unpin(asked), partial_answer=str(answer)[:20000],
+            update(job_id, status="waiting", pid=None, ran_on=None, not_before=0, **_to_cloud(asked), partial_answer=str(answer)[:20000],
                    last_retry=f"{where}/{model_id} ran out of room (cut off); handed to the cloud")
             return 0
         notes = list(notes)
@@ -4358,7 +4380,7 @@ def _run(job_id, where, model_id, think, inside_turn=None):
         err = f"{type(e).__name__}: {e}"[:500]
         back = isinstance(e, HandBack)      # an added server turned the job down itself (too big for its model)
         if (str(e) == EMPTY or back) and where == "provider" and (asked.get("override") or {}).get("where") != "provider" \
-                and asked.get("fits"):
+                and (asked.get("fits") or here_could(dict(asked, provider_skipped=True), _policy())):
             # An added server's model thought until the budget ran out (LM Studio's Ornith does with a small
             # max_tokens): give the job back to this PC and the Ollama box (when a model there fits it) rather than
             # failing it; with none, the cloud rule below or a plain failure says so at once. provider_skipped
@@ -4373,8 +4395,7 @@ def _run(job_id, where, model_id, think, inside_turn=None):
         if (str(e) == EMPTY or back) and where != "nvidia" and asked.get("cloud_ok") and not asked.get("tools") \
                 and not asked.get("images") and asked.get("task") != "review" and not queue_settings().get("local_only"):
             # The local model ran out of room (thinking took the budget): the cloud may take it, so hand it over.
-            update(job_id, status="waiting", pid=None, ran_on=None, fits={}, not_before=0, cloud_not_before=0,
-                   provider_skipped=True, **_unpin(asked),
+            update(job_id, status="waiting", pid=None, ran_on=None, not_before=0, **_to_cloud(asked),
                    last_retry=f"{e}; handed to the cloud" if back else f"{where}/{model_id} gave an empty answer; handed to the cloud")
             return 0
         d = asked.get("draft")
@@ -4446,13 +4467,15 @@ def move(job_id, where):
         lock.close()
 
 
-def retry(job_id):
-    """Submit a finished job again (failed, expired, cancelled or done) as a new job."""
+def retry(job_id, _choice=None):
+    """Submit a finished job again (failed, expired, cancelled or done) as a new job. _choice: set_model's."""
     old = load(job_id)
     if old.get("status") in OPEN:
         raise ValueError("this job hasn't finished")
     if old.get("status") == "refused":
         raise ValueError("a refused job would be refused again")
+    if old.get("parts"):
+        return _retry_join(old, _choice)
     images, image_copies = old.get("images") or [], []
     if old.get("image_copies"):            # sent as copies: again as copies, so it still runs anywhere (#158)
         try:
@@ -4467,8 +4490,44 @@ def retry(job_id):
                   copies=old.get("copies") or [], image_copies=image_copies,
                   images=images, max_tokens=old.get("max_tokens"), cloud_ok=old.get("cloud_ok"),
                   description=old.get("description") if old.get("described_by") == "submitter" else None,
-                  continue_from=old.get("continue_from"), tools=old.get("tools"),
-                  task=old.get("task") if "task named by the caller" in str(old.get("why") or "") else None)
+                  continue_from=old.get("continue_from"), tools=old.get("tools"), task=_named_task(old), _choice=_choice)
+
+
+def _named_task(job):
+    return job.get("task") if "task named by the caller" in str(job.get("why") or "") else None
+
+
+def _retry_join(old, choice):
+    """A split job's joining step again: the parts that finished are used as they are, the others run again first."""
+    parts, again = [], []
+
+    def undo():
+        for pid in again:
+            cancel(pid)
+    try:
+        for k, pid in enumerate(old["parts"], 1):
+            try:
+                part = load(pid)
+            except (OSError, ValueError):
+                raise ValueError(f"part {k} of this split job is no longer kept: send the whole text again") from None
+            if part.get("status") not in TAKEN:
+                part = retry(pid)
+                again.append(part["id"])
+                if part.get("status") not in TAKEN:
+                    raise ValueError(f"part {k} of this split job can't run again: {part.get('error')}")
+            parts.append(part["id"])
+        join = submit(old["prompt"], old["who"], think=old.get("think"), max_tokens=old.get("max_tokens"),
+                      cloud_ok=old.get("cloud_ok"), description=old.get("description"), task=_named_task(old),
+                      _parts=parts, _choice=choice)
+    except ValueError:
+        undo()
+        raise
+    if join["status"] not in TAKEN:
+        undo()
+        return join
+    for k, pid in enumerate(parts, 1):
+        update(pid, split="part", split_of=join["id"], part=f"{k}/{len(parts)}")
+    return load(join["id"])
 
 
 def set_model(job_id, model, allow_cloud=False):
@@ -4479,9 +4538,8 @@ def set_model(job_id, model, allow_cloud=False):
     dashboard can add here (allow_cloud). A finished job is submitted again with the override. Reviews never run
     locally; tools jobs never go to the cloud and stay on Strata; images never go to the cloud."""
     job = load(job_id)
-    if job.get("status") not in OPEN:
-        job = load(retry(job_id)["id"])
-        job_id = job["id"]
+    if job.get("status") not in OPEN:        # the choice is checked with the new job, before it is saved or can start
+        return retry(job_id, (str(model or ""), allow_cloud, "the dashboard"))
     policy = _policy()
     job = update(job_id, **_model_change(job, str(model or ""), allow_cloud, policy, "the dashboard"))
     job["waiting_for"] = waiting_for(job, policy)
@@ -4724,8 +4782,11 @@ def lemonade_plan(jobs, state, policy, now=None, idle_for=0, last=None):
         return None                               # can't bring this model back by command: leave it alone
     if now - ((last_turn() if last is None else last).get("ended") or 0) < t["min_gap_s"]:   # last: the PC's report
         return None
+    # A job whose chain already ran on Lemonade may not use Strata (chain_pc): what a turn left over, and what would
+    # fall back to Strata, gets another turn here, or it would wait for ever.
+    held = lambda j: chain_pc(j, jobs) == "lemonade"
     lemon = [j for j in jobs if j.get("status") == "waiting" and j.get("fits") and not parent_hold(j) and not j.get("tools")
-             and not j.get("lemonade_skipped") and chain_pc(j, jobs) != "strata"
+             and (not j.get("lemonade_skipped") or held(j)) and chain_pc(j, jobs) != "strata"
              and all(policy["models"].get(k, {}).get("server") == "lemonade" for k in j["fits"])]
     if not lemon:
         return None
@@ -4741,7 +4802,7 @@ def lemonade_plan(jobs, state, policy, now=None, idle_for=0, last=None):
     run_s = _median_run_s(t["run_s_default"])
     saved = sum(run_s * (1 - 1 / j["lemonade_gain"]) for j in mine
                 if (j.get("fallback") or j.get("guessed_chat")) and (j.get("lemonade_gain") or 0) > 1)
-    lonely = [j for j in mine if not j.get("fallback") and not j.get("guessed_chat")
+    lonely = [j for j in mine if (held(j) or not j.get("fallback") and not j.get("guessed_chat"))
               and now - j.get("created", now) >= t["lonely_wait_s"]]
     if len(mine) >= t["batch_min"] and idle_for >= t["idle_s"]:
         why = (f"{len(mine)} jobs score best on {key} and Strata is idle (they save about {saved:.0f} s there; "
@@ -5209,6 +5270,8 @@ def main(argv=None):
             if job["status"] in OPEN:
                 print(job["id"])
                 print(f"waiting for {job.get('waiting_for')}", file=sys.stderr)
+                if job.get("split_off"):
+                    print("Split jobs is off on the queue page, so it runs as one whole job", file=sys.stderr)
                 return 0
             print(describe(job))
             return 3

@@ -111,6 +111,33 @@ class DispatchRouting(unittest.TestCase):
         bq.cancel(f"{50:012x}")
         self.assertEqual([w for i, w, _ in self.one_pass(strata=None)[0] if i == j["id"]], ["nvidia"])      # nothing here is up
 
+    def test_a_model_refused_for_a_finished_job_leaves_no_new_job(self):
+        bq = self.bq
+        server = {"id": "lm", "name": "LM", "base_url": "http://192.168.1.50:1234/v1", "models": ["m"], "on": True, "kind": "local"}
+        for n, task in ((1, "review"), (2, "chat")):
+            self.waiting(n, task=task, status="done", finished=time.time(), cloud_ok=True, answer="a",
+                         why="task named by the caller", who="u")
+        with mock.patch.object(bq, "_providers", lambda: [dict(server)]), mock.patch.object(bq, "no_scores", lambda: True), \
+                mock.patch.object(bq, "ensure_dispatcher", lambda *a, **k: None), \
+                mock.patch.object(bq, "_cloud_possible", lambda *a, **k: True):
+            with self.assertRaisesRegex(ValueError, "never run on a local model"):
+                bq.set_model(f"{1:012x}", "prov-lm/m")
+            self.assertEqual(len(bq.all_jobs()), 2)
+            new = bq.set_model(f"{2:012x}", "prov-lm/m")
+        self.assertEqual((new["status"], new["override"]["model"], new["override"]["by"]), ("waiting", "prov-lm/m", "the dashboard"))
+
+    def test_jobs_without_scores_count_as_waiting_for_this_pc(self):
+        bq = self.bq
+        mine = {"id": "z", "cloud_ok": True, "fits": {"iq3s": False}}
+        line = [{"id": str(n), "fits": {}, "no_scores": True} for n in range(3)] + [mine]
+        self.assertTrue(bq.spill_ready(mine, line, {"cloud_spill": 3}))
+        self.assertFalse(bq.spill_ready(mine, [dict(j, no_scores=False) for j in line[:3]] + [mine], {"cloud_spill": 3}))
+        first = f"{1:012x}"
+        self.waiting(1, status="done", finished=time.time(), chain=first, ran_on={"server": "lemonade", "model": "gemma"})
+        self.waiting(2, task="chat", fits={}, no_scores=True, chain=first, continue_from=first)
+        self.assertEqual(self.one_pass(cloud=())[0], [])
+        self.assertIn("an earlier step ran on Lemonade", self.waiting_for(2))
+
     def test_a_free_pc_takes_a_job_strata_can_run(self):
         self.waiting(1)
         started, turns = self.one_pass()

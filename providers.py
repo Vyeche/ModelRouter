@@ -409,10 +409,12 @@ def _own_models(p, timeout):
 
 
 def loaded_models(p, timeout=4):
-    """The models this server has in memory right now (all of them, also ones the queue doesn't use), or None when it
-    doesn't say. Only reads: it never loads or unloads anything."""
+    """The models this server has in memory right now (all of them, also ones the queue doesn't use), None when it
+    doesn't say, or False when it couldn't be asked just now. Only reads: it never loads or unloads anything."""
     items = _own_models(p, timeout)
-    if not isinstance(items, list) or not any("state" in m for m in items):
+    if items is None:
+        return False
+    if not isinstance(items, list) or items and not any("state" in m for m in items):
         return None
     return [m["id"] for m in items if m.get("state") == "loaded" and MODEL.fullmatch(m["id"])][:20]
 

@@ -64,6 +64,7 @@ services:
               && tar -x -f /code/.new.tar -C /code/.new \
               && [ -s /code/.new/front_door.py ] && [ -s /code/.new/hub.py ] || ok=
             if [ -n "$$ok" ]; then
+              rm -f /code/.deployed-all      # until every file is in: a pass cut short is never taken for a whole one
               for f in /code/.new/*.py /code/.new/*.json; do      # top level only; a file that didn't change stays
                 [ -e "$$f" ] || continue
                 n=$${f##*/}

@@ -124,6 +124,22 @@ class LastHour(Clean):
             dashboard.look_at_servers(NOW)                                   # switched off: its record goes
         self.assertIsNone(dashboard.server_cards([tab("prov:a")], {}, None, ps, [], now=NOW)[0]["up"])
 
+    def test_a_slow_server_holds_up_no_other_ones_record(self):
+        fast, ps = threading.Event(), [dict(LM, id="slow"), dict(LM, id="quick")]
+
+        def check(p):
+            if p["id"] == "slow":
+                self.assertTrue(fast.wait(20))                  # one at a time, this would never come
+            dashboard._pstat[p["id"]] = {"ok": True}
+            if p["id"] == "quick":
+                fast.set()
+        with mock.patch.object(dashboard.prov, "providers", return_value=ps), mock.patch.object(dashboard, "_check_provider", check), \
+                mock.patch.object(dashboard, "nas_state", return_value=None):
+            dashboard.look_at_servers()
+        seen = {k: [ok for _, ok in v] for k, v in dashboard._seen_up.items()}
+        self.assertEqual(seen, {"prov:slow": [True], "prov:quick": [True]})
+        self.assertGreaterEqual(dashboard._seen_up["prov:slow"][0][0], dashboard._seen_up["prov:quick"][0][0] - .01)
+
     def test_a_silent_server_never_delays_this_machines_readings(self):
         stop, answer, looks = threading.Event(), threading.Event(), []
 
@@ -132,7 +148,8 @@ class LastHour(Clean):
             if len(looks) == 4:
                 stop.set()
         asked = []
-        with mock.patch.object(dashboard, "LOOK_S", .01), mock.patch.object(dashboard, "look_at_pc", look), \
+        with mock.patch.object(dashboard, "LOOK_S", .01), mock.patch.object(dashboard, "ASK_S", .01), \
+                mock.patch.object(dashboard, "look_at_pc", look), \
                 mock.patch.object(dashboard, "look_at_servers", side_effect=lambda: (asked.append(1), answer.wait(30))):
             t = threading.Thread(target=dashboard._watch, args=(stop,))
             t.start()
@@ -163,7 +180,9 @@ class LoadedModels(unittest.TestCase):
     def test_loaded_none_loaded_and_not_said_are_three_answers(self):
         self.assertEqual(self.said([{"id": "a", "state": "loaded"}, {"id": "b", "state": "not-loaded"}]), ["a"])
         self.assertEqual(self.said([{"id": "b", "state": "not-loaded"}]), [])
-        for quiet in (None, {}, [], [{"id": "a"}]):
+        self.assertEqual(self.said([]), [])                             # it says: nothing there yet
+        self.assertIs(self.said(None), False)                           # it couldn't be asked just now
+        for quiet in ({}, [{"id": "a"}]):
             self.assertIsNone(self.said(quiet))
 
     def test_a_server_that_doesnt_say_is_left_alone_for_an_hour(self):
@@ -173,6 +192,22 @@ class LoadedModels(unittest.TestCase):
             for _ in range(3):
                 dashboard._check_provider(p)
         self.assertEqual(len(calls), 1)
+
+    def test_one_that_couldnt_be_asked_is_asked_again_at_the_next_look(self):
+        p, says = dict(LM, id="slow"), [False, ["small"]]
+        with mock.patch.object(dashboard, "_pstat", {}), mock.patch.object(prov, "check", return_value=(True, ["m"], "")), \
+                mock.patch.object(prov, "loaded_models", side_effect=lambda p: says.pop(0)):
+            dashboard._check_provider(p)
+            self.assertIsNone(dashboard._pstat["slow"]["loaded"])
+            dashboard._check_provider(p)
+            self.assertEqual(dashboard._pstat["slow"]["loaded"], ["small"])
+
+    def test_a_check_of_an_old_address_says_nothing_about_the_new_one(self):
+        with mock.patch.object(dashboard, "_pstat", {}), mock.patch.object(prov, "check", return_value=(True, ["m"], "")), \
+                mock.patch.object(prov, "loaded_models", return_value=None), \
+                mock.patch.object(prov, "providers", return_value=[dict(LM, base_url="http://192.168.1.51:1234/v1")]):
+            dashboard._check_provider(dict(LM))
+            self.assertEqual(dashboard._pstat, {})
 
 
 if __name__ == "__main__":

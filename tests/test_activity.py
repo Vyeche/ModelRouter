@@ -131,7 +131,27 @@ class Tabs(unittest.TestCase):
         self.assertEqual([r["ok"] for r in t["strata"]["recent"]], [True, False])
 
 
+    def test_a_guided_runs_review_and_a_lemonade_that_doesnt_answer(self):
+        self.assertEqual(tabs([job("strata", 60, 30, external=True)], have=ALL)["strata"]["recent"], [])
+        self.assertEqual(tabs(st={"server": None, "lemonade": "down"}, have=ALL)["lemonade"]["state"], "Not answering")
+        self.assertEqual(tabs(st={"server": None, "lemonade": "idle"}, have=ALL)["lemonade"]["state"], "Off")
+
+
 class ThePage(unittest.TestCase):
+    def setUp(self):                  # no real server is asked, whatever this machine has
+        idle = {"server": None, "model_id": None, "busy": None, "detail": "", "lemonade": "not checked"}
+        p = mock.patch.object(dashboard.mr, "live_state", lambda *a, **k: dict(idle))
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_servers_other_machines_offer_count_as_spares_on_the_page(self):
+        offer = [{"id": "lm@box", "name": "LM on box", "kind": "local", "on": True, "models": ["m"]},
+                 {"id": "off@box", "name": "Off", "kind": "local", "on": False, "models": ["m"]}]
+        with mock.patch.object(dashboard, "_offered", lambda hub: offer):
+            self.assertEqual(dashboard.state()["offered"], ["LM on box"])
+        self.assertIn("b.hidden = !data.settings || !anySpare()", dashboard.PAGE)
+        self.assertIn('$("lim-spare-l").hidden = !anySpare()', dashboard.PAGE)
+
     def test_the_state_has_the_tabs_and_one_bad_record_never_breaks_it(self):
         self.assertIsInstance(dashboard.state()["activity"], list)
         with mock.patch.object(dashboard, "activity", side_effect=ValueError("odd")):
@@ -141,7 +161,12 @@ class ThePage(unittest.TestCase):
         # The page finds the limits by ".limits select" and names each by its label: one outside would stop saving, silently.
         page = dashboard.PAGE
         for block, names in (('<div class="limits">', ("cloud", "pc", "spare")), ('<div class="limits lim-row">', ("learn", "lpc", "look", "redo", "wait"))):
-            inside = page.split(block, 1)[1].split('<section class="box', 1)[0]
+            inside, depth = "", 1                           # up to the block's own closing tag
+            for piece in re.split(r"(<div\b|</div>)", page.split(block, 1)[1]):
+                depth += {"<div": 1, "</div>": -1}.get(piece, 0)
+                if not depth:
+                    break
+                inside += piece
             for n in names:
                 self.assertRegex(inside, r'<label for="lim-%s"' % n)
                 key = re.search(r'<select id="lim-%s" data-k="(\w+)"' % n, inside).group(1)

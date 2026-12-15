@@ -99,6 +99,19 @@ servers, and chats on other machines can use the queue.
 - **A chain held by the rule above says so:** the waiting job names the server its chain keeps to, and what to do.
 - **The home server copy of the code keeps up to date:** a restart in the middle of a fetch left a lock that stopped every
   later update. The stack now starts that fetch afresh (this one needs the new stack file).
+- **Without a scores file, handing on works:** a job passed to the cloud after a cut-off or empty answer is the
+  cloud's alone (the same local model could take it again), one an added server couldn't answer goes to another model
+  here if there is one, and one the cloud couldn't do waits for a local model instead of stopping.
+- **A chain on Lemonade always gets its next turn:** a step left over by one Lemonade turn could wait for ever.
+- **Run again on a split job** uses the parts that finished and runs the others again; before, it lost them all.
+- **A model the rules refuse** for a finished job no longer leaves a copy of that job behind, and added servers are no
+  longer offered for code reviews.
+- **The hub's page** shows the Spare servers switch and limit when only other machines' servers are offered, and the
+  hub gives a server that doesn't answer a rest before asking it again.
+- **An update of the home server code that is cut short** is done again in full, also when you go back to an earlier version
+  (this one needs the new stack file too).
+- **The Servers page:** one slow server no longer delays the others' records, a changed address starts a new record,
+  and a Lemonade that doesn't answer says so. A link to another job opens it even when the filter hid it.
 - **The wrong port says so:** an added server's address where something else answers no longer stops its check.
 - **Dashboard lights and charts:** nothing says Ready while it takes no jobs (This PC off, or every cloud model sitting
   out); a silent server no longer leaves gaps in the last-hour charts; a slow reply never puts an older page back; the
