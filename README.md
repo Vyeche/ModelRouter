@@ -218,7 +218,7 @@ An always-on box such as a home server can hold a queue of its own: the **hub**.
 the PC runs them when it is back. Other machines can lend their model servers to it too. Each machine dials in to the
 hub; the hub never reaches into a machine. It is off until you switch it on.
 
-![A short tour of the hub on demo data. The hub's dashboard has a Hub server badge by its title. Its Servers page lists each machine that dials in: the GPU PC with Strata, Lemonade and an LM Studio server, and a second machine offering its own small model. A finished job says it ran on that second machine's model, in 9 seconds. Last, the PC's own dashboard, marked This PC.](docs/images/hub-tour.gif)
+![A short tour of the hub on demo data. The hub's dashboard has a Hub server badge by its title. Its Servers page shows each machine that dials in, a gaming PC and a laptop, above the cards for their model servers. Last, the list of finished jobs: one says it ran on the laptop's own small model.](docs/images/hub-tour.gif)
 
 - A chat adds the hub as a second MCP server, `model-router-hub`, with a token of its own. On the hub, files go as
   copies (`file_copies`), never paths, and there are no tools jobs.
