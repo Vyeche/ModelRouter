@@ -166,13 +166,13 @@ def look_at_servers(now=None):
             ok = (_pstat.get(p["id"]) or {}).get("ok")
         note("prov:" + p["id"], ok, lambda: _same_address(p))
     on = [p for p in prov.providers() if p.get("on") and prov.kind_of(p["base_url"]) == "local"]
-    box = mr.OLLAMA
     nas = nas_state(bq._policy())
+    box = _nas.get("url")                               # the address that answer came from
     with _seen_lock:                                    # switched off or removed: an old record would say nothing true
         for key in set(_seen_up) - {"prov:" + p["id"] for p in on} - ({"ollama"} if nas else set()):
             del _seen_up[key]
     if nas:
-        note("ollama", nas.get("loaded") is not None, lambda: mr.OLLAMA == box)
+        note("ollama", nas.get("loaded") is not None, lambda: box == mr.OLLAMA)
     with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
         list(pool.map(ask, on))
 
@@ -325,7 +325,8 @@ def provider_action(body):
             bq.record_setting(name + "'s address", "address", a, before or None, url or None)
             if a == "ollama":
                 mr.refresh_config()
-                _nas.update(t=0, v=None, ok=None)           # what is known is about the old address
+                with _pstat_lock:
+                    _nas.update(t=0, v=None, ok=None, url=None)      # what is known is about the old address
                 with _seen_lock:
                     _seen_up.pop("ollama", None)
         bq.notify("changed", name, (f"Address changed to {urllib.parse.urlsplit(url).netloc}" if url
@@ -554,10 +555,13 @@ def nas_state(policy):
     o = bq.ollama_settings(policy)
     if not o.get("enabled"):
         return None
-    if time.time() - _nas["t"] > 15:
-        _nas.update(t=time.time(), v=mr.ollama_loaded(timeout=2))
-        if _nas["v"] is not None:
-            _nas["ok"] = _nas["t"]                   # the last time it answered (Servers page)
+    url = mr.OLLAMA
+    if time.time() - _nas["t"] > 15 or _nas.get("url") != url:       # what is kept names the address it came from
+        got, t = mr.ollama_loaded(timeout=2), time.time()
+        with _pstat_lock:
+            last = _nas.get("ok") if _nas.get("url") == url else None
+            if mr.OLLAMA == url:                     # changed while it was asked: this says nothing about the new one
+                _nas.update(t=t, v=got, url=url, ok=t if got is not None else last)     # ok: the last time it answered
     if not bq.set_up_here(None, _nas["v"])["ollama"]:
         return None                                  # nobody set one up and none answers: nothing to show
     return {"loaded": _nas["v"], "paused": o.get("paused"), "off": o.get("off"),

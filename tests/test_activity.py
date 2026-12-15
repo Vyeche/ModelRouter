@@ -140,7 +140,10 @@ class Tabs(unittest.TestCase):
 class ThePage(unittest.TestCase):
     def setUp(self):                  # no real server is asked, whatever this machine has
         idle = {"server": None, "model_id": None, "busy": None, "detail": "", "lemonade": "not checked"}
-        for where, name, stand_in in ((dashboard.mr, "live_state", lambda *a, **k: dict(idle)),
+        def nobody(*a, **k):
+            raise OSError("no server in tests")
+        for where, name, stand_in in ((dashboard.mr, "live_state", lambda *a, **k: dict(idle)), (dashboard.mr, "_get", nobody),
+                                      (dashboard.mr, "strata_base", lambda: None),
                                       (dashboard, "strata_detail", lambda: None), (dashboard, "gate_state", lambda: None)):
             p = mock.patch.object(where, name, stand_in)
             p.start()
