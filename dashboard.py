@@ -1468,7 +1468,7 @@ details.more[open] > summary { margin-bottom: 10px; }
 .q-top { display: flex; flex-wrap: wrap; gap: 14px; margin-bottom: 14px; }
 .q-top > .box { min-width: 0; }
 .q-act { flex: 3.6 1 500px; } .q-pc, .q-lim { flex: 1 1 240px; }
-.q-top details.more { margin-top: 10px; padding-top: 7px; } .q-top .legend { margin: 6px 0 0; } .q-top .box { padding: 12px 16px; }
+.q-top details.more { margin-top: 10px; padding-top: 7px; } .q-top .legend { justify-content: center; margin: 0; } .q-top .tl-axis { align-items: baseline; gap: 4px 14px; } .q-top .tl-axis > span { flex: none; } .q-top .box { padding: 12px 16px; }
 .q-lim .limits .faint-note { display: block; margin: -2px 0 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .q-head { display: flex; align-items: center; justify-content: space-between; gap: 8px 12px; min-height: 26px; margin-bottom: 8px; }
 .q-head h2 { margin: 0 !important; display: flex; align-items: center; gap: 4px; }
@@ -1481,7 +1481,7 @@ details.more[open] > summary { margin-bottom: 10px; }
 .act-tab[aria-selected=true] { color: var(--text); background: var(--accent-soft); font-weight: 600; }
 .act-tab:focus-visible { outline-offset: -2px; }
 .lamp { width: 10px; height: 10px; flex: none; border-radius: 50%; background: var(--faint); }
-.lamp.ready { background: var(--ok); } .lamp.down { background: var(--bad); }
+.lamp.ready { background: var(--ok); } .lamp.down { border-radius: 1px; background: var(--bad); transform: rotate(45deg) scale(.86); }      /* a diamond: told apart by shape too */
 .lamp.work { background: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); animation: blink 1.6s ease-in-out infinite; }
 .lamp.off { background: none; border: 2px solid var(--faint); }
 @media (prefers-reduced-motion: reduce) { .lamp.work { animation: none; } }
@@ -1490,8 +1490,7 @@ details.more[open] > summary { margin-bottom: 10px; }
 .tile .l { font-size: .84rem; color: var(--muted); }
 .tile .v { font-size: 1.45rem; font-weight: 600; line-height: 1.2; letter-spacing: -.01em; }
 .tile .v small { font-size: .84rem; font-weight: 500; color: var(--muted); letter-spacing: 0; margin-left: 1px; }
-.tile .v .w { margin-left: 8px; color: var(--accent-text); } .tile.bad .v .w { color: var(--bad-text); }
-.tile .s { margin-top: 2px; font-size: .78rem; color: var(--muted); font-variant-numeric: tabular-nums; }
+.tile .v { display: flex; align-items: baseline; } .tile .v .s { margin-left: auto; font-size: .76rem; font-weight: 400; font-variant-numeric: tabular-nums; white-space: nowrap; } .tile.bad .v .s { color: var(--bad-text); font-weight: 500; }
 .tile.warn .fill { background: var(--accent); } .tile.bad .fill { background: var(--bad); }
 .q-fold { display: inline-flex; align-items: center; gap: 8px; min-height: 32px; padding: 4px 0; border: 0; background: none; color: var(--muted);
   font-size: .86rem; cursor: pointer; white-space: nowrap; }
@@ -1525,7 +1524,9 @@ details.more[open] > summary { margin-bottom: 10px; }
     color: var(--muted); font-size: .86rem; text-align: right; }
   .q-pc .q-head, .q-lim .q-head { margin-bottom: 0; } .q-pc:not(.open) .q-in, .q-lim:not(.open) .q-in { display: none; } .q-in { margin-top: 12px; }
   #q-line, #q-close { display: none; } .folded .q-top { display: flex; } .folded .lim-more:not([hidden]) { display: block; }
-  .q-fold { min-height: 44px; } .limits select { min-height: 44px; }
+  .q-fold { min-height: 44px; } .limits select { min-height: 44px; } .q-top details.more > summary { min-height: 44px; }
+  .today-row .today :is(a, .link) { display: inline-block; padding: 12px 4px; margin: -12px -4px; }
+  .q-top .tl-axis { flex-wrap: wrap; } .q-top .tl-axis .legend { order: 3; flex-basis: 100%; justify-content: flex-start; }
   .q-top:has(.q-lim:not(.open)) ~ .lim-more:not([hidden]) { display: none; }
 }
 .box { border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); padding: 14px 16px; }
@@ -3131,8 +3132,9 @@ function drawHour(bins, label) {
   const top = Math.max(1, ...bins.map(b => b.busy)), strip = el("div", {class: "tl", role: "img", "aria-label": label});
   for (const b of bins) strip.append(!b.busy ? el("b", {class: "idle"}) : el("b", {class: "k-" + b.k + (b.live ? " live" : ""), title: b.tip,
     style: "height:" + Math.max(18, Math.round(100 * Math.min(1, b.busy / top))) + "%"}));
-  $("gate-tl").replaceChildren(strip, el("div", {class: "tl-axis"}, el("span", {text: "1 hour ago"}), el("span", {text: "30 min"}), el("span", {text: "now"})));
+  $("gate-tl").replaceChildren(strip, el("div", {class: "tl-axis"}, el("span", {text: "1 hour ago"}), el("span", {text: "now"})));
 }
+const addLegend = (leg) => $("gate-tl").lastChild.firstChild.after(leg);      // in the line under the bars, between "1 hour ago" and "now"
 const agoMin = (i) => i < 59 ? 59 - i + " min ago" : "this minute";
 function renderActivity() {
   const all = data.activity || [], l = laneNow(), box = $("lanes");
@@ -3165,7 +3167,7 @@ function renderLane(l) {
     tip: agoMin(i) + " · busy " + secs(busy) + (l.failed.includes(i) ? " · a job failed" : "")})),
     l.name + ": " + l.jobs + (l.jobs === 1 ? " job" : " jobs") + " in the last 60 minutes, busy " + secs(l.busy) + ". Each bar is one minute.");
   const item = (k, label) => el("li", {}, el("span", {class: "kd " + k}), label);
-  $("gate-tl").append(el("ul", {class: "legend"}, l.jobs ? item("k-batch", "batch job") : null, l.failed.length ? item("k-fail", "failed") : null,
+  addLegend(el("ul", {class: "legend"}, l.jobs ? item("k-batch", "batch job") : null, l.failed.length ? item("k-fail", "failed") : null,
     q ? item("k-batch holds", "striped: still running") : null, el("li", {text: "Only this queue's jobs; other programs' use isn't known."})));
   $("gate-more").hidden = !l.recent.length; $("gate-h").textContent = "Recent jobs";
   if (!l.recent.length) return;
@@ -3251,7 +3253,7 @@ function renderGate(l) {
   for (const [k, label] of LEG) if (kinds.has(k)) leg.append(el("li", {}, el("span", {class: "kd k-" + k}), label));
   if (holding.length) leg.append(el("li", {}, el("span", {class: "kd k-" + kindOf(holding[0]) + " holds"}), "striped: still running"));
   if (!leg.children.length) leg.append(el("li", {text: "Nobody used Strata in the last hour."}));
-  $("gate-tl").append(leg);
+  addLegend(leg);
 
   // Recent turns, with back-to-back turns by the same caller folded into one line.
   if (!g.recent.length) { recent.append(el("li", {class: "side", text: "No recent Strata turns."})); return; }
@@ -3357,11 +3359,11 @@ function renderPC() {
     const vp = 100 * g.used / g.total, n = p.gpus.length > 1 ? " " + (i + 1) : "", c = vp > 88 ? "warn" : "";      // full is normal with a model loaded: never red
     tiles.push(["Graphics memory" + n, vp, gb(g.used) + " of " + gb(g.total) + " GB", c, ""]);
   });
-  if (p.cpu != null) tiles.push(["Processor", p.cpu, p.load != null ? "load " + p.load.toFixed(1) + (p.cpus ? " on " + p.cpus : "") : "busy", p.cpu > 90 ? "warn" : "", ""]);
+  if (p.cpu != null) tiles.push(["Processor", p.cpu, p.load != null ? "load " + p.load.toFixed(1) : "busy", p.cpu > 90 ? "warn" : "", ""]);
   (p.gpus || []).forEach((g, i) => { if (g.busy != null) tiles.push(["Graphics card" + (p.gpus.length > 1 ? " " + (i + 1) : ""), g.busy, "busy", "", ""]); });
-  $("pc-tiles").replaceChildren(...tiles.map(([k, v, sub, cls, word]) => el("div", {class: "tile " + cls}, el("div", {class: "l", text: k}),
-    el("div", {class: "v"}, String(Math.round(v)), el("small", {text: "%"}), word ? el("small", {class: "w", text: word}) : null),
-    el("div", {class: "track"}, el("div", {class: "fill", style: "width:" + Math.max(1, Math.min(100, v)).toFixed(1) + "%"})), el("div", {class: "s", text: sub}))));
+  $("pc-tiles").replaceChildren(...tiles.map(([k, v, sub, cls, word]) => el("div", {class: "tile " + cls, title: k + ": " + sub}, el("div", {class: "l", text: k}),
+    el("div", {class: "v"}, String(Math.round(v)), el("small", {text: "%"}), el("small", {class: "s", text: word || sub})),
+    el("div", {class: "track"}, el("div", {class: "fill", style: "width:" + Math.max(1, Math.min(100, v)).toFixed(1) + "%"})))));
   $("pc-tog").textContent = tiles.filter(t => t[0] === "Memory" || t[0].startsWith("Graphics card")).slice(0, 2)
     .map(([k, v]) => (k === "Memory" ? "Memory " : "card ") + Math.round(v) + "%").join(", ") || "Show";
   if (p.swap_total) { const sp = 100 * (p.swap_total - p.swap_free) / p.swap_total;
@@ -3376,7 +3378,7 @@ function renderPC() {
     el("div", {class: "track"}, el("div", {class: "fill", style: "width:" + Math.max(1, Math.min(100, pct)).toFixed(1) + "%"})))));
 }
 function markRow(m, held) {
-  // one model on one kind of job: its average mark as a bar, used by the Queue's Marks card and the Stats page
+  // one model on one kind of job: its average mark as a bar, used twice on the Stats page
   const parts = String(m.model).split("/"), last = parts[parts.length - 1];
   const name = last.length <= 8 && parts.length > 1 ? parts.slice(-2).join("/") : last;   // "codex/default", not "default"
   const kind = m.task || "general", sure = m.rated >= 3;       // one or two marks don't colour the bar

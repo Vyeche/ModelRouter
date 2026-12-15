@@ -45,7 +45,7 @@ are, so it stays calm: dark panels, one warm accent, and colour only where it me
   background at about 13% for chips and rows.
 - **Where a job ran:** a bold **Local** in `ok` green (it stayed on this PC or your network) or **Cloud** in the
   accent's text colour (it left this PC), before the model's name in each job row.
-- **Status lights** (Activity tabs): green ready, accent working, red not answering, an empty ring for off. Always with
+- **Status lights** (Activity tabs): green ready, accent working (pulsing), a red diamond for not answering, an empty ring for off. Always with
   the state as a word: in the tab's name for screen readers and in the line under the tabs.
 - **Callers on the Activity chart:** `relay` lavender and `switch` yellow, so a model switch never looks like
   an ordinary job.
