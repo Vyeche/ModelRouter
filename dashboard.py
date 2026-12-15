@@ -152,19 +152,23 @@ def look_at_servers(now=None):
     if nas:
         answers["ollama"] = nas.get("loaded") is not None
     with _seen_lock:
+        for key in set(_seen_up) - set(answers):        # switched off or removed: an old record would say nothing true
+            del _seen_up[key]
         for key, ok in answers.items():
             _seen_up.setdefault(key, collections.deque(maxlen=40)).append((now, ok))
 
 
 def _watch(stop=None):
-    """The recorder: one quiet thread, started with the dashboard."""
-    stop, n = stop or threading.Event(), 0
+    """The recorder: one quiet thread, started with the dashboard. The servers are asked in a thread of their own: one
+    that is silent takes seconds to give up on, and this machine's readings must not wait for it."""
+    stop, n, asking, due = stop or threading.Event(), 0, None, time.monotonic()
     while not stop.is_set():
         _safe(look_at_pc, None)
-        if n % (ASK_S // LOOK_S) == 0:
-            _safe(look_at_servers, None)
-        n += 1
-        stop.wait(LOOK_S * .95)          # a little faster than the minutes they fill, so none is missed
+        if n % (ASK_S // LOOK_S) == 0 and not (asking and asking.is_alive()):
+            asking = threading.Thread(target=_safe, args=(look_at_servers, None), daemon=True)
+            asking.start()
+        n, due = n + 1, max(due + LOOK_S * .95, time.monotonic())       # a little faster than the minutes they fill, so none is missed
+        stop.wait(max(1, due - time.monotonic()))
 
 
 def _slots(seen, now, step):
@@ -858,13 +862,17 @@ def _hour(jobs, now):
             joined.append([a, b])
     bins = [round(sum(max(0.0, min(b, start + 60 * (i + 1)) - max(a, start + 60 * i)) for a, b in joined), 1)
             for i in range(ACT_MIN)]
+    for i in failed:
+        bins[i] = max(bins[i], .1)          # however short a failure was, its minute gets a bar
     return {"bins": bins, "failed": sorted(failed), "jobs": n, "busy": round(sum(b - a for a, b in joined), 1)}
 
 
-def activity(jobs, st, have, providers, nas, settings, gate=None, maint=None, cloud=False, offered=(), away=False, now=None):
+def activity(jobs, st, have, providers, nas, settings, gate=None, maint=None, cloud=False, offered=(), away=False, now=None,
+             cloud_out=None):
     """The Activity box: one tab for each server set up here, with its light (work, ready, down or off), its state in
     words and its last hour. Strata's own tab is drawn from strata-gate's turns where there is one (the page has
-    them), so it shows other programs too; every other tab can only know this queue's jobs. Never a prompt."""
+    them), so it shows other programs too; every other tab can only know this queue's jobs. Never a prompt.
+    cloud_out: why no cloud model can take a job now, or None."""
     now = now or time.time()
     ran, spare = {}, bool(settings.get("spare"))
     for j in jobs:
@@ -872,13 +880,17 @@ def activity(jobs, st, have, providers, nas, settings, gate=None, maint=None, cl
         if lane and j.get("started"):
             ran.setdefault(lane, []).append(j)
     on = st.get("server")
+    ready = ("ready", "Ready")
+    pc_off = settings.get("pc") is False            # the queue sends this PC nothing, so nothing on it is "Ready"
+    pc = ("off", "Takes no jobs: This PC is off") if pc_off else ready
+    on_pc = lambda p: bool(p.get("pc_lane")) if p.get("machine") else prov.on_this_pc(p.get("base_url") or "")
     tabs = []
     if have["strata"]:
         using = [q for q in (gate or {}).get("now") or [] if q.get("doing") == "using"]
         tabs.append(("strata", "Strata", ("down", "Not connected") if away else ("work", "Maintenance") if maint else ("work", "In use") if using else
-                     ("ready", "Ready") if on == "strata" else ("off", "Off")))
+                     pc if on == "strata" else ("off", "Off")))
     if have["lemonade"]:
-        tabs.append(("lemonade", "Lemonade", ("down", "Not connected") if away else ("ready", "Ready") if on == "lemonade" else ("off", "Off")))
+        tabs.append(("lemonade", "Lemonade", ("down", "Not connected") if away else pc if on == "lemonade" else ("off", "Off")))
     if nas:
         tabs.append(("ollama", "Ollama", ("down", "Not answering") if nas.get("loaded") is None else
                      ("off", "Paused") if nas.get("paused") else ("off", "Takes no jobs: Spare servers is off")
@@ -890,11 +902,13 @@ def activity(jobs, st, have, providers, nas, settings, gate=None, maint=None, cl
                      ("off", "Switched off") if not p.get("on") else
                      ("down", "Not answering") if p.get("status") is False and not p.get("machine") else
                      ("off", "Takes no jobs: Spare servers is off") if not spare else
+                     pc if pc_off and on_pc(p) else
                      ("off", "No model chosen") if not p.get("models") else
                      ("ready", "Ready") if p.get("status") or p.get("machine") else ("off", "Checking")))
     if cloud:
         tabs.append(("cloud", "Cloud", ("off", "Off: Local only is on") if settings.get("local_only") else
-                     ("off", "Off") if not settings.get("cloud_parallel") else ("ready", "Ready")))
+                     ("off", "Off") if not settings.get("cloud_parallel") else
+                     ("down", cloud_out) if cloud_out else ready))
     out = []
     for key, name, (light, state) in tabs:
         mine = ran.get(key) or []
@@ -908,6 +922,12 @@ def activity(jobs, st, have, providers, nas, settings, gate=None, maint=None, cl
                         recent=[{"who": j.get("who"), "ended": j["finished"], "ok": j["status"] == "done",
                                  "seconds": round(max(0, j["finished"] - j["started"]), 1)} for j in done]))
     return out
+
+
+def cloud_out(policy):
+    """Why no cloud model can take a job now, for its light, or None when one can."""
+    order, skips = {m for t in bq.CHAIN_TASKS for m in bq.cloud_models(t, policy)}, bq.cloud_skips()      # any kind of job
+    return None if any(m not in skips for m in order) else "Every model sitting out" if order else "No model switched on"
 
 
 def lab_models(policy):
@@ -1055,7 +1075,8 @@ def state():
             "prov_live": j.get("prov_live") if j.get("status") == "running" else None,
         })
     nas = nas_state(policy)
-    have = ({"strata": True, "lemonade": True, "ollama": bool(nas), "gate": False} if hub or hub_on()   # it can't know
+    has_pc = bool(not hub or hub.get("machine"))          # a hub with no PC named has no Strata or Lemonade to show
+    have = ({"strata": has_pc, "lemonade": has_pc, "ollama": bool(nas), "gate": False} if hub or hub_on()   # it can't know more
             else bq.set_up_here(st, (nas or {}).get("loaded")))
     maint = None if hub else (_safe(bq.strata_maintenance, None) or False)      # False: off; None: the hub
     stats_now = pc_stats()          # this machine's own readings: the PC's, or on the hub the hub's (Servers page)
@@ -1076,7 +1097,8 @@ def state():
         "activity": (tabs := _safe(lambda: activity(jobs, st, have, provs, nas, bq.queue_settings(),
                                            turns or ({"now": [{"doing": "using"}]} if hub and hub["busy"] else None), maint,
                                            away=bool(hub and not hub["connected"]),
-                                           cloud=bool(bq.known_cloud_models(policy)), offered=_offered(hub)), [])),
+                                           cloud=bool(bq.known_cloud_models(policy)), offered=_offered(hub),
+                                           cloud_out=_safe(lambda: cloud_out(policy), None)), [])),
         "servers": _safe(lambda: server_cards(tabs, st, nas, provs, jobs, _offered(hub), (hub or {}).get("machine") or "",
                                               None if hub else _safe(lambda: lab_models(policy), None)), []),
         "last_hour": _safe(last_hour, None),
@@ -1448,14 +1470,18 @@ h1 { margin: 0; font-size: 1.2rem; font-weight: 600; letter-spacing: -.01em; }
 .fresh.stale { color: var(--bad); }
 .top-r { display: flex; align-items: center; gap: 14px; margin-left: auto; }
 .snd .wave { opacity: 0; transform: translateX(-2px); transition: opacity .2s ease-out, transform .2s cubic-bezier(.16,1,.3,1); } .snd[aria-pressed=true] .wave { opacity: 1; transform: none; }
-body.stale main, body.stale .servers, body.stale .lonly { opacity: .55; filter: saturate(.4); transition: opacity .3s, filter .3s; }
+body.stale main, body.stale .srv { opacity: .55; filter: saturate(.4); transition: opacity .3s, filter .3s; }
 
 main { max-width: 1240px; margin: 0 auto; padding: 24px 24px 64px; }
 @media (max-width: 960px) { .top { position: static; } }
+@media (min-width: 961px) { html { scroll-padding-top: 224px; } }      /* what gets focus stops below the sticky header */
 @media (max-width: 640px) {
   .srv .m { display: none; } .top-in { gap: 10px 16px; padding: 12px 16px; } main { padding: 16px 16px 48px; }
   .servers { gap: 12px; } .fresh { margin-left: auto; }
-  .sgroup { flex: 1 1 100%; gap: 6px 8px; } .sg-l { flex: 1 1 100%; }   /* label above, chips line up under each other */
+  .sgroup { gap: 6px 8px; } .servers { gap: 10px 16px; }
+  .views { flex-wrap: wrap; overflow: visible; }
+  /* what each server is doing belongs to the Queue page (the Servers page has a card for each); the switches stay on every page */
+  body:not([data-view=queue]) :is(.srv, #sg-pc, .sg-l) { display: none; }
 }
 
 h2 { margin: 0 0 10px; font-size: .95rem; font-weight: 600; color: var(--text); }
@@ -1511,7 +1537,7 @@ h2 { margin: 0 0 10px; font-size: .95rem; font-weight: 600; color: var(--text); 
 .btn { background: transparent; border: 1px solid var(--line-2); border-radius: 7px; padding: 4px 10px;
   font-size: .8rem; color: var(--text); cursor: pointer; transition: border-color .15s ease-out, background .15s ease-out; }
 .btn:hover:not(:disabled) { border-color: var(--accent); background: var(--accent-soft); }
-.btn.danger:hover:not(:disabled) { border-color: var(--bad); background: var(--bad-soft); }
+.btn.danger:hover:not(:disabled) { border-color: var(--bad); background: var(--bad-soft); } .dlg .btn.danger:hover:not(:disabled) { background: var(--bad-text); }
 .btn:disabled { opacity: .35; cursor: default; }
 @media (pointer: coarse) { .btn { min-height: 44px; min-width: 44px; } .limits select { min-height: 44px; } }
 .btn.icon { padding: 4px 6px; line-height: 0; }
@@ -1665,7 +1691,6 @@ details.more[open] > summary { margin-bottom: 10px; }
     color: var(--muted); font-size: .86rem; text-align: right; }
   .q-pc .q-head, .q-lim .q-head { margin-bottom: 0; } .q-pc:not(.open) .q-in, .q-lim:not(.open) .q-in { display: none; } .q-in { margin-top: 12px; }
   #q-line, #q-close { display: none; } .folded .q-top { display: flex; } .folded .lim-more:not([hidden]) { display: block; }
-  .q-fold { min-height: 44px; } .limits select { min-height: 44px; } .q-top details.more > summary { min-height: 44px; }
   .today-row .today :is(a, .link) { display: inline-block; padding: 12px 4px; margin: -12px -4px; }
   .q-top .tl-axis { flex-wrap: wrap; } .q-top .tl-axis .legend { order: 3; flex-basis: 100%; justify-content: flex-start; }
   .q-top:has(.q-lim:not(.open)) ~ .lim-more:not([hidden]) { display: none; }
@@ -1809,7 +1834,7 @@ pre .nh.first { margin-top: 0; }
   display: grid; gap: 6px; cursor: grab; transition: border-color .15s, opacity .15s, transform .15s cubic-bezier(.16,1,.3,1); }
 .flow .step.s-on { border-color: var(--ok-line); }
 .flow .step.s-warn { border-color: var(--accent-line); }
-.flow .step.s-off { opacity: .55; border-style: dashed; }
+.flow .step.s-off { background: none; border-style: dashed; } .step.s-off .step-name { color: var(--muted); }
 .flow .step.dragging { opacity: .4; }
 .flow .step.drop-before { box-shadow: -4px 0 0 var(--accent); }
 .flow .step.drop-after { box-shadow: 4px 0 0 var(--accent); }
@@ -1825,7 +1850,7 @@ pre .nh.first { margin-top: 0; }
 .plist { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 8px; }
 .prow { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 12px; align-items: center; padding: 10px 12px;
   border: 1px solid var(--line); border-radius: 10px; background: var(--panel-2); }
-.prow.off { opacity: .65; } .prow.empty { display: block; }
+.prow.off { background: none; border-style: dashed; } .prow.off b { color: var(--muted); } .prow.empty { display: block; }
 .pmain { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: baseline; min-width: 0; }
 .pmain .side { flex-basis: 100%; font-size: .8rem; overflow-wrap: anywhere; }
 .tag { font-size: .7rem; padding: 1px 7px; border-radius: 999px; border: 1px solid var(--line-2); color: var(--muted); }
@@ -1859,7 +1884,7 @@ pre .nh.first { margin-top: 0; }
 .bad-t { color: var(--bad-text); } .ok-t { color: var(--ok); }
 .dlg-foot { display: flex; gap: 8px; align-items: center; padding: 12px 20px 18px; border-top: 1px solid var(--line); }
 .dlg-foot .grow { flex: 1; }
-.btn.danger { background: rgba(230,80,80,.85); border-color: transparent; color: #fff; }
+.dlg .btn.danger { background: var(--bad); border-color: transparent; color: var(--on-accent); font-weight: 600; }
 @media (max-width: 640px) { .prow { grid-template-columns: 1fr; } }
 .override { border-top: 1px solid var(--line); padding-top: 10px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
 .ov-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
@@ -1895,10 +1920,10 @@ pre .nh.first { margin-top: 0; }
 .sw { display: inline-flex; gap: 6px; align-items: center; cursor: pointer; }
 .moves { margin-left: auto; display: inline-flex; gap: 4px; }
 .btn.step-mv { padding: 2px 8px; line-height: 1.2; font-size: .9rem; }
-.set-row select, .step-ctl select { font: inherit; font-size: .8rem; color: var(--text); background: var(--panel-2); border: 1px solid var(--line-2);
+.set-row select, .step-ctl select, .spread select, .node select { font: inherit; font-size: .8rem; color: var(--text); background: var(--panel-2); border: 1px solid var(--line-2);
   border-radius: 7px; padding: 3px 6px; cursor: pointer; }
 .set-row select { min-width: 6em; font-size: .84rem; padding: 4px 8px; }
-.set-row select:hover:not(:disabled), .step-ctl select:hover { border-color: var(--accent); }
+.set-row select:hover:not(:disabled), .step-ctl select:hover, .spread select:hover, .node select:hover { border-color: var(--accent); }
 .set-row select:disabled { opacity: .5; cursor: not-allowed; }
 .sw input { accent-color: var(--accent); width: 15px; height: 15px; }
 @media (max-width: 640px) {
@@ -1912,23 +1937,12 @@ pre .nh.first { margin-top: 0; }
 }
 /* Phone: bigger tap areas (about 44 px) for the small controls in a job's model picker and on the Settings page. */
 @media (max-width: 640px) {
-  .override .ov-row select, .override .ov-row .btn { min-height: 44px; }
-  .ov-cloud { cursor: pointer; }
-  .ov-cloud input, .spread input, .sw input { width: 20px; height: 20px; margin-top: 1px; flex: none; }
   .spread.rounds { flex-direction: column; align-items: flex-start; gap: 8px; }
-  .node .after select, .node .spill, #rounds, .flow .step-name, .flow .step-ctl select { min-height: 44px; }
-  .node .after select, .node .spill, #rounds { min-width: 7em; }
-  .sw { min-height: 44px; padding-right: 8px; }
-  .btn.step-mv { min-width: 44px; min-height: 44px; }
-  .flow .step > .link, .flow .step-why .link, .hist .link, .notice .link { display: inline-flex; align-items: center; min-height: 44px; }
-  .flow .step > .link { justify-self: start; }
-  .hist .link, .flow .step-why .link { min-width: 44px; }
-  #chain-tasks button, #local-tasks button { min-height: 44px; }
 }
 .notices { list-style: none; margin: 16px 0 0; padding: 0; display: grid; gap: 10px; }
 .notice { border: 1px solid var(--line); border-radius: 10px; background: var(--panel); padding: 12px 14px; display: grid; gap: 4px; }
 .notice.k-login, .notice.k-limit { border-color: var(--accent); }   /* the whole edge, not a side bar */
-.notice.done { opacity: .6; }
+.notice.done { background: none; } .notice.done .n-head b { color: var(--muted); font-weight: 500; }
 .notice .n-head { display: flex; justify-content: space-between; gap: 12px; align-items: baseline; }
 .notice .n-head .t { color: var(--muted); font-size: .8rem; white-space: nowrap; }
 .notice .n-model { color: var(--faint); font-size: .78rem; overflow-wrap: anywhere; }
@@ -1967,7 +1981,7 @@ details.sv-more { margin-top: 14px; padding-top: 8px; } .sv-more ul { list-style
 @media (max-width: 640px) { .sv-pc, .sv-card { padding: 14px 16px; } .sv-read { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px 18px; } .sv-read .v { font-size: 2rem; } .sv-top .kpi .val { font-size: 1.6rem; }
   .sv-charts { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 18px; } .sv-charts > :only-child { grid-column: 1 / -1; } .sv-up { gap: 2px; }
   .sv-line { height: 52px; }
-  .sv-more > summary { min-height: 44px; } #srv-add { min-height: 44px; } }
+}
 .notice .n-fix { font-size: .86rem; display: flex; gap: 12px; flex-wrap: wrap; align-items: baseline; }
 .pop { position: fixed; right: 20px; bottom: 20px; z-index: 50; width: min(380px, calc(100vw - 40px)); padding: 16px;
   border: 1px solid var(--accent); border-radius: 12px; background: var(--panel-2); box-shadow: 0 12px 32px rgba(0,0,0,.45); }
@@ -2012,7 +2026,6 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
 .lemon-ready { margin: 0 0 14px; }
 #first-run { margin: 0 0 14px; }
 #first-run p:last-child { margin-bottom: 0; }
-@media (max-width: 640px) { #first-add, #srv-add { min-height: 44px; } }
 .maint { margin: 0 0 14px; border-color: var(--switch); display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center;
   justify-content: space-between; }
 .maint p { margin: 0; font-size: .86rem; color: var(--muted); max-width: 75ch; }
@@ -2129,11 +2142,7 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
   background: var(--panel-2); color: var(--text); font-size: .8rem; line-height: 1.45; pointer-events: none;
   box-shadow: 0 6px 20px rgba(0,0,0,.45); opacity: 0; transform: translateY(2px); transition: opacity .12s ease-out, transform .12s ease-out; }
 #tip.show { opacity: 1; transform: none; }
-@media (max-width: 640px) { .views a { padding: 4px 9px; min-height: 44px; display: inline-flex; align-items: center; }
-  #rm-every, #rm-ask { min-height: 44px; } .rm-agents label { min-height: 44px; }
-  .lonly { min-height: 44px; }
-  .tab, .range button, .filter select, .filter input, .linkish, .filters .link, .empty .link { min-height: 44px; }
-  .linkish, .filters .link, .empty .link { display: inline-flex; align-items: center; }
+@media (max-width: 640px) { .views a { padding: 4px 9px; }
   .filters { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px 10px; align-items: end; }
   .filter { display: flex; flex-direction: column; align-items: stretch; gap: 2px; min-width: 0; }
   .filter.search, .filters .link { grid-column: 1 / -1; max-width: none; }
@@ -2144,6 +2153,19 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
   .minis { grid-template-columns: repeat(2, minmax(0, 1fr)); } .mini:nth-child(4) { border-left: 1px solid var(--line); }
   .mini:nth-child(odd) { border-left: 0; } .mini:nth-child(n+3) { border-top: 1px solid var(--line); }
   .mini:last-child { grid-column: auto; } .mini:nth-child(odd):last-child { grid-column: 1 / -1; } }
+/* Sizes a finger can hit: on phones, and on any touch screen (a tablet is wider than a phone, but not finer). Sizes only;
+   layouts stay with the width rules above. Last, so it wins. */
+@media (max-width: 640px), (pointer: coarse) {
+  .views a, .lonly, a.srv, .act-tab, .q-fold, .q-tog, .tab, .range button, .filter select, .filter input, .linkish, .filters .link, .filters .filt-more,
+  .empty .link, .limits select, .q-top details.more > summary, .sv-more > summary, #first-add, #srv-add, #rm-every, #rm-ask, .rm-agents label,
+  .set-row select, .add-model input, .override .ov-row select, .override .ov-row .btn, .node .after select, .node .spill, #rounds,
+  .flow .step-name, .flow .step-ctl select, .sw, #chain-tasks button, #local-tasks button, .maint-row > *, .fld input { min-height: 44px; }
+  .views a, .linkish, .filters .link, .empty .link, .hist .link, .notice .link, .flow .step > .link, .flow .step-why .link { display: inline-flex; align-items: center; min-height: 44px; }
+  .flow .step > .link { justify-self: start; } .hist .link, .flow .step-why .link { min-width: 44px; }
+  .ov-cloud { cursor: pointer; } .ov-cloud input, .spread input, .sw input { width: 20px; height: 20px; margin-top: 1px; flex: none; }
+  .node .after select, .node .spill, #rounds { min-width: 7em; } .sw { padding-right: 8px; } .btn.step-mv { min-width: 44px; min-height: 44px; }
+  .keybox input { padding-right: 72px; } .keybox .eye { right: 0; }
+}
 </style>
 </head>
 <body>
@@ -2379,7 +2401,7 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
             <button class="btn" type="button" id="pd-test">Test</button></div>
           <span class="side" id="pd-kind"></span></div>
         <div class="fld" id="pd-models-f"><span class="lbl">Models</span>
-          <div class="row"><input id="pd-mid" class="mono" type="text" autocomplete="off" spellcheck="false" placeholder="Model ID, e.g. qwen2.5-7b-instruct">
+          <div class="row"><input id="pd-mid" class="mono" type="text" aria-label="Model ID" autocomplete="off" spellcheck="false" placeholder="Model ID, e.g. qwen2.5-7b-instruct">
             <button class="btn" type="button" id="pd-madd">Add</button></div>
           <input id="pd-search" type="search" autocomplete="off" placeholder="Search available models…" aria-label="Search available models">
           <ul class="mlist" id="pd-mlist"></ul></div>
@@ -2544,8 +2566,6 @@ function renderLocalOnly() {
   b.hidden = !data.settings;
   b.setAttribute("aria-pressed", on ? "true" : "false");
   $("local-only-t").textContent = on ? "Local only: on" : "Local only: off";
-  b.setAttribute("aria-label", on ? "Local only is on: nothing goes to the cloud. Press to allow the cloud again."
-    : "Local only: press to keep every job off the cloud");
 }
 $("local-only").addEventListener("click", () => {
   const on = !(data.settings && data.settings.local_only);
@@ -2558,8 +2578,6 @@ function renderSpare() {
   b.hidden = !data.settings || (!spareServers().length && !data.nas);     // nothing to switch until there is a spare
   b.setAttribute("aria-pressed", on ? "true" : "false");
   $("spare-t").textContent = on ? "Spare servers: on" : "Spare servers: off";
-  b.setAttribute("aria-label", on ? "Spare servers is on: the Ollama box and your added servers take jobs while they're idle. Press to stop."
-    : "Spare servers: press to let the Ollama box and your added servers take jobs while they're idle");
 }
 $("spare").addEventListener("click", () => {
   const on = !(data.settings && data.settings.spare);
@@ -2571,8 +2589,6 @@ function renderSplit() {
   b.hidden = !data.settings;
   b.setAttribute("aria-pressed", on ? "true" : "false");
   $("split-t").textContent = on ? "Split jobs: on" : "Split jobs: off";
-  b.setAttribute("aria-label", on ? "Split jobs is on: long jobs that ask for it are cut into parts on different servers. Press to run them whole."
-    : "Split jobs: press to let long jobs that ask for it be cut into parts that run on different servers at once");
 }
 $("split").addEventListener("click", () => {
   const on = !(data.settings && data.settings.split);
@@ -2849,7 +2865,7 @@ function markBox(j) {
   // Nothing saves until Save mark: a keyboard on a closed list changes it once per arrow press.
   const p = markPick[j.id] || (markPick[j.id] = {score: "", reason: null, note: ""});
   const had = j.mark ? j.mark.reason : [];             // a chat may have given up to three reasons: kept unless changed
-  const note = el("p", {class: "note", role: "status", text: p.note || (j.mark ? "Marked " + j.mark.score + " of 10. A new mark replaces it." : "Not marked yet.")});
+  const note = el("p", {class: "note", text: p.note || (j.mark ? "Marked " + j.mark.score + " of 10. A new mark replaces it." : "Not marked yet.")});
   const save = el("button", {class: "btn", type: "button", "data-k": "mark-save:" + j.id, text: "Save mark",
     disabled: !(p.score || j.mark) || (!p.score && p.reason === null) ? "" : null,
     onclick: async (e) => {
@@ -2863,8 +2879,8 @@ function markBox(j) {
         if (r.status === 401 || r.status === 403) { location.href = "/login"; return; }
         const d = await r.json();
         if (!r.ok) throw new Error(d.error || r.status);
-        markPick[j.id] = {score: "", reason: null, note: "Saved: " + score + " of 10."};
-      } catch (err) { p.note = "Not saved: " + err.message; note.textContent = p.note; save.disabled = false; return; }
+        markPick[j.id] = {score: "", reason: null, note: $("sr").textContent = "Saved: " + score + " of 10."};
+      } catch (err) { p.note = "Not saved: " + err.message; note.textContent = $("sr").textContent = p.note; save.disabled = false; return; }
       await refresh(); render(true);           // a select inside the list may hold focus: redraw anyway
     }});
   const score = el("select", {"data-k": "mark:" + j.id, "aria-label": "Your mark for this answer, 1 to 10",
@@ -3646,6 +3662,7 @@ function fromHash() {
       type: p.get("type") in MODEL_TYPE ? p.get("type") : "", model: (p.get("model") || "").slice(0, 120),
       task: (p.get("task") || "").slice(0, 20), q: (p.get("q") || "").slice(0, 80)};
     linkedJob = /^[0-9a-f]{12}$/.test(p.get("job") || "") ? p.get("job") : null; }
+  document.body.dataset.view = view;
 }
 let linkedJob = null;          // #all&job=<id>: a link straight to one job, opened once it's in the list
 function openLinked() {
@@ -3739,10 +3756,15 @@ function stepState(e) {
   return ["on", b ? "Text only: jobs with images skip it" : ""];
 }
 function moveStep(from, to) {
+  const had = (document.activeElement && document.activeElement.dataset.k) || "";
   const c = chainDraft || data.chains[chainTask].map(e => ({...e}));
   if (to < 0 || to >= c.length || from === to) return;
   const [e] = c.splice(from, 1); c.splice(to, 0, e);
   chainDraft = c; renderFlow();
+  if (/^(left|right):/.test(had)) {            // at either end that arrow is off: the step's other arrow gets the keyboard
+    const at = (k) => document.querySelector('[data-k="' + CSS.escape(k) + '"]'), same = at(had), other = at(had.startsWith("left:") ? "right:" + had.slice(5) : "left:" + had.slice(6));
+    const n = same && !same.disabled ? same : other; if (n) n.focus({preventScroll: true});
+  }
   saveSettings({chains: {[chainTask]: c}}, TASK_NAME[chainTask] + " order");
 }
 const LAB_LABEL = {code: "HumanEval", reasoning: "GPQA", long: "recall", vision: "vision"};
@@ -3912,7 +3934,7 @@ $("prov-dlg").addEventListener("close", () => {
   pd = null;
   renderProviders();       // catch up on changes made while the dialog was open, before focus goes back
   const back = provOpener; provOpener = null;
-  if (!back || back === document.body) return;
+  if (!back || back === document.body || (back.isConnected && !back.offsetParent)) return $("prov-add").focus({preventScroll: true});      // its opener is on another page
   // The list redraws every few seconds: find the same button again by its data-k if the old one is gone.
   const n = back.isConnected ? back : back.dataset && back.dataset.k ? document.querySelector('[data-k="' + CSS.escape(back.dataset.k) + '"]') : null;
   if (n) n.focus({preventScroll: true});
@@ -4458,7 +4480,11 @@ function renderPop() {
   $("pop-d").textContent = noticeFix(n);
   const wasHidden = pop.hidden;
   pop.hidden = false;
-  if (wasHidden) { popBack = focusBefore && focusBefore !== document.body ? focusBefore : null; $("pop-ok").focus({preventScroll: true}); }
+  if (!wasHidden) return;
+  // Someone typing keeps the keyboard (their next space would have pressed Dismiss): the news is said, not jumped to.
+  if (focusBefore && /input|textarea|select/i.test(focusBefore.tagName) || document.querySelector("dialog[open]")) {
+    popBack = null; $("sr").textContent = $("pop-t").textContent + ". " + $("pop-d").textContent; return; }
+  { popBack = focusBefore && focusBefore !== document.body ? focusBefore : null; $("pop-ok").focus({preventScroll: true}); }
 }
 $("pop-see").addEventListener("click", () => { hidePop(); location.hash = "notices"; });
 $("pop-ok").addEventListener("click", () => {
@@ -4694,6 +4720,7 @@ document.addEventListener("click", (e) => {
 
 // ---------------------------------------------------------------- keys
 document.addEventListener("keydown", (e) => {
+  if (document.querySelector("dialog[open]")) return;            // the dialog has the keyboard, Esc too
   if (e.ctrlKey || e.metaKey || e.altKey || /input|textarea|select/i.test(e.target.tagName)) return;
   if (e.key === "Escape") { if (!$("pop").hidden) return hidePop(); if (tipFor) return hideTip(); if (view !== "queue") location.hash = ""; return; }
   if (e.key === "?") { location.hash = view === "help" ? "" : "help"; return; }
@@ -4733,7 +4760,6 @@ function renderSounds() {
   const waits = soundsOn && !(audio && audio.state === "running");
   $("snd").setAttribute("aria-pressed", String(soundsOn));
   $("snd-t").textContent = !soundsOn ? "Sounds: off" : waits ? "Sounds: click the page" : "Sounds: on";
-  $("snd").setAttribute("aria-label", !soundsOn ? "Sounds: press for soft sounds when jobs finish" : waits ? "Sounds are on, and start once you click the page" : "Sounds are on. Press to turn them off.");
 }
 async function wakeSounds() {
   if (!soundsOn || (audio && audio.state === "running")) return;
@@ -4752,7 +4778,7 @@ if (typeof AudioContext === "undefined") { $("snd").hidden = true; soundsOn = fa
 for (const ev of ["pointerdown", "keydown"]) document.addEventListener(ev, (e) => { if (!(e.target.closest && e.target.closest("#snd"))) wakeSounds(); }, {passive: true});
 renderSounds();
 function noteFinished(jobs) {
-  const first = lastStatus === null, next = new Map(), was = {done: 0, failed: 0}, open = jobs.filter(j => !FINISHED.has(j.status)).length;
+  const first = lastStatus === null, next = new Map(), was = {done: 0, failed: 0}, open = jobs.filter(j => OPEN.has(j.status)).length;
   arrived = new Set(); doneNow = false;
   for (const j of jobs) {
     // After the first load, a job counts when it finishes, or when it shows up already finished (it started and
@@ -4764,7 +4790,7 @@ function noteFinished(jobs) {
       if (j.status === "failed" && notifyFailed && Notification.permission === "granted")
         try { new Notification("Job failed", {body: String(j.description || "").slice(0, 160), tag: "job-" + j.id, silent: true}); } catch (e) {}
     }
-    if (seenNew && !FINISHED.has(j.status)) arrived.add(j.id);
+    if (seenNew && OPEN.has(j.status)) arrived.add(j.id);
     next.set(j.id, j.status);
   }
   // One sound for all of it, the one that matters most.
@@ -4789,13 +4815,16 @@ function initFinishNotes() {
     try { localStorage.setItem("bq.notifyFailed", on ? "1" : "0"); } catch (e) {}
   });
 }
+let asked = 0, shown = 0, lastTry = 0;
 async function refresh() {
+  const n = ++asked; lastTry = Date.now();
   try {
     const r = await fetch("/api/state", {cache: "no-store"});
     if (r.status === 401) { location.href = "/login"; return; }
     const d = await r.json();
     if (!r.ok) throw new Error(d.error || r.status);
-    data = d; lastOk = Date.now(); alertBanner("");
+    if (n < shown) return;             // a newer answer is already on the page: a slow, older one never replaces it
+    shown = n; data = d; lastOk = Date.now(); alertBanner("");
     $("docs-foot").hidden = !d.docs_url; if (d.docs_url) $("docs-link").href = d.docs_url;
     const ids = new Set(d.jobs.map(j => j.id)); for (const id of openIds) if (!ids.has(id)) openIds.delete(id);
     noteFinished(d.jobs);
@@ -4819,9 +4848,8 @@ function tick() {
   document.body.classList.toggle("stale", s > 15);
   for (const m of document.querySelectorAll("main")) m.inert = s > 15;   // no clicks or keys on out-of-date controls
 }
-let hiddenTicks = 0;
 function schedule() {      // in the background it looks less often, but it does look: the title's count, the failed-job notice and the sounds need it
-  clearInterval(timer); timer = setInterval(() => { if (!document.hidden || ++hiddenTicks % 4 === 0) refresh(); else tick(); }, 4000);
+  clearInterval(timer); timer = setInterval(() => { if (!document.hidden || Date.now() - lastTry >= 15000) refresh(); else tick(); }, 4000);
 }
 document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
 setInterval(tick, 1000);

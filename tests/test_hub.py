@@ -49,7 +49,7 @@ class Hub(unittest.TestCase):
         self.dir = tempfile.mkdtemp(prefix="mr-hub-")
         self.machines = os.path.join(self.dir, "machines")
         with open(self.machines, "w") as f:
-            f.write(f"{MACHINE} {TOKEN}\nshort tooshort\nbad/name {'b' * 32}\n")
+            f.write(f"{MACHINE} {TOKEN}\nshort stub\nbad/name {'b' * 32}\n")
         self.run_py = os.path.join(self.dir, "run.py")
         with open(self.run_py, "w") as f:
             f.write(RUN)
@@ -106,7 +106,7 @@ class Hub(unittest.TestCase):
     def test_only_a_known_machine_token_gets_in(self):
         self.assertEqual(self.call("POST", "/machine/report", REPORT, token=""), 401)
         self.assertEqual(self.call("POST", "/machine/report", REPORT, token="x" * 32), 401)
-        self.assertEqual(self.call("POST", "/machine/report", REPORT, token="tooshort"), 401)   # short tokens never count
+        self.assertEqual(self.call("POST", "/machine/report", REPORT, token="stub"), 401)   # short tokens never count
         self.assertEqual(self.call("POST", "/machine/report", REPORT, token="b" * 32), 403)    # a name that isn't safe
         self.assertEqual(self.call("POST", "/mcp", {}), 401)              # a machine token isn't a chat's (3b)
         self.assertEqual(self.call("POST", "/worker/reply", {}), 404)     # none of the door's worker routes

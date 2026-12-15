@@ -20,9 +20,9 @@ turn that always puts your Strata model back (see below).
 
 ![A tour of the ModelRouter dashboard on demo data, with a short caption for each part. The Queue page has a tab and a status light for each server, this PC's readings and the limits in one row. A new job slides in and others finish. The Servers page shows this PC's last hour as charts and a card for each server; a red diamond marks one that stopped answering. Last, the Queue page on a phone.](docs/images/tour.gif)
 
-[![Watch the one-minute tour on YouTube: the ModelRouter dashboard on demo data, zooming into each feature, with music](https://img.youtube.com/vi/BiXVcGNvogo/maxresdefault.jpg)](https://youtu.be/BiXVcGNvogo)
+[![Watch the one-minute tour of version 0.2.0 on YouTube: the ModelRouter dashboard on demo data, zooming into each part, with its sounds](https://img.youtube.com/vi/R9wsMvkLUjA/maxresdefault.jpg)](https://youtu.be/R9wsMvkLUjA)
 
-▶ [Watch the one-minute tour on YouTube](https://youtu.be/BiXVcGNvogo) · [Read the launch post](https://vyechi.com/2026/12/09/modelrouter-open-source/)
+▶ [Watch the one-minute tour on YouTube](https://youtu.be/R9wsMvkLUjA) · [Read the launch post for the first version](https://vyechi.com/2026/12/09/modelrouter-open-source/)
 
 ## Install it with an AI agent
 
@@ -482,7 +482,7 @@ The GIF and all three screenshots use demo data.
   localhost) shares this PC's lane, so it runs only while that lane is free. Local only doesn't block it: it is on
   your own network. If it doesn't answer, the job goes back to waiting and only that server pauses for the job:
   the other added servers may take it at once. After 3 failures within one job chain (a split job's parts and join,
-  a follow-up chain, a two-model job), the whole chain skips that server for good; other jobs still try it. If its
+  a follow-up chain, a two-model job), that server rests for the chain for 30 minutes before its next try; other jobs still try it. If its
   model answers with nothing (a thinking model can use the whole budget on thinking), a job that one of this PC's
   or the Ollama box's models fits goes back to them instead of failing, and no added server gets it again. A job that doesn't ask to think asks the
   server to turn thinking off (`enable_thinking: false`, where its template allows it). The reply is streamed, so the

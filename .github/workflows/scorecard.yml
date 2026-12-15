@@ -11,7 +11,7 @@ permissions: {}
 jobs:
   analysis:
     name: scorecard
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-latest      # the badge's service takes results only from runner names it knows; a pinned one isn't
     permissions:
       contents: read
       actions: read

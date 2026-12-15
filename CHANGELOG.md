@@ -90,8 +90,22 @@ servers, and chats on other machines can use the queue.
 - **One PC model server per chain:** a job chain's steps on this PC all run on Strata or all in Lemonade turns,
   never some on each. The cloud and other servers may still take any step.
 - **A down added server no longer holds a job:** the job tries the other added servers at once, and after 3
-  failures within one job chain the chain skips that server for good (other jobs still try it). Before, a job kept
+  failures within one job chain that server rests for the chain for 30 minutes (other jobs still try it). Before, a job kept
   going back to the first server in the list while it was off, and never reached one that was on.
+- **An added server that was off is tried again:** after three failures a job used to skip that server for good, so
+  with only one server the job sat waiting for 12 hours even once it was back. It now gets another try after 30 minutes.
+- **Jobs with a file, on a fresh install:** with no test scores and nothing to run it, such a job waited 12 hours. It
+  now says at once what to set up, as a job without a file did.
+- **A chain held by the rule above says so:** the waiting job names the server its chain keeps to, and what to do.
+- **The home server copy of the code keeps up to date:** a restart in the middle of a fetch left a lock that stopped every
+  later update. The stack now starts that fetch afresh (this one needs the new stack file).
+- **The wrong port says so:** an added server's address where something else answers no longer stops its check.
+- **Dashboard lights and charts:** nothing says Ready while it takes no jobs (This PC off, or every cloud model sitting
+  out); a silent server no longer leaves gaps in the last-hour charts; a slow reply never puts an older page back; the
+  empty-queue chime plays even with a refused job in the list; a hub with no PC shows no Strata or Lemonade.
+- **Keyboard, touch and reading:** a notice no longer takes the keyboard from someone typing; page shortcuts rest while
+  a dialog is open; the header never covers what has focus; tablets get finger-sized controls; every page link fits
+  on a phone; switched-off and dismissed items are readable; and a switch's spoken name is what it shows.
 - **Strata maintenance holds everywhere:** the hub no longer gets this PC's models, turns or its servers on the PC
   itself while it's on; a Lemonade turn that waited for its gate turn touches nothing; a job handed over just
   before goes back to waiting; guided mode won't switch Strata; `advise` says so; a malformed page request can't end
@@ -126,9 +140,9 @@ servers, and chats on other machines can use the queue.
 
 ### What is still early
 
-- The GPU PC's queue has done 466 jobs in the week its ledger covers: 5 more failed and 10 were refused, so about
-  99% of the jobs that ran succeeded. 315 ran on local models and 151 in the cloud.
-- 229 answers were marked, averaging 5.9 out of 10 (65 good, 108 mixed, 56 poor): local answers still often need
+- The GPU PC's queue has done 503 jobs in the week its ledger covers: 6 more failed and 11 were refused, so about
+  99% of the jobs that ran succeeded. 352 ran on local models and 151 in the cloud.
+- 257 answers were marked, averaging 6.0 out of 10 (75 good, 123 mixed, 59 poor): local answers still often need
   fixing.
 - The hub has run on one home server since 2026-12-13, with one other machine lending its servers. Both the hub and other
   machines' servers are off by default.

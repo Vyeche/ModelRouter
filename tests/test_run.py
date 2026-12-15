@@ -131,7 +131,7 @@ class RunOutcomes(unittest.TestCase):
         self.assertGreater(j["provider_not_before"], time.time())
         self.assertNotIn("not_before", j)
 
-    def test_a_down_server_is_skipped_by_its_job_chain_after_three_tries(self):
+    def test_a_down_server_rests_for_its_job_chain_after_three_tries_and_is_tried_again(self):
         self.running(task="chat")
         j, _ = self.run_job("provider", "lms/small", raises=self.bq.Retry("down"))
         self.assertEqual(list(j["prov_down"]), ["lms"])                    # that server only
@@ -147,16 +147,28 @@ class RunOutcomes(unittest.TestCase):
             self.assertEqual(pf(j, [lms], set(), j["prov_down"]["lms"] + 1, False), ("lms", "small"))
             old = dict(j, prov_down=None)                     # a job from older code: the whole lane waits, as before
             self.assertIsNone(pf(old, [lms, box], set(), now, False))
-        for _ in range(2):                                  # three failures in all: that server is skipped for good
+        for _ in range(2):                                  # three failures in all: that server rests for half an hour
             self.bq.update(JID, status="running")
             j, _ = self.run_job("provider", "lms/small", raises=self.bq.Retry("down"))
-        self.assertEqual((j["prov_fails"], j["prov_down"]["lms"]), ({"lms": 3}, self.bq.PROVIDER_GAVE_UP))
-        self.assertIn("failed 3 times in this job chain, so the chain skips it now", j["last_retry"])
+        self.assertEqual(j["prov_fails"], {"lms": 3})
+        self.assertAlmostEqual(j["prov_down"]["lms"], time.time() + self.bq.PROVIDER_REST_S, delta=60)
+        self.assertIn("failed 3 times in this job chain, so it is tried again in 30 minutes", j["last_retry"])
         with mock.patch.object(self.bq, "provider_ready", lambda p, m=None: True), \
                 mock.patch.object(self.bq, "provider_fits", lambda *a: True):
             later = dict(j, created=now - 3600)
-            self.assertIsNone(pf(later, [lms], set(), now + 30 * 86400, False))       # never again for this job
-            self.assertEqual(pf(later, [lms, box], set(), now + 30 * 86400, False), ("box", "small"))
+            self.assertIsNone(pf(later, [lms], set(), now + 20 * 60, False))
+            self.assertEqual(pf(later, [lms, box], set(), now + 20 * 60, False), ("box", "small"))
+            self.assertEqual(pf(later, [lms], set(), now + 3600, False), ("lms", "small"))     # the only one: never lost
+            stuck = dict(later, prov_down={"lms": self.bq.PROVIDER_GAVE_UP})      # "for good", as older versions wrote it
+            self.assertEqual(pf(stuck, [lms], set(), now, False), ("lms", "small"))
+
+    def test_a_server_switched_off_meanwhile_pauses_but_never_failed_the_job(self):
+        self.running(task="chat")
+        for _ in range(4):
+            self.bq.update(JID, status="running")
+            j, _ = self.run_job("provider", "lms/small", raises=self.bq.NotThere("Spare servers is off"))
+        self.assertEqual((j["status"], j["prov_fails"], j["last_retry"]), ("waiting", {"lms": 0}, "Spare servers is off"))
+        self.assertTrue(time.time() < j["prov_down"]["lms"] <= time.time() + 600)
 
     def test_the_cloud_chain_failing_waits_for_another_round(self):
         self.running(cloud_ok=True)
@@ -209,7 +221,9 @@ class RunOutcomesForTheHub(RunOutcomes):
     memory, this queue's files are untouched while it runs, and the changes it sends are applied afterwards, as
     the hub will apply them. Every test above must end with the same saved job."""
 
-    def test_a_down_server_is_skipped_by_its_job_chain_after_three_tries(self):
+    test_a_server_switched_off_meanwhile_pauses_but_never_failed_the_job = None      # the hub's own pause, below
+
+    def test_a_down_server_rests_for_its_job_chain_after_three_tries_and_is_tried_again(self):
         """In a run for the hub the hub keeps its own pause (its names for servers aren't the machine's)."""
         self.running(task="chat")
         j, _ = self.run_job("provider", "lms/small", raises=self.bq.Retry("down"))

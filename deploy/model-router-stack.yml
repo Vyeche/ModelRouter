@@ -50,7 +50,11 @@ services:
           git -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=60 --git-dir="$$REPO" \
             fetch -q --depth 1 --no-tags "$$MR_REPO_URL" "$$MR_REPO_REF" \
             && sha=$$(git --git-dir="$$REPO" rev-parse --verify 'FETCH_HEAD^{commit}' 2>/dev/null)
-          if [ -z "$$sha" ]; then echo "SYNC ERROR: can't fetch $$MR_REPO_REF from MR_REPO_URL"; sleep 120; continue; fi
+          if [ -z "$$sha" ]; then
+            echo "SYNC ERROR: can't fetch $$MR_REPO_REF from MR_REPO_URL"
+            rm -rf "$$REPO"      # a fetch cut short (a restart) leaves a lock that would stop every later one
+            sleep 120; continue
+          fi
           # .deployed-all, not the old one-file sync's .deployed: the first pass after the change copies everything.
           if [ -n "$$sha" ] && [ "$$sha" != "$$(cat /code/.deployed-all 2>/dev/null)" ]; then
             rm -rf /code/.new /code/.new.tar && mkdir /code/.new

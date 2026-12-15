@@ -53,6 +53,24 @@ class LastHour(unittest.TestCase):
         for gone in (job("x", 4000, 3601), job("x", 100, 50, started=None), {"status": "waiting"}):
             self.assertEqual(dashboard._hour([gone], NOW)["jobs"], 0)
 
+    def test_a_failure_too_short_to_measure_still_gets_a_bar(self):
+        h = dashboard._hour([job("x", 100.04, 100, status="failed")], NOW)
+        self.assertEqual((h["failed"], h["bins"][58]), ([58], .1))
+
+    def test_nothing_is_ready_while_it_gets_no_jobs(self):
+        here, there = dict(LM, id="here", base_url="http://127.0.0.1:1234/v1"), dict(LM, base_url="http://192.168.1.50:1234/v1")
+        off = "Takes no jobs: This PC is off"
+        t = tabs(have=ALL, provs=[here, there], st={"server": "strata"}, settings={"pc": False})
+        self.assertEqual([t[k]["state"] for k in ("strata", "prov:here", "prov:lm")], [off, off, "Ready"])
+        self.assertEqual(tabs(have=ALL, st={"server": "lemonade"}, settings={"pc": False})["lemonade"]["state"], off)
+        self.assertEqual(tabs(have=ALL, st={"server": "strata"}, settings={"pc": True})["strata"]["state"], "Ready")
+        t = tabs(cloud=True, cloud_out="Every model sitting out")["cloud"]
+        self.assertEqual((t["light"], t["state"]), ("down", "Every model sitting out"))
+        self.assertEqual(tabs(cloud=True)["cloud"]["state"], "Ready")
+        for order, skips, says in ((["a", "b"], {"a": 1}, None), (["a"], {"a": 1}, "Every model sitting out"), ([], {}, "No model switched on")):
+            with mock.patch.object(bq, "cloud_models", return_value=order), mock.patch.object(bq, "cloud_skips", return_value=skips):
+                self.assertEqual(dashboard.cloud_out({}), says)
+
     def test_a_running_job_counts_up_to_now_and_a_failed_one_marks_its_minute(self):
         h = dashboard._hour([job("x", 90), job("x", 1830, 1810, status="failed")], NOW)
         self.assertEqual((h["bins"][59], h["bins"][58], h["failed"]), (60.0, 30.0, [29]))

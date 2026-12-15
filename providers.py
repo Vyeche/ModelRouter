@@ -360,6 +360,7 @@ class NotNow(Exception):
 
 
 CHAT_MAX_BYTES = 4 << 20
+NOT_WEB = "what answers there isn't a model server: check the address and the port"
 
 
 class Refused(RuntimeError):
@@ -399,7 +400,7 @@ def _own_models(p, timeout):
             d = json.loads(r.read(1 << 20))
     except urllib.error.HTTPError:
         return {}
-    except (urllib.error.URLError, TimeoutError, OSError):
+    except (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException):
         return None
     except ValueError:
         return {}
@@ -532,6 +533,10 @@ def chat(p, model, messages, max_tokens, timeout=900, think=None, on_progress=No
                      else "no answer in time" if "timed out" in str(r) else "can't reach it") from None
     except (TimeoutError, OSError):
         raise NotNow("no answer in time") from None
+    except http.client.IncompleteRead:
+        raise NotNow("its answer stopped part-way") from None
+    except http.client.HTTPException:
+        raise RuntimeError(NOT_WEB) from None
     if len(raw) > CHAT_MAX_BYTES:
         raise RuntimeError("its answer was over 4 MB")
     try:
@@ -602,6 +607,8 @@ def check(base_url, api_key=None, timeout=6):
                            else "no answer in time" if "timed out" in str(r) else "can't reach it")
     except (TimeoutError, OSError):
         return False, [], "no answer in time"
+    except http.client.HTTPException:
+        return False, [], NOT_WEB
     except ValueError:
         return False, [], "the answer wasn't JSON"
     items = d.get("data") if isinstance(d, dict) else None

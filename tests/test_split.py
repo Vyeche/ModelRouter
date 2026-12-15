@@ -191,8 +191,8 @@ class SplitJobs(unittest.TestCase):
         self.assertIsNone(self.lane(started, 9))
         self.assertEqual(self.bq.load(f"{9:012x}")["waiting_for"], "3 of 3 parts to finish")
 
-    def test_an_added_server_that_fails_is_skipped_by_the_whole_chain_only(self):
-        """Three failures of one added server among a split job's parts: every part skips it for good; another
+    def test_an_added_server_that_fails_rests_for_the_whole_chain_only(self):
+        """Three failures of one added server among a split job's parts: it rests for every part; another
         job keeps trying it."""
         bq = self.bq
         join = self.split(3)
@@ -202,7 +202,7 @@ class SplitJobs(unittest.TestCase):
             count, _ = bq.provider_failed(bq.load(pid), "lms", time.time() + 60)
         self.assertEqual(count, 3)
         for pid in (a, b, c, join["id"]):
-            self.assertEqual(bq.load(pid)["prov_down"]["lms"], bq.PROVIDER_GAVE_UP, pid)
+            self.assertAlmostEqual(bq.load(pid)["prov_down"]["lms"], time.time() + bq.PROVIDER_REST_S, delta=60, msg=pid)
         self.assertNotIn("prov_down", bq.load(other["id"]))                    # not global
         bq.provider_failed(bq.load(other["id"]), "box", time.time() + 60)
         self.assertNotIn("box", bq.load(a)["prov_down"])                      # nor the other way round
@@ -233,6 +233,26 @@ class SplitJobs(unittest.TestCase):
         bq.update(f"{2:012x}", cloud_ok=True, fits={})
         started, _ = self.one_pass()
         self.assertEqual(self.lane(started, 2), "nvidia")
+
+    def test_a_step_held_by_that_rule_says_so(self):
+        bq, first = self.bq, f"{1:012x}"
+        self.waiting(1, status="done", finished=time.time(), chain=first, ran_on={"server": "lemonade", "model": "gemma"})
+        self.waiting(2, task="reasoning", fits={"iq3s": False}, chain=first, continue_from=first)
+        started, _ = self.one_pass()
+        self.assertIsNone(self.lane(started, 2))
+        self.assertIn("an earlier step ran on Lemonade", bq.load(f"{2:012x}")["waiting_for"])
+        policy, strata = bq._policy(), {"server": "strata"}
+        note = lambda **kw: bq.chain_note(dict(bq.load(f"{2:012x}"), **kw), bq.all_jobs(), strata, policy)
+        lem = {"lemonade-gemma4-e4b-it-nothink": False}
+        self.assertEqual((note(fits=lem), note(fits={}), note(chain=None)), ("", "", ""))      # it can still run, or has no chain
+        bq.update(first, ran_on={"server": "strata", "model": "q"})
+        self.assertEqual(note(), "")
+        self.assertIn("an earlier step ran on Strata", note(fits=lem))
+        self.assertEqual(note(fits=lem, fallback={"iq3s": False}), "")
+        self.assertEqual(note(fits=dict(lem, iq3s=False)), "")
+        bq.update(first, ran_on={"server": "lemonade", "model": "gemma"})                       # it fits both, but no turn comes for it
+        self.assertIn("an earlier step ran on Lemonade", note(fits=dict(lem, iq3s=False)))
+        self.assertEqual(note(fits=lem, fallback={"iq3s": False}), "")
 
     def test_the_hub_sends_a_join_with_its_parts(self):
         import hub_lanes as hl

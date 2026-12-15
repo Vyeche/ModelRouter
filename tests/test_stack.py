@@ -143,6 +143,9 @@ class TheSyncScript(unittest.TestCase):
         self.assertEqual(sorted(os.listdir(self.code)), before)
         self.env["MR_REPO_REF"] = "good"                                    # a tag pins that release
         self.assertEqual(self.sync().strip(), "")                           # already what is deployed
+        open(os.path.join(self.t, "fetched.git", "shallow.lock"), "w").close()     # a restart cut a fetch short
+        self.assertIn("SYNC ERROR", self.sync())
+        self.assertEqual(self.sync().strip(), "")                           # the next pass starts afresh and works
         self.env["MR_REPO_URL"] = "file://" + os.path.join(self.t, "nowhere.git")
         self.assertIn("SYNC ERROR", self.sync())                            # out of reach: the code stays as it is
         self.assertEqual(sorted(os.listdir(self.code)), before)

@@ -79,8 +79,9 @@ KEEP_S = 24 * 3600
 KEEP_CHAIN_S = 7 * 24 * 3600   # jobs with a handoff note, or in a chain
 NOTE_TOKENS = 600
 CHAIN_ANSWER_CHARS = 8000      # the earlier answer, trimmed, that a follow-up job gets
-PROVIDER_TRIES = 3             # an added server that fails a job this many times is skipped for that job
-PROVIDER_GAVE_UP = 4102444800  # the "skipped for good" mark in a job's prov_down (year 2100)
+PROVIDER_TRIES = 3             # an added server that fails a job chain this many times rests for that chain
+PROVIDER_REST_S = 1800         # ...this long (a server that hangs holds a job 15 minutes a try), then it gets another try
+PROVIDER_GAVE_UP = 4102444800  # the "skipped for good" mark older versions left in prov_down (year 2100): no longer obeyed
 SPLIT_MAX = 5                  # parts one split job may have (#210): with its joining step, within MAX_OPEN
 SPLIT_PART_CHARS = 24000       # about 6,000 tokens: a part fits an added server's small window, with room to answer
 SPLIT_ANSWER_CHARS = 12000     # each part's answer, trimmed, that the joining step gets (a long list must fit whole)
@@ -106,6 +107,10 @@ DEFAULT_CLOUD = []                 # cloud models are set up per machine, in con
 
 class Retry(Exception):
     """Not now (server down, switching, busy, wrong model loaded): back to waiting."""
+
+
+class NotThere(Retry):
+    """An added server that was switched off, removed or barred meanwhile: it didn't fail the job, so no try counts."""
 
 
 class HandBack(RuntimeError):
@@ -1691,7 +1696,7 @@ def provider_for(job, provs, running, now, pc_busy, spare=True, skip=None):
 
     def free(p):
         return (p["id"] not in running and not (pc_busy and on_pc_lane(p))
-                and not (isinstance(down.get(p["id"]), (int, float)) and down[p["id"]] > now))
+                and not (isinstance(down.get(p["id"]), (int, float)) and now < down[p["id"]] < PROVIDER_GAVE_UP))
     picked = provider_pick(job, provs)
     if picked is not None:
         p, model = picked
@@ -2330,7 +2335,8 @@ def submit(prompt, who, think=False, yesno=False, files=(), images=(), max_token
                    + ("" if "cloud_ok" in str(e) else " Use a strong cloud model."))
         save(job)
         return job
-    if fits == {} and not images and task != "review" and no_scores():
+    if not fits and not images and not tools and task != "review" and no_scores():
+        fits = {}                     # None (a kind of job it couldn't tell, such as one with a file) is the same here
         job["no_scores"] = True       # nothing to choose by: whatever model is loaded, or an added server, takes it
         why += "; no model scores here, so any loaded model may take it"
     if tools:
@@ -2360,7 +2366,7 @@ def submit(prompt, who, think=False, yesno=False, files=(), images=(), max_token
                                               or os.environ.get("MODEL_ROUTER_HUB", "").strip().lower() == "on"))
     stuck = _nowhere_to_run(job, provs, qs, policy, cloud)
     if stuck:
-        first = (f"nothing set up here can run this {task} job" if job.get("no_scores") or cloud_ok else
+        first = (f"nothing set up here can run this {task or 'text'} job" if job.get("no_scores") or cloud_ok else
                  f"no lab-tested local model fits this {task} job")
         job.update(status="failed", finished=time.time(),
                    error=first + (f" ({ctx} tokens)" if ctx else "") + "; " + stuck)
@@ -2602,18 +2608,37 @@ def chain_pc(job, jobs=None):
     return None
 
 
-def provider_failed(job, pid, pause):
+def chain_note(job, jobs, state, policy):
+    """Said on a waiting job that only the other one of Strata and Lemonade could take: its chain keeps to the one it
+    used first (chain_pc), so without this it would look as if that server were idle for no reason."""
+    if not (job.get("chain") or job.get("split_of")) or job.get("tools") or job.get("fits") == {}:
+        return ""
+    used = chain_pc(job, jobs)
+    keys = [*(job.get("fits") or {}), *(job.get("fallback") or {})]
+    where = lambda ks: {(policy["models"].get(k) or {}).get("server") for k in ks}
+    can = where(keys) if keys else {state.get("server")}
+    # Lemonade comes up only for jobs that fit nothing else (lemonade_plan), so a job that fits both waits here too.
+    comes = used == "strata" or state.get("server") == used or where(job.get("fits") or {}) == {"lemonade"}
+    if not used or (used in can and comes) or not can & set(PC_SERVERS):
+        return ""
+    return (f" (an earlier step ran on {used.capitalize()}, and a chain never uses both Strata and Lemonade: to use the "
+            "other one, cancel this and send it again as a job of its own)")
+
+
+def provider_failed(job, pid, pause, counts=True):
     """An added server didn't answer the job: note it on every open job of its chain, each job pausing that server
-    until pause, and for good after PROVIDER_TRIES failures in the chain. Returns (failures, the pause given)."""
+    until pause, or for PROVIDER_REST_S from the chain's PROVIDER_TRIES-th failure on. Never for good: it may be the
+    only server that can take the job. counts False: it was only switched off, so it pauses and no failure is noted.
+    Returns (failures, the pause given)."""
     key = chain_key(job)
     mates = [job] + [j for j in all_jobs() if j.get("id") != job.get("id") and j.get("status") in OPEN
                      and chain_key(j) == key]
-    count = 1 + max(int((m.get("prov_fails") or {}).get(pid) or 0) for m in mates)
-    value = PROVIDER_GAVE_UP if count >= PROVIDER_TRIES else pause
+    count = int(counts) + max(int((m.get("prov_fails") or {}).get(pid) or 0) for m in mates)
+    value = max(pause, time.time() + PROVIDER_REST_S) if counts and count >= PROVIDER_TRIES else pause
     for m in mates:
         fails = dict(m.get("prov_fails") or {}, **{pid: count})
         down = {k: v for k, v in (m.get("prov_down") or {}).items() if isinstance(v, (int, float))
-                and (v > time.time() or v >= PROVIDER_GAVE_UP)}
+                and time.time() < v < PROVIDER_GAVE_UP}
         down[pid] = max(value, down.get(pid, 0))
         update(m["id"], prov_fails=fails, prov_down=down)
     return count, value
@@ -2831,6 +2856,12 @@ def dispatch(pc=None):
             if plan:
                 local = pc.start_turn(plan)
                 busy_local = True
+
+        def could_stay(job):
+            """No scores and a kind of job the queue couldn't tell (one with a file, say): a model here may take it, so
+            it waits the cloud's usual time first. Only while something here is up."""
+            return (any_model(job) and not job.get("task") and
+                    (bool(state.get("server") and not rep.get("no_gate")) or bool(nas_loaded) or provider_could_take(job, provs, qs["spare"])))
         taken = set(getattr(local, "jobs", None) or ())     # a hub turn holds its jobs now: not on another lane too
         for job in waiting:
             if job["id"] in taken:
@@ -2923,7 +2954,7 @@ def dispatch(pc=None):
             if job.get("cloud_ok") and not job.get("images") and not job.get("tools") and not job.get("cloud_given_up") \
                     and cloud_busy < cloud_cap(qs) and (cloud_room is None or cloud_room > 0) \
                     and job.get("cloud_not_before", 0) <= now and (
-                    job.get("fits") == {} or job.get("local_all_off") or now - job.get("created", now) >= qs["cloud_after"]
+                    (job.get("fits") == {} and not could_stay(job)) or job.get("local_all_off") or now - job.get("created", now) >= qs["cloud_after"]
                     or spill_ready(job, waiting, qs, now) or skip_pc) \
                     and cloud_models(job.get("task"), policy, qs, job):
                 cloud.append(pc.start(job["id"], "nvidia"))          # omp and the cloud keys live on the PC
@@ -2931,6 +2962,7 @@ def dispatch(pc=None):
                 cloud_room = None if cloud_room is None else cloud_room - 1
                 continue
             wf = waiting_for(job, policy, qs, short, provs)
+            wf += chain_note(job, jobs, state, policy)
             if wf != job.get("waiting_for"):
                 update(job["id"], waiting_for=wf)
         time.sleep(POLL_S)
@@ -3450,10 +3482,10 @@ def run_provider(job, pid, model):
     picked when it started, text only. Re-checks just before sending that the provider still takes jobs and lists
     that model: never a load or a switch, never a review, tools or images."""
     if not queue_settings().get("spare"):
-        raise Retry(SPARE_OFF)                    # switched off since the job was handed over
+        raise NotThere(SPARE_OFF)                    # switched off since the job was handed over
     p = next((x for x in _all_providers() if x["id"] == pid), None)
     if not p or not provider_ready(p, model):
-        raise Retry("that added server is gone, switched off or no longer lists " + model)
+        raise NotThere("that added server is gone, switched off or no longer lists " + model)
     if not provider_job_ok(job):
         raise RuntimeError("this job can't go to an added server")      # never: provider_for prevents it
     said = None
@@ -4311,13 +4343,14 @@ def _run(job_id, where, model_id, think, inside_turn=None):
         # An added server that isn't answering pauses only its own lane: this PC and the Ollama box may still take it.
         if where == "provider" and _GIVEN is None:
             # Only that server pauses: the job's other ones may take it at once. After PROVIDER_TRIES failures in
-            # the job's chain it is skipped for the whole chain for good, so a server that is off never keeps it
-            # waiting. Counted per chain only: other jobs still try that server.
+            # the job's chain it rests for the whole chain, so a server that is off doesn't keep it from the others,
+            # and the only server a job has gets it once it is back. Counted per chain: other jobs still try it.
             pid = str(model_id).split("/", 1)[0]
-            count, value = provider_failed(load(job_id), pid, pause)
+            rest = not isinstance(e, NotThere)
+            count, _ = provider_failed(load(job_id), pid, pause, counts=rest)
             update(job_id, status="waiting", retries=n, pid=None, ran_on=None, provider_not_before=pause,
-                   last_retry=(str(e)[:250] + (f"; it failed {count} times in this job chain, so the chain skips it now"
-                                                if value >= PROVIDER_GAVE_UP else "")))
+                   last_retry=(str(e)[:250] + (f"; it failed {count} times in this job chain, so it is tried again in "
+                                                f"{PROVIDER_REST_S // 60} minutes" if rest and count >= PROVIDER_TRIES else "")))
         else:
             update(job_id, status="waiting", retries=n, pid=None, last_retry=str(e)[:300], ran_on=None,
                    **({"provider_not_before": pause} if where == "provider" else {"not_before": pause}))
