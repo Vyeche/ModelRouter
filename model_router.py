@@ -27,8 +27,10 @@ import shutil
 import sys
 import time
 import urllib.request
-
 HERE = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, HERE)
+from version import BUILD, VERSION, VERSION_ID, VERSION_TEXT
+
 # Machine-specific settings (addresses, paths) live outside the repo, in this file; see config.example.json.
 CONFIG_PATH = os.environ.get("MODEL_ROUTER_CONFIG") or os.path.expanduser("~/.config/model-router/config.json")
 
@@ -1233,6 +1235,7 @@ def main(argv=None):
         import batch_queue
         return batch_queue.main(argv[1:])
     ap = argparse.ArgumentParser(description="Advise which local model suits a task (v1: advice only).")
+    ap.add_argument("--version", action="version", version=VERSION_TEXT)
     sub = ap.add_subparsers(dest="cmd", required=True)
     for name in ("advise", "hint"):
         p = sub.add_parser(name)
@@ -1284,9 +1287,10 @@ def main(argv=None):
     if a.cmd == "status":
         st = live_state()
         st["lab_key"] = loaded_key(st["model_id"], load_json(POLICY))
+        st.update(version=VERSION, build=BUILD)
         print(json.dumps(st) if a.json else
               f"{st['model_id'] or 'nothing loaded'} ({st['server'] or '-'}), lab key {st['lab_key'] or '-'}; "
-              f"busy {st['busy']}; {st['detail']}")
+              f"busy {st['busy']}; {st['detail']}; {VERSION_TEXT}")
         return 0
     if a.cmd == "table":
         lab, policy = load_lab(), load_json(POLICY)

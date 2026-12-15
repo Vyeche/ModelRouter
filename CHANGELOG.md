@@ -2,6 +2,10 @@
 
 ## Next
 
+### New
+- **Release and build details:** the CLI, MCP handshake, and service health checks report the version and build to
+  make it easier to compare installations while debugging.
+
 ### Fixed
 - **The page no longer jumps while it loads.** The switches and the page under them stay out of sight until the
   first answer arrives, instead of being seen moving into place.

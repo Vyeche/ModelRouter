@@ -1198,7 +1198,7 @@ def state():
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "model-router-dashboard"
+    server_version = f"model-router-dashboard/{mr.VERSION_ID}"
 
     def log_message(self, format, *args):  # noqa: A002 (quiet: no access log)
         pass

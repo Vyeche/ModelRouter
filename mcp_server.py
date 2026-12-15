@@ -36,7 +36,7 @@ import batch_queue as bq  # noqa: E402
 import model_router as mr  # noqa: E402
 
 SERVER_NAME = "model-router"
-SERVER_VERSION = "0.3.0"
+SERVER_VERSION = mr.VERSION_ID
 SUPPORTED_PROTOCOLS = ("2025-06-18", "2025-03-26", "2024-11-05")
 PREFERRED_PROTOCOL = "2025-06-18"
 

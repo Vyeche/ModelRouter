@@ -156,7 +156,8 @@ class FrontDoor(unittest.TestCase):
             NO_PROXY.open(req, timeout=5)
         self.assertEqual(e.exception.code, 405)
         with NO_PROXY.open(self.base + "/health", timeout=5) as r:
-            self.assertEqual(json.loads(r.read()), {"ok": True, "worker": True})
+            self.assertEqual(json.loads(r.read()), {"ok": True, "worker": True,
+                                                     "version": "0.2.0", "build": 1})
 
     def test_initialize_and_tools_list_come_from_this_pc(self):
         st, ctype, body = self.post({"jsonrpc": "2.0", "id": 1, "method": "initialize",
@@ -164,6 +165,7 @@ class FrontDoor(unittest.TestCase):
         self.assertEqual((st, ctype), (200, "application/json"))
         res = json.loads(body)["result"]
         self.assertEqual(res["serverInfo"]["name"], "model-router")
+        self.assertEqual(res["serverInfo"]["version"], "0.2.0+build.1")
         self.assertEqual(res["protocolVersion"], "2025-06-18")
         tools = json.loads(self.post({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})[2])["result"]["tools"]
         submit = next(t for t in tools if t["name"] == "submit")

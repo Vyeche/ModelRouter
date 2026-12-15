@@ -18,6 +18,13 @@ model only for jobs that allow it.
 GET requests. The queue runs jobs on the model that is loaded, with one built-in exception: a short, batched Lemonade
 turn that always puts your Strata model back (see below).
 
+## Version and build
+
+ModelRouter reports `RELEASE.FEATURE.BUG` plus a separate build number. `version.py` is the source of truth. The
+current version, `0.2.0` build `1`, appears as `ModelRouter 0.2.0 (build 1)` or `0.2.0+build.1`. Run
+`model-router --version` or `model-router status --json`; the MCP handshake and service health checks report the same
+version and build. See [the release guide](docs/RELEASING.md) for the numbering rules and update steps.
+
 ![A tour of the ModelRouter dashboard on demo data, with a short caption for each part. The Queue page has a tab and a status light for each server, this PC's readings and the limits in one row. A new job slides in and others finish. The Servers page shows this PC's last hour as charts and a card for each server; a red diamond marks one that stopped answering. Last, the Queue page on a phone.](docs/images/tour.gif)
 
 [![Watch the one-minute tour of version 0.2.0 on YouTube: the ModelRouter dashboard on demo data, zooming into each part, with its sounds](https://img.youtube.com/vi/R9wsMvkLUjA/maxresdefault.jpg)](https://youtu.be/R9wsMvkLUjA)
@@ -777,6 +784,7 @@ The [wiki](../../wiki) has the how-to pages, for you and for the AI agents that 
 - [Dashboard](../../wiki/Dashboard): URLs, sign-in, service commands, what it shows.
 - [Hub and Other Machines](../../wiki/Hub-and-Other-Machines): the front door and the hub on a home server, other machines
   lending their servers, and the home server datasets as tested on TrueNAS.
+- [Releasing](../../wiki/Releasing): version numbers, build increments, and the release steps.
 - [Troubleshooting](../../wiki/Troubleshooting): symptoms and what to check.
 
 In the repo: [docs/REMOTE.md](docs/REMOTE.md) (using the queue from other machines),
