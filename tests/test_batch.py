@@ -1162,9 +1162,14 @@ class BatchUnits(unittest.TestCase):
             r = bq.submit("Please do a code review of this diff.", "unit", task="code")
             self.assertEqual(r["status"], "refused")            # nor by calling them something else
             # With cloud_ok a review goes to the cloud and nowhere else, so it shows in the queue.
-            for r in (bq.submit("Please do a code review of this diff.", "unit", cloud_ok=True),
-                      bq.submit("x", "unit", task="review", cloud_ok=True)):
-                self.assertEqual((r["status"], r["task"], r["fits"]), ("waiting", "review", {}))
+            with mock.patch.object(bq, "_cloud_possible", return_value=True):
+                for r in (bq.submit("Please do a code review of this diff.", "unit", cloud_ok=True),
+                          bq.submit("x", "unit", task="review", cloud_ok=True)):
+                    self.assertEqual((r["status"], r["task"], r["fits"]), ("waiting", "review", {}))
+            # ... and without any cloud model set up it says so at once, instead of waiting for nothing.
+            r = bq.submit("x", "unit", task="review", cloud_ok=True)
+            self.assertEqual(r["status"], "failed")
+            self.assertIn("no cloud model is set up", r["error"])
             self.assertEqual(bq.cloud_models("review", bq._policy()), [])     # none in the repo: set up in config.json
             with self.assertRaises(ValueError):
                 bq.submit("Please do a code review of this diff.", "unit", cloud_ok=True, tools="web")
@@ -1762,7 +1767,8 @@ class Dashboard(unittest.TestCase):
             os.remove(bq._path(jid))
         mt = lambda b: self.req("POST", "/api/settings", json.dumps(dict(b, action="maintenance")), ok)   # Strata (#206)
         state = lambda: json.loads(self.req("GET", "/api/state", headers=jar)[3])["maintenance"]
-        with mock.patch.object(bq, "ensure_dispatcher", lambda *a, **k: None):
+        with mock.patch.object(bq, "ensure_dispatcher", lambda *a, **k: None), \
+                mock.patch.object(bq.mr, "strata_here", return_value=True):   # only with Strata is there maintenance to show
             self.assertIs(state(), False)
             self.assertEqual(mt({"on": True, "minutes": True})[0], 400)
             self.assertEqual(mt({"on": True, "reason": "benchmark", "minutes": 60})[0], 200)
@@ -2388,6 +2394,10 @@ class StatsLedger(unittest.TestCase):
 
     def test_a_combined_job_is_a_draft_and_a_check_by_a_different_model(self):
         import batch_queue as bq, mcp_server
+        for name, v in (("_cloud_possible", True), ("set_up_here", dict.fromkeys(("gate", "strata", "lemonade", "ollama"), False))):
+            p = mock.patch.object(bq, name, return_value=v)
+            p.start()
+            self.addCleanup(p.stop)
         check = bq.submit("Explain how the backup rotation works.", who="combo", description="Explain rotation",
                           cloud_ok=True, combine=True)
         draft = bq.load(check["other_than"])

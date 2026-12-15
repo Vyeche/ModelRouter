@@ -79,19 +79,29 @@ def kind_of(url):
     return "cloud"
 
 
+def _loop(host):
+    return host == "localhost" or host.strip("[]") == "::1" or host.startswith("127.")
+
+
+def same_address(a, b):
+    """Whether two server addresses are the same one (every name of this PC counts as the same host)."""
+    (ah, ap), (bh, bp) = _host_port(a), _host_port(b)
+    return ap == bp and (ah == bh or (_loop(ah) and _loop(bh)))
+
+
 def _builtin_clash(url):
     """Why a provider at this address would stand in for a built-in server, else None."""
     host, port = _host_port(url)
-    loop = host == "localhost" or (host.replace("[", "").replace("]", "") in ("::1",) or host.startswith("127."))
-    if loop and port in STRATA_PORTS:
+    # 8080 is also llama.cpp's usual port: Strata's only where there is a sign of Strata.
+    if _loop(host) and port in STRATA_PORTS and (port == 8160 or mr.strata_here()):
         return "that is Strata's address: Strata is used only through strata-gate"
     box_set = bool(os.environ.get("OLLAMA_URL") or mr.config_str("ollama_url"))
     for name, other in (("Lemonade", mr.LEMONADE), ("the Ollama box", mr.OLLAMA)):
         if name == "the Ollama box" and not box_set:
             continue                   # no Ollama box set up: an Ollama on this PC may be added as a server
-        oh, op = _host_port(other)
-        o_loop = oh == "localhost" or oh.startswith("127.")
-        if port == op and (host == oh or (loop and o_loop)):
+        if name == "Lemonade" and not mr.gate_here():
+            continue                   # the queue's own Lemonade turns need strata-gate: without it, it's a server like any other
+        if same_address(url, other):
             return f"that is {name}'s address, already set up as a built-in server"
     return None
 

@@ -1086,6 +1086,12 @@ def local_view(job, policy, qs, lab=None, _cache=None, provs=None):
     return v
 
 
+def any_model(job):
+    """A job sent while there are no model scores to choose by: any loaded model may take it, unless someone named one
+    (a model on this PC, an added server or the cloud), which then is the only one."""
+    return bool(job.get("no_scores")) and not job.get("override")
+
+
 def runnable_here(job, state, policy, fallback=False):  # noqa: D401
     """Which local server can run this job now: ('strata'|'lemonade', model_id, think) or None."""
     server, model_id = state.get("server"), state.get("model_id")
@@ -1096,7 +1102,7 @@ def runnable_here(job, state, policy, fallback=False):  # noqa: D401
     if job.get("tools") and server != "strata":
         return None                        # tools jobs run on Strata only
     fits = job.get("fits")
-    if fits is None:                       # task unclear: any loaded model
+    if fits is None or any_model(job):      # task unclear, or no scores to choose by: any loaded model
         return server, model_id, bool(job.get("think"))
     key = mr.loaded_key(model_id, policy)
     if key in fits:
@@ -1221,6 +1227,96 @@ def _chain_ok(chain):
         isinstance(e, dict) and isinstance(e.get("model"), str) and isinstance(e.get("on"), bool)
         and (e.get("wait") is None or (not isinstance(e.get("wait"), bool) and e.get("wait") in CLOUD_WAITS))
         for e in chain)
+
+
+SEEN_KEEP_S = 30 * 86400      # a server that answered this lately is still "set up here" while it is off
+
+
+def _seen(name, up, now=None):
+    """Whether this server answered within SEEN_KEEP_S. up: it answers now (written down at most once a day)."""
+    path, now = os.path.join(jobs_dir(), "servers-seen.json"), now or time.time()
+    try:
+        with open(path) as f:
+            seen = json.load(f)
+        seen = seen if isinstance(seen, dict) else {}
+    except (OSError, ValueError):
+        seen = {}
+    last = seen.get(name) if isinstance(seen.get(name), (int, float)) else 0
+    if up and now - last > 86400:
+        with contextlib.suppress(OSError):
+            tmp = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"
+            with open(tmp, "w") as f:
+                json.dump(dict(seen, **{name: now}), f)
+            os.replace(tmp, path)
+    return bool(up) or now - last < SEEN_KEEP_S
+
+
+def set_up_here(state=None, ollama=None):
+    """Which built-in servers this PC has: {"strata", "lemonade", "ollama", "gate": bool}. None of them is needed, so
+    the page hides one that isn't here and no job waits for it. One counts as here when its address is set, its
+    program is installed, it answers now, or it answered in the last 30 days (so one that is only off still shows).
+    Lemonade counts only with strata-gate: the queue's own turns need it. Without it, Lemonade is added as a server.
+    state: mr.live_state(); ollama: the models the Ollama box has loaded, None when it doesn't answer."""
+    state = state or {}
+    have = lambda *names: any(shutil.which(n) for n in names)
+    gated = mr.gate_here()
+    return {
+        "gate": gated,
+        "strata": bool(_seen("strata", state.get("server") == "strata") or mr.strata_here()),
+        "lemonade": gated and bool(_seen("lemonade", state.get("server") == "lemonade" or state.get("lemonade") in ("loaded", "idle"))
+                         or os.environ.get("LEMONADE_URL") or mr.config_str("lemonade_url")
+                         or have("lemond", "lemonade", "lemonade-server")),
+        "ollama": bool(_seen("ollama", ollama is not None) or os.environ.get("OLLAMA_URL") or mr.config_str("ollama_url")),
+    }
+
+
+def _here_for(*names, ollama_on=False):
+    """set_up_here(), asking the servers themselves only when nothing else shows one of names is here."""
+    have = set_up_here()
+    if all(have[n] for n in names):
+        return have
+    return set_up_here(mr.live_state(timeout=2), mr.ollama_loaded(timeout=2) if ollama_on else None)
+
+
+def _cloud_possible(task, policy, qs):
+    """Whether the cloud chain for this kind of job has a model that could run here: switched off counts (it can be
+    switched on again), a backup that isn't installed doesn't."""
+    return any(backend_of(e["model"]) not in BACKENDS or backend_ready(backend_of(e["model"]))
+               for e in cloud_chain(task, policy, qs))
+
+
+def no_scores():
+    """True when there are no model scores at all (no scores file: they are optional)."""
+    try:
+        return not mr.load_lab().get("rows")
+    except (OSError, ValueError, AttributeError):
+        return False                  # a file that can't be read isn't "none": keep to the strict rules
+
+
+def _nowhere_to_run(job, provs, qs, policy, cloud):
+    """Why no server set up here could ever run this job, as what to do about it, or None when one could.
+    cloud: the sender allowed the cloud and a cloud model is set up."""
+    if cloud or provider_could_take(job, provs, qs["spare"]) or job.get("fits") or job.get("fits") is None:
+        return None
+    loose, here = bool(job.get("no_scores")), {}
+    if loose and os.environ.get("MODEL_ROUTER_HUB", "").strip().lower() == "on":
+        return None                   # the hub can't see what its machines have: the job waits for one that can take it
+    if loose:
+        box = ollama_settings(policy)["enabled"]
+        here = _here_for("strata", "lemonade", *(["ollama"] if box else []), ollama_on=box)
+        here["ollama"] = here["ollama"] and not job.get("think")          # that box never takes a thinking job
+        if here["gate"] or here["ollama"] and qs["spare"]:
+            return None
+    if provider_could_take(job, provs, True) or loose and here["ollama"]:
+        return "a server you have could take it: turn on Spare servers at the top of the queue page"
+    need = "Strata needs strata-gate, which isn't installed here; " if loose and here["strata"] else ""
+    if job.get("task") == "review":
+        return "reviews go only to the cloud, and no cloud model is set up (config.json \"cloud\", or the Settings page)"
+    if job.get("cloud_ok") and not job.get("images"):
+        return need + "no cloud model is set up either: add a server or a cloud model on the Settings page"
+    if job.get("images"):
+        return need + "added servers take text only, and images never go to the cloud"
+    return need + "add a server you run (Settings page, + Add a provider), or submit with cloud_ok to let a cloud model take it"
 
 
 def _settings_path():
@@ -1507,6 +1603,12 @@ def ollama_settings(policy, qs=None):
     o.setdefault("enabled", False)
     if os.environ.get("MODEL_ROUTER_OLLAMA") == "off":     # the tests set this: never send to the real Ollama box
         o["enabled"] = False
+    if o["enabled"] and not (os.environ.get("OLLAMA_URL") or mr.config_str("ollama_url")):
+        # Nobody set up an Ollama box, so this is only the usual address on this PC. Added there as a server, that
+        # Ollama is used (or switched off) as one: never two jobs at once on the same one.
+        with contextlib.suppress(Exception):
+            if any(prov.same_address(p["base_url"], o["url"]) for p in prov.providers()):
+                o["enabled"] = False
     o["paused"] = os.path.exists(os.path.join(os.path.dirname(jobs_dir()), "ollama-paused"))
     o["off"] = not (qs or queue_settings())["spare"]    # it is one of the spare servers: their switch turns it on and off
     return o
@@ -1518,6 +1620,9 @@ def runnable_on_ollama(job, loaded, policy, fallback=False):
     if not loaded or job.get("think") or job.get("tools") or job.get("helpers_off"):
         return None                   # helpers_off: a helper's draft failed its second look; a stronger model redoes it
     fits = job.get("fits")
+    if any_model(job):
+        room = mr.ollama_ctx(loaded[0])         # no scores to choose by: the model it has loaded, if the job fits it
+        return loaded[0] if not room or job_needs(job) <= room else None
     for name in loaded:
         key = mr.loaded_key(name, policy)
         if not key or policy["models"].get(key, {}).get("server") != "ollama" or key in (job.get("local_off") or ()):
@@ -1535,9 +1640,10 @@ PROVIDER_CHAIN_TASKS = ("default", "chat", "code")   # the local chains that lis
 
 
 def provider_job_ok(job):
-    """Whether an added server may ever take this job: chat or code, text only. Never a review, a tools job, a job in
-    a chain that used tools (what the tools read stays on this PC), images, or a job handed on to the cloud."""
-    return (job.get("task") in PROVIDER_TASKS and not job.get("tools") and not job.get("tool_groups")
+    """Whether an added server may ever take this job: chat or code, text only; without any model scores, every other
+    kind of text job too, since nothing says which model is better. Never a review, a tools job, a job in a chain that
+    used tools (what the tools read stays on this PC), images, or a job handed on to the cloud."""
+    return ((job.get("task") in PROVIDER_TASKS or bool(job.get("no_scores"))) and not job.get("tools") and not job.get("tool_groups")
             and not job.get("images") and not job.get("provider_skipped"))
 
 
@@ -1784,7 +1890,7 @@ def provider_room(job=None, provs=None, spare=None):
                      f"({room * 4:,} characters of prompt and files)")
         if job and not provider_fits(job, p, model):
             too_big.append(p["name"])
-    line = "Added servers take chat and code jobs. " + "; ".join(parts) + "."
+    line = f"Added servers take {'any text' if no_scores() else 'chat and code'} jobs. " + "; ".join(parts) + "."
     if too_big:
         line += (f" This job is about {job_needs(job):,} tokens: too big for {', '.join(too_big)}, so it waits for "
                  "another model. Split it into smaller jobs if you want it there.")
@@ -1939,6 +2045,8 @@ def waiting_for(job, policy, qs=None, short=False, provs=None):
     if job.get("tools"):
         what = "Strata (any model: tools jobs run only there)"
     elif fits is None:
+        what = "any loaded model"
+    elif any_model(job):
         what = "any loaded model"
     elif not fits:
         what = ("every local model that fits is switched off on the Settings page" if job.get("local_all_off")
@@ -2148,6 +2256,8 @@ def submit(prompt, who, think=False, yesno=False, files=(), images=(), max_token
             raise ValueError("a tools job stays on this PC (Strata): submit it without cloud_ok")
         if images or image_copies:
             raise ValueError("a tools job takes text files, not images")
+        if not _here_for("strata")["strata"]:
+            raise ValueError("a tools job runs only on Strata, which isn't set up here: send it without tools")
     if not prompt:
         raise ValueError("prompt is required")
     parent = None
@@ -2220,7 +2330,11 @@ def submit(prompt, who, think=False, yesno=False, files=(), images=(), max_token
                    + ("" if "cloud_ok" in str(e) else " Use a strong cloud model."))
         save(job)
         return job
+    if fits == {} and not images and task != "review" and no_scores():
+        job["no_scores"] = True       # nothing to choose by: whatever model is loaded, or an added server, takes it
+        why += "; no model scores here, so any loaded model may take it"
     if tools:
+        job.pop("no_scores", None)
         # The lab has no tool-use scores yet, so a tools job runs on whatever model Strata has loaded (fits None),
         # and only there (runnable_here, runnable_on_ollama and lemonade_plan all skip it).
         fits = None
@@ -2240,13 +2354,16 @@ def submit(prompt, who, think=False, yesno=False, files=(), images=(), max_token
         job.update(_model_change(job, str(model).strip(), False, policy, "its sender"))
         fits = job["fits"]
     provs = _all_providers()
-    if fits == {} and not (cloud_ok and not images) and not provider_could_take(job, provs, queue_settings()["spare"]):
+    qs = queue_settings()
+    # The hub's cloud jobs run on the PC, with the PC's own cloud models: only the PC knows whether it has any.
+    cloud = bool(cloud_ok and not images and (job.get("cloud_first") or _cloud_possible(task, policy, qs) or _GIVEN is not None
+                                              or os.environ.get("MODEL_ROUTER_HUB", "").strip().lower() == "on"))
+    stuck = _nowhere_to_run(job, provs, qs, policy, cloud)
+    if stuck:
+        first = (f"nothing set up here can run this {task} job" if job.get("no_scores") or cloud_ok else
+                 f"no lab-tested local model fits this {task} job")
         job.update(status="failed", finished=time.time(),
-                   error=f"no lab-tested local model fits this {task} job" + (f" ({ctx} tokens)" if ctx else "")
-                   + ("; a server you added could take it: turn on Spare servers at the top of the queue page"
-                      if provider_could_take(job, provs, True) else
-                      "; add a server you run (Servers page, + Add a server)"
-                      + ("" if cloud_ok else ", or submit with cloud_ok to let a cloud model take it")))
+                   error=first + (f" ({ctx} tokens)" if ctx else "") + "; " + stuck)
         save(job)
         return job
     if _check_of:
@@ -2589,13 +2706,14 @@ class LocalPC:
     def report(self, waiting):
         """Everything a pass reads from this PC, as plain data: Strata/Lemonade's state, strata-gate, memory
         pressure and the last Lemonade turn. With nothing waiting only the gate and the last turn are read."""
+        no_gate = False
         try:
             gate_busy = bool(gate().status().get("gate"))
         except NoGate:
-            gate_busy = False          # no strata-gate here (it's optional): nobody else's turn to wait for
+            no_gate, gate_busy = True, False          # no strata-gate here (it's optional): nobody else's turn to wait for
         except Exception:
             gate_busy = True           # installed but not answering: wait, as before
-        return {"state": mr.live_state(timeout=3) if waiting else {}, "gate_busy": gate_busy,
+        return {"state": mr.live_state(timeout=3) if waiting else {}, "gate_busy": gate_busy, "no_gate": no_gate,
                 "mem": mem_pressure() if waiting else None, "last_turn": last_turn()}
 
     def start(self, job_id, where, model_id="", think=False, ran_on=None):
@@ -2792,6 +2910,8 @@ def dispatch(pc=None):
                 here = runnable_here(job, state, policy, fallback=not hold_for_turn)
                 if here and here[0] in PC_SERVERS and chain_pc(job, jobs) not in (None, here[0]):
                     here = None              # its chain ran on the other one: Strata and Lemonade never mix in a chain
+                if here and job.get("no_scores") and rep.get("no_gate"):
+                    here = None              # Strata and Lemonade can't be asked without strata-gate: leave it to the others
                 if here and not same_as_draft(job, here[0], here[1], now):
                     local = pc.start(job["id"], here[0], here[1], here[2])
                     busy_local = True
@@ -4364,7 +4484,7 @@ def _model_change(job, model, allow_cloud, policy, by):
             raise ValueError("a tools job, and any job in a chain that used tools, stays on Strata")
         if job.get("images"):
             raise ValueError("images never go to an added server")
-        if job.get("task") not in PROVIDER_TASKS:
+        if job.get("task") not in PROVIDER_TASKS and not job.get("no_scores"):
             raise ValueError(f"an added server takes chat and code jobs only, not {job.get('task')}")
         ch.update(fits={}, override={"model": model, "where": "provider", "provider": pid, "by": by},
                   cloud_first=None, provider_not_before=0, provider_skipped=False)
@@ -4503,7 +4623,7 @@ def describe(job):
 
 
 def strata_now():
-    """One line: who holds a strata-gate turn now (batch jobs, AI Git Bot through strata-relay, switches), or ''."""
+    """One line: who holds a strata-gate turn now (batch jobs, other programs, switches), or ''."""
     try:
         st = gate().status()
     except Exception:
@@ -4734,7 +4854,7 @@ TURN_BUSY = "another Lemonade turn is running here"
 
 def lemonade_turn(key, wait=True):
     """One Lemonade turn, in its own process (the dispatcher waits for it like a local job). The rule
-    (2026-12-08): the queue may batch Lemonade work; AI Git Bot and other Strata callers wait on the gate meanwhile.
+    (2026-12-08): the queue may batch Lemonade work; other Strata callers wait on the gate meanwhile.
     Holds one strata-gate switch: stops Strata's model, starts lemond and loads the model, runs the jobs one at a
     time until max_s - restore_s, then always unloads, stops lemond and starts Strata's model again (in its own
     systemd scope). Before stopping Strata it writes lemonade-turn.json with the restore command, so if this
