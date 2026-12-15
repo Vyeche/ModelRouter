@@ -204,10 +204,13 @@ class SplitJobs(unittest.TestCase):
         bq.update(a, finished=time.time() - 30 * 86400)
         bq.cleanup()
         self.assertEqual(bq.load(a)["status"], "done")
-        # a model chosen for it on the dashboard goes with it; a part that is gone is said plainly, and nothing is left behind
+        # an old part goes with the next clean-up, so running the join again must say so, never send a join without it
         bq.update(new["id"], status="done", finished=time.time())
+        with self.assertRaisesRegex(ValueError, "no longer kept"):
+            bq.retry(new["id"])
+        self.assertFalse([j for j in bq.all_jobs() if j["status"] == "waiting" and j.get("split") == "join"])
+        # a model chosen for it on the dashboard goes with it; a part that is gone is said plainly, and nothing is left behind
         bq.update(c, status="failed")
-        os.remove(bq._path(a))
         before = len(bq.all_jobs())
         with self.assertRaisesRegex(ValueError, "no longer kept"):
             bq.set_model(new["id"], "")

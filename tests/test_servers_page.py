@@ -209,6 +209,27 @@ class LoadedModels(unittest.TestCase):
             dashboard._check_provider(dict(LM))
             self.assertEqual(dashboard._pstat, {})
 
+    def test_an_answer_that_comes_after_an_address_change_is_not_kept(self):
+        saved = [dict(LM)]
+
+        def check(p):                                            # it answers, and its address is changed before that is noted
+            dashboard._pstat[p["id"]] = {"ok": True}
+            saved[0] = dict(LM, base_url="http://192.168.1.51:1234/v1")
+        with mock.patch.object(dashboard, "_pstat", {}), mock.patch.object(dashboard, "_seen_up", {}), \
+                mock.patch.object(prov, "providers", lambda: [dict(p) for p in saved]), \
+                mock.patch.object(dashboard, "_check_provider", check), mock.patch.object(dashboard, "nas_state", return_value=None):
+            dashboard.look_at_servers()
+            self.assertEqual(dashboard._seen_up, {})
+
+    def test_a_new_ollama_address_starts_a_new_record(self):
+        with mock.patch.object(dashboard, "_seen_up", {"ollama": [(1, True)]}), \
+                mock.patch.object(dashboard, "_nas", {"t": 9, "v": ["m"], "ok": 9}), \
+                mock.patch.object(dashboard, "_builtin_url", lambda a: "http://192.168.1.50:11434"), \
+                mock.patch.object(prov, "set_builtin_url", lambda a, u: u), \
+                mock.patch.object(dashboard.bq, "record_setting"), mock.patch.object(dashboard.bq, "notify"):
+            dashboard.provider_action({"action": "ollama", "url": "http://192.168.1.51:11434"})
+            self.assertEqual((dashboard._seen_up, dashboard._nas), ({}, {"t": 0, "v": None, "ok": None}))
+
 
 if __name__ == "__main__":
     unittest.main()

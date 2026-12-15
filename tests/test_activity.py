@@ -140,9 +140,11 @@ class Tabs(unittest.TestCase):
 class ThePage(unittest.TestCase):
     def setUp(self):                  # no real server is asked, whatever this machine has
         idle = {"server": None, "model_id": None, "busy": None, "detail": "", "lemonade": "not checked"}
-        p = mock.patch.object(dashboard.mr, "live_state", lambda *a, **k: dict(idle))
-        p.start()
-        self.addCleanup(p.stop)
+        for where, name, stand_in in ((dashboard.mr, "live_state", lambda *a, **k: dict(idle)),
+                                      (dashboard, "strata_detail", lambda: None), (dashboard, "gate_state", lambda: None)):
+            p = mock.patch.object(where, name, stand_in)
+            p.start()
+            self.addCleanup(p.stop)
 
     def test_servers_other_machines_offer_count_as_spares_on_the_page(self):
         offer = [{"id": "lm@box", "name": "LM on box", "kind": "local", "on": True, "models": ["m"]},

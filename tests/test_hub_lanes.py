@@ -250,9 +250,9 @@ class HubLanes(unittest.TestCase):
                     if n.func.id == "update":
                         keys |= {k.arg for k in n.keywords if k.arg}
         self.assertGreater(len(seen), 50)
-        self.assertEqual(sorted(keys - {"pid"} - hl.RUN_FIELDS - hl.OWN_QUEUE_FIELDS), [])
+        self.assertEqual(sorted(keys - {"pid"} - hl.RUN_FIELDS - hl.OWN_QUEUE_FIELDS - hl.SAID_FIELDS), [])
         self.assertFalse(hl.OWN_QUEUE_FIELDS & hl.RUN_FIELDS)
-        self.assertEqual(sorted(hl.RUN_FIELDS - keys), ["fits", "no_scores", "override"])      # from _to_cloud(), passed as **
+        self.assertEqual(sorted(hl.RUN_FIELDS - keys), ["fallback", "fits", "guessed_chat", "no_scores", "override"])      # from _to_cloud(), passed as **
         self.assertLessEqual(set(self.bq._to_cloud({"override": {"where": "provider"}})), hl.RUN_FIELDS)
 
     # ------------------------------------------------------------- leases
@@ -783,8 +783,8 @@ class TheMachineEnd(unittest.TestCase):
         pc = hl.RemotePC(MACHINE, link)
         pc.start(j["id"], "provider", "lm/small", False, ran_on={"server": "provider", "provider": "lm@box", "model": "small"})
         a = link.sent[0]["attempt"]
-        link.inbox += [{"attempt": a, "msg": {"update": {"id": j["id"], "status": "waiting", "ran_on": None, "retries": 1,
-                                                         "provider_not_before": time.time() + 30}}}, {"attempt": a, "end": 0}]
+        said = {"id": j["id"], "status": "waiting", "ran_on": None, "retries": 1, "provider_not_before": time.time() + 30}
+        link.inbox += [{"attempt": a, "msg": {"update": dict(said, provider_down=False)}}, {"attempt": a, "end": 0}]
         pc.report(True)
         j = bq.load(j["id"])
         self.assertEqual((j["status"], j["prov_fails"], list(j["prov_down"])), ("waiting", {"lm@box": 0}, ["lm@box"]))
@@ -792,6 +792,15 @@ class TheMachineEnd(unittest.TestCase):
         ask = lambda now: bq.provider_for(dict(j, created=0), [server], set(), now, False, True)
         self.assertIsNone(ask(time.time()))
         self.assertEqual(ask(time.time() + 60), ("lm@box", "small"))
+        for n in range(1, bq.PROVIDER_TRIES + 1):                    # it was only switched off; now it really fails
+            pc.start(j["id"], "provider", "lm/small", False, ran_on={"server": "provider", "provider": "lm@box", "model": "small"})
+            a = link.sent[-1]["attempt"]
+            link.inbox += [{"attempt": a, "msg": {"update": dict(said, provider_down=True)}}, {"attempt": a, "end": 0}]
+            pc.report(True)
+            self.assertEqual(bq.load(j["id"])["prov_fails"], {"lm@box": n})
+        j = bq.load(j["id"])
+        self.assertNotIn("provider_down", j)
+        self.assertAlmostEqual(j["prov_down"]["lm@box"], time.time() + bq.PROVIDER_REST_S, delta=60)
 
     def test_a_turned_down_turn_isnt_planned_again(self):
         bq = self.bq

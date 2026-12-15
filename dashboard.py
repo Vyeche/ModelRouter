@@ -107,6 +107,12 @@ PROVIDER_CHECK_S = 60
 ASK_LOADED_S = 3600            # a server that doesn't say what it has loaded is asked again this much later
 
 
+def _same_address(p):
+    """Whether this server is still saved at the address it was asked at. Read under the lock its record is written
+    under: a save comes first and clears the record after, so an old answer never ends up in the new one."""
+    return next((x["base_url"] for x in prov.providers() if x["id"] == p["id"]), p["base_url"]) == p["base_url"]
+
+
 def _check_provider(p):
     ok, ids, why = prov.check(p["base_url"], p.get("api_key"), 5)
     old, now = _pstat.get(p["id"]) or {}, time.time()
@@ -115,10 +121,9 @@ def _check_provider(p):
         loaded = prov.loaded_models(p)
         silent = now if loaded is None else 0         # False: it couldn't be asked just now, so ask again next time
         loaded = None if loaded is False else loaded
-    saved = next((x for x in prov.providers() if x["id"] == p["id"]), p)
     with _pstat_lock:
-        if saved["base_url"] != p["base_url"]:
-            return                                    # its address was changed meanwhile: this says nothing about the new one
+        if not _same_address(p):
+            return                                    # changed meanwhile: this says nothing about the new one
         now = time.time()
         _pstat[p["id"]] = {"ok": ok, "why": why, "models": ids, "when": now, "loaded": loaded, "silent": silent,
                            "ok_when": now if ok else (_pstat.get(p["id"]) or {}).get("ok_when")}
@@ -149,23 +154,25 @@ def look_at_pc(now=None):
 def look_at_servers(now=None):
     """Ask each added server that is switched on, and the Ollama box, whether it answers. Reads only, loads nothing.
     Several at a time, each noted when it answers: a slow one holds up neither the others nor their times."""
-    def note(key, ok):
+    def note(key, ok, still=lambda: True):
         if ok is not None:
             with _seen_lock:
-                _seen_up.setdefault(key, collections.deque(maxlen=40)).append((now or time.time(), bool(ok)))
+                if still():
+                    _seen_up.setdefault(key, collections.deque(maxlen=40)).append((now or time.time(), bool(ok)))
 
     def ask(p):
         _safe(lambda: _check_provider(p), None)
         with _pstat_lock:
             ok = (_pstat.get(p["id"]) or {}).get("ok")
-        note("prov:" + p["id"], ok)
+        note("prov:" + p["id"], ok, lambda: _same_address(p))
     on = [p for p in prov.providers() if p.get("on") and prov.kind_of(p["base_url"]) == "local"]
+    box = mr.OLLAMA
     nas = nas_state(bq._policy())
     with _seen_lock:                                    # switched off or removed: an old record would say nothing true
         for key in set(_seen_up) - {"prov:" + p["id"] for p in on} - ({"ollama"} if nas else set()):
             del _seen_up[key]
     if nas:
-        note("ollama", nas.get("loaded") is not None)
+        note("ollama", nas.get("loaded") is not None, lambda: mr.OLLAMA == box)
     with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
         list(pool.map(ask, on))
 
@@ -316,6 +323,11 @@ def provider_action(body):
         name = {"ollama": "Ollama box", "lemonade": "Lemonade", "strata": "Strata"}[a]
         if (before or "") != (url or ""):
             bq.record_setting(name + "'s address", "address", a, before or None, url or None)
+            if a == "ollama":
+                mr.refresh_config()
+                _nas.update(t=0, v=None, ok=None)           # what is known is about the old address
+                with _seen_lock:
+                    _seen_up.pop("ollama", None)
         bq.notify("changed", name, (f"Address changed to {urllib.parse.urlsplit(url).netloc}" if url
                                     else "Address back to the default") + " on the Settings page")
         return {"ok": True}
