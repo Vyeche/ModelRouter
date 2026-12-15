@@ -2615,8 +2615,11 @@ def chain_note(job, jobs, state, policy):
         return ""
     used = chain_pc(job, jobs)
     keys = [*(job.get("fits") or {}), *(job.get("fallback") or {})]
-    can = {(policy["models"].get(k) or {}).get("server") for k in keys} if keys else {state.get("server")}
-    if not used or used in can or not can & set(PC_SERVERS):
+    where = lambda ks: {(policy["models"].get(k) or {}).get("server") for k in ks}
+    can = where(keys) if keys else {state.get("server")}
+    # Lemonade comes up only for jobs that fit nothing else (lemonade_plan), so a job that fits both waits here too.
+    comes = used == "strata" or state.get("server") == used or where(job.get("fits") or {}) == {"lemonade"}
+    if not used or (used in can and comes) or not can & set(PC_SERVERS):
         return ""
     return (f" (an earlier step ran on {used.capitalize()}, and a chain never uses both Strata and Lemonade: to use the "
             "other one, cancel this and send it again as a job of its own)")
@@ -2853,6 +2856,12 @@ def dispatch(pc=None):
             if plan:
                 local = pc.start_turn(plan)
                 busy_local = True
+
+        def could_stay(job):
+            """No scores and a kind of job the queue couldn't tell (one with a file, say): a model here may take it, so
+            it waits the cloud's usual time first. Only while something here is up."""
+            return (any_model(job) and not job.get("task") and
+                    (bool(state.get("server") and not rep.get("no_gate")) or bool(nas_loaded) or provider_could_take(job, provs, qs["spare"])))
         taken = set(getattr(local, "jobs", None) or ())     # a hub turn holds its jobs now: not on another lane too
         for job in waiting:
             if job["id"] in taken:
@@ -2945,7 +2954,7 @@ def dispatch(pc=None):
             if job.get("cloud_ok") and not job.get("images") and not job.get("tools") and not job.get("cloud_given_up") \
                     and cloud_busy < cloud_cap(qs) and (cloud_room is None or cloud_room > 0) \
                     and job.get("cloud_not_before", 0) <= now and (
-                    job.get("fits") == {} or job.get("local_all_off") or now - job.get("created", now) >= qs["cloud_after"]
+                    (job.get("fits") == {} and not could_stay(job)) or job.get("local_all_off") or now - job.get("created", now) >= qs["cloud_after"]
                     or spill_ready(job, waiting, qs, now) or skip_pc) \
                     and cloud_models(job.get("task"), policy, qs, job):
                 cloud.append(pc.start(job["id"], "nvidia"))          # omp and the cloud keys live on the PC

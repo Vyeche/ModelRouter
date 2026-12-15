@@ -249,6 +249,10 @@ class SplitJobs(unittest.TestCase):
         self.assertEqual(note(), "")
         self.assertIn("an earlier step ran on Strata", note(fits=lem))
         self.assertEqual(note(fits=lem, fallback={"iq3s": False}), "")
+        self.assertEqual(note(fits=dict(lem, iq3s=False)), "")
+        bq.update(first, ran_on={"server": "lemonade", "model": "gemma"})                       # it fits both, but no turn comes for it
+        self.assertIn("an earlier step ran on Lemonade", note(fits=dict(lem, iq3s=False)))
+        self.assertEqual(note(fits=lem, fallback={"iq3s": False}), "")
 
     def test_the_hub_sends_a_join_with_its_parts(self):
         import hub_lanes as hl

@@ -926,7 +926,7 @@ def activity(jobs, st, have, providers, nas, settings, gate=None, maint=None, cl
 
 def cloud_out(policy):
     """Why no cloud model can take a job now, for its light, or None when one can."""
-    order, skips = bq.cloud_models(None, policy), bq.cloud_skips()
+    order, skips = {m for t in bq.CHAIN_TASKS for m in bq.cloud_models(t, policy)}, bq.cloud_skips()      # any kind of job
     return None if any(m not in skips for m in order) else "Every model sitting out" if order else "No model switched on"
 
 

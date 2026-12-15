@@ -97,6 +97,19 @@ class DispatchRouting(unittest.TestCase):
 
     # ------------------------------------------------------------------ this PC
 
+    def test_a_file_job_without_scores_waits_for_a_model_here_before_the_cloud(self):
+        bq = self.bq
+        with mock.patch.object(bq, "no_scores", lambda: True):
+            j = bq.submit("Summarise these notes.", "u", description="d", cloud_ok=True, copies=[{"name": "n.txt", "text": "tea\n" * 50}])
+        self.assertEqual((j["task"], j["fits"], j["no_scores"]), (None, {}, True))
+        self.waiting(50, status="running", ran_on={"server": "strata", "model": STRATA}, started=time.time())     # the PC is busy
+        self.assertEqual([w for i, w, _ in self.one_pass()[0] if i == j["id"]], [])
+        bq.update(j["id"], created=time.time() - 3600)
+        self.assertEqual([w for i, w, _ in self.one_pass()[0] if i == j["id"]], ["nvidia"])       # it waited its time
+        bq.update(j["id"], status="waiting", ran_on=None, created=time.time())
+        bq.cancel(f"{50:012x}")
+        self.assertEqual([w for i, w, _ in self.one_pass(strata=None)[0] if i == j["id"]], ["nvidia"])      # nothing here is up
+
     def test_a_free_pc_takes_a_job_strata_can_run(self):
         self.waiting(1)
         started, turns = self.one_pass()

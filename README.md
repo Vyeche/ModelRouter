@@ -20,9 +20,7 @@ turn that always puts your Strata model back (see below).
 
 ![A tour of the ModelRouter dashboard on demo data, with a short caption for each part. The Queue page has a tab and a status light for each server, this PC's readings and the limits in one row. A new job slides in and others finish. The Servers page shows this PC's last hour as charts and a card for each server; a red diamond marks one that stopped answering. Last, the Queue page on a phone.](docs/images/tour.gif)
 
-[![Watch the one-minute tour on YouTube: the ModelRouter dashboard on demo data, zooming into each feature, with music](https://img.youtube.com/vi/BiXVcGNvogo/maxresdefault.jpg)](https://youtu.be/BiXVcGNvogo)
-
-▶ [Watch the one-minute tour on YouTube](https://youtu.be/BiXVcGNvogo) · [Read the launch post](https://vyechi.com/2026/12/09/modelrouter-open-source/)
+▶ [Read the launch post for the first version](https://vyechi.com/2026/12/09/modelrouter-open-source/)
 
 ## Install it with an AI agent
 
