@@ -36,12 +36,14 @@ import batch_queue as bq  # noqa: E402
 # options and its history are the hub's alone. pid is left out too: a pid on another machine means nothing here.
 RUN_FIELDS = frozenset({
     "answer", "cloud_given_up", "cloud_live", "cloud_not_before", "cloud_rounds", "combine_unchecked", "difficulty",
-    "difficulty_by", "difficulty_why", "draft", "error", "finished", "fits", "handed_back_at", "handoff",
-    "handoff_pending", "helpers_off", "last_retry", "no_scores", "not_before", "override", "partial_answer", "prov_live",
+    "difficulty_by", "difficulty_why", "draft", "error", "fallback", "finished", "fits", "guessed_chat",
+    "handed_back_at", "handoff", "handoff_pending", "helpers_off", "last_retry", "no_scores", "not_before", "override", "partial_answer", "prov_live",
     "provider_skipped", "ran_on", "retries", "second_look", "status", "tool_calls"})
 # Written by a run on a job's own queue only, never in a run for the hub (_GIVEN set): there the hub keeps its own
 # pauses (PAUSE_FIELD), and a machine's server ids aren't the hub's names for them.
 OWN_QUEUE_FIELDS = frozenset({"prov_down", "prov_fails", "provider_not_before"})
+# Said to the hub about the server, not kept on the job: whether it really failed (or was only switched off).
+SAID_FIELDS = frozenset({"provider_down"})
 STATUSES = frozenset({"waiting", "running", "done", "failed", "cancelled"})
 NOTICE_KINDS = frozenset({"failed", "limit", "login", "timeout"})   # the kinds a run raises (batch_queue.notify calls)
 TURN_MAX_BYTES = 12 << 20      # one turn's jobs, about: the hub sends replies of up to 16 MB, the PC reads 32
@@ -62,9 +64,9 @@ _FIELD_KINDS = {
     "cloud_not_before": "time", "finished": "time", "handed_back_at": "time", "not_before": "time",
     "cloud_rounds": "count", "retries": "count",
     "cloud_given_up": "flag", "combine_unchecked": "flag", "handoff_pending": "flag", "helpers_off": "flag",
-    "provider_skipped": "flag", "no_scores": "flag",
+    "provider_skipped": "flag", "no_scores": "flag", "guessed_chat": "flag",
     "ran_on": "object", "handoff": "object", "draft": "object", "override": "object", "second_look": "object",
-    "fits": "fits", "cloud_live": "object", "prov_live": "object", "tool_calls": "list",
+    "fits": "fits", "fallback": "fits", "cloud_live": "object", "prov_live": "object", "tool_calls": "list",
 }
 # Keys inside those objects that the queue reads as numbers or as text.
 _NESTED_NUM = frozenset({"at", "tok_s", "started", "since", "elapsed_s", "chars", "prompt_read", "prompt_total",
@@ -598,7 +600,7 @@ class RemotePC:
             # send the job straight back to it, over and over.
             pause, pid = fields.get("provider_not_before"), (job.get("ran_on") or {}).get("provider")
             if clean.get("status") == "waiting" and self.lanes.get(attempt) == "provider" and pid and _num(pause) and pause > 0:
-                bq.provider_failed(job, pid, min(pause, time.time() + 600), counts=False)
+                bq.provider_failed(job, pid, min(pause, time.time() + 600), counts=fields.get("provider_down") is True)
             return "applied"
         if isinstance(msg.get("notice"), dict):
             n = msg["notice"]

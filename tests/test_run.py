@@ -209,6 +209,18 @@ class RunOutcomes(unittest.TestCase):
                 self.assertIsNone(bq.runnable_here(j, {"server": "strata", "model_id": "m"}, bq._policy()))
                 self.assertFalse(bq.provider_job_ok(j))
 
+    def test_a_guessed_chat_job_handed_to_the_cloud_never_falls_back_here(self):
+        bq = self.bq
+        for more in ({"guessed_chat": True}, {"fallback": {"iq3s": False}}):
+            self.running(cloud_ok=True, task="chat", fits={"x": False}, **more)
+            j, _ = self.run_job(answer=("", "m-used"))
+            self.assertIn("handed to the cloud", j["last_retry"])
+            for model in ("m", "iq3s"):
+                self.assertIsNone(bq.runnable_here(j, {"server": "strata", "model_id": model}, bq._policy(), fallback=True))
+            self.assertIsNone(bq.runnable_on_ollama(j, ["gemma4:12b"], bq._policy(), fallback=True))
+            named = dict(j, guessed_chat=True, override={"where": "cloud", "model": "nvidia/x"})       # or someone named one
+            self.assertIsNone(bq.runnable_here(named, {"server": "strata", "model_id": "m"}, bq._policy(), fallback=True))
+
     def with_here(self, gate):
         here = {"strata": gate, "gate": gate, "lemonade": False, "ollama": False}
         return mock.patch.object(self.bq, "_here_for", lambda *a, **k: dict(here))
@@ -266,6 +278,9 @@ class RunOutcomesForTheHub(RunOutcomes):
         j, _ = self.run_job("provider", "lms/small", raises=self.bq.Retry("down"))
         self.assertEqual(j["status"], "waiting")
         self.assertNotIn("prov_down", j)
+        self.assertIs(j["provider_down"], True)                         # it says so, and the hub counts it
+        self.running(task="chat")
+        self.assertIs(self.run_job("provider", "lms/small", raises=self.bq.NotThere("off"))[0]["provider_down"], False)
 
     def run_job(self, where="strata", model="m", answer=("an answer", "m-used"), raises=None, during=None):
         bq = self.bq

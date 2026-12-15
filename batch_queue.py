@@ -888,15 +888,16 @@ def stats_records():
     return list(seen.values())
 
 
-def cleanup():
+def cleanup(keep=()):
+    """Old finished jobs go, after adding their numbers to the stats. keep: the parts a join being sent will read."""
     now, jobs = time.time(), all_jobs()
-    needed = {p for j in jobs if j.get("status") in OPEN for p in j.get("parts") or []}    # a join still has to read them
+    needed = set(keep) | {p for j in jobs if j.get("status") in OPEN for p in j.get("parts") or []}    # a join still has to read them
     for job in jobs:
         job = _settle(job)
         if job.get("id") in needed:
             continue
-        keep = KEEP_CHAIN_S if (job.get("handoff") or job.get("chain")) else KEEP_S
-        if job.get("status") not in OPEN and now - job.get("finished", job.get("created", now)) > keep:
+        days = KEEP_CHAIN_S if (job.get("handoff") or job.get("chain")) else KEEP_S
+        if job.get("status") not in OPEN and now - job.get("finished", job.get("created", now)) > days:
             try:   # keep its numbers for the dashboard's stats before the job file goes
                 with open(stats_path(), "a") as f:
                     fcntl.flock(f, fcntl.LOCK_EX)       # several processes may clean up at once
@@ -1101,6 +1102,11 @@ def any_model(job):
     return bool(job.get("no_scores")) and not job.get("override")
 
 
+def named_cloud(job):
+    """Someone named a cloud model for it: nothing here takes it as a fallback."""
+    return (job.get("override") or {}).get("where") == "cloud"
+
+
 def here_could(job, policy):
     """Whether a job with no scores could still run on something set up here, so it waits for that when another lane
     gave nothing back. A job with scores says so itself (fits)."""
@@ -1120,6 +1126,7 @@ def runnable_here(job, state, policy, fallback=False):  # noqa: D401
     if fits is None or any_model(job):      # task unclear, or no scores to choose by: any loaded model
         return server, model_id, bool(job.get("think"))
     key = mr.loaded_key(model_id, policy)
+    fallback = fallback and not named_cloud(job)
     if key in fits:
         think = bool(job.get("think")) or (server == "strata" and bool(fits[key]))
         return server, model_id, think
@@ -1638,6 +1645,7 @@ def runnable_on_ollama(job, loaded, policy, fallback=False):
     if any_model(job):
         room = mr.ollama_ctx(loaded[0])         # no scores to choose by: the model it has loaded, if the job fits it
         return loaded[0] if not room or job_needs(job) <= room else None
+    fallback = fallback and not named_cloud(job)
     for name in loaded:
         key = mr.loaded_key(name, policy)
         if not key or policy["models"].get(key, {}).get("server") != "ollama" or key in (job.get("local_off") or ()):
@@ -2307,7 +2315,7 @@ def submit(prompt, who, think=False, yesno=False, files=(), images=(), max_token
         files = [p for p in parent.get("files") or [] if os.path.isfile(p)]
         copies = list(parent.get("copies") or [])
         inherited = bool(files or copies)
-    cleanup()
+    cleanup(keep=_parts or ())
     mine = [j for j in all_jobs() if j.get("who") == who and j.get("status") in OPEN]
     if len(mine) >= MAX_OPEN:
         raise ValueError(f"{who} already has {len(mine)} unfinished jobs (limit {MAX_OPEN}); collect some first")
@@ -4276,9 +4284,9 @@ def _unpin(job):
 
 
 def _to_cloud(job):
-    """For a job handed on to the cloud: only the cloud takes it from now on. Without no_scores off, any loaded model
-    might take it again, and provider_skipped keeps it off added servers."""
-    return dict(fits={}, no_scores=False, cloud_not_before=0, provider_skipped=True, **_unpin(job))
+    """For a job handed on to the cloud: only the cloud takes it from now on. no_scores, guessed_chat and fallback would
+    each let a loaded model take it again, and provider_skipped keeps it off added servers."""
+    return dict(fits={}, no_scores=False, guessed_chat=False, fallback=None, cloud_not_before=0, provider_skipped=True, **_unpin(job))
 
 
 def _run(job_id, where, model_id, think, inside_turn=None):
@@ -4375,7 +4383,8 @@ def _run(job_id, where, model_id, think, inside_turn=None):
                                                 f"{PROVIDER_REST_S // 60} minutes" if rest and count >= PROVIDER_TRIES else "")))
         else:
             update(job_id, status="waiting", retries=n, pid=None, last_retry=str(e)[:300], ran_on=None,
-                   **({"provider_not_before": pause} if where == "provider" else {"not_before": pause}))
+                   **({"provider_not_before": pause, "provider_down": not isinstance(e, NotThere)} if where == "provider" else
+                      {"not_before": pause}))       # in a run for the hub, which counts the failure itself
     except Exception as e:
         err = f"{type(e).__name__}: {e}"[:500]
         back = isinstance(e, HandBack)      # an added server turned the job down itself (too big for its model)
@@ -4499,6 +4508,7 @@ def _named_task(job):
 
 def _retry_join(old, choice):
     """A split job's joining step again: the parts that finished are used as they are, the others run again first."""
+    cleanup()                         # first: a part too old to keep is missed here, not after the new join is sent
     parts, again = [], []
 
     def undo():
