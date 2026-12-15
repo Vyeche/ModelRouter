@@ -207,10 +207,21 @@ class Providers(unittest.TestCase):
             prov.http.client.HTTPConnection.connect = bare
 
     def test_built_in_servers_cant_be_added_again(self):
-        for u in ("http://127.0.0.1:8160/v1", "http://localhost:8080/v1", "http://192.168.1.50:11434/v1",
-                  mr.LEMONADE + "/v1"):
-            with self.assertRaises(ValueError, msg=u):
-                prov.save({"name": "Sneaky", "base_url": u, "models": []})
+        with mock.patch.object(mr, "gate_here", return_value=True):
+            for u in ("http://127.0.0.1:8160/v1", "http://localhost:8080/v1", "http://192.168.1.50:11434/v1",
+                      mr.LEMONADE + "/v1"):
+                with self.assertRaises(ValueError, msg=u):
+                    prov.save({"name": "Sneaky", "base_url": u, "models": []})
+
+    def test_without_strata_gate_lemonade_and_port_8080_are_servers_like_any_other(self):
+        """strata-gate isn't public: without it the queue can't use Lemonade itself, and 8080 is llama.cpp's port."""
+        with mock.patch.object(mr, "gate_here", return_value=False), mock.patch.object(mr.shutil, "which", return_value=None), \
+                mock.patch.dict(os.environ, {"STRATA_URL": ""}):
+            self.assertIsNone(prov._builtin_clash(mr.LEMONADE + "/api/v1"))
+            self.assertIsNone(prov._builtin_clash("http://localhost:8080/v1"))
+            self.assertIn("Strata", prov._builtin_clash("http://127.0.0.1:8160/v1"))       # Strata's own port stays Strata's
+            os.environ["STRATA_URL"] = "http://127.0.0.1:8080"
+            self.assertIn("Strata", prov._builtin_clash("http://localhost:8080/v1"))
 
     def test_an_ollama_on_this_pc_can_be_added_when_no_ollama_box_is_set_up(self):
         """Someone with only Ollama on their own PC adds it as a server; with an Ollama box set up, its address is

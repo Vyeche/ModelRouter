@@ -157,6 +157,9 @@ def builtin_servers(have=None):
     for row in rows:
         if have is not None and not have[row["id"]]:
             row.update(address="not set up", note="Optional. If you run it, set its address here.")
+        if have is not None and not have["gate"] and row["id"] != "ollama":
+            row["note"] = "Optional, and needs strata-gate, which isn't installed here." + (
+                " Without it, use + Add a provider for Lemonade." if row["id"] == "lemonade" else "")
     return rows
 
 
@@ -2080,8 +2083,8 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
 <main id="v-help" class="single help" hidden>
   <h2 class="page">Help</h2>
   <p class="lead">This page shows the <b>batch queue</b>: side jobs that chats (Claude Code, OMP, OpenCode) hand to the local
-    models on this PC so they can keep working. It also shows who is using <b>Strata</b>, the shared local model server,
-    which answers one request at a time.</p>
+    models on this PC so they can keep working. <span data-needs="strata">It also shows who is using <b>Strata</b>, the shared local model server,
+    which answers one request at a time.</span></p>
   <div class="help-grid">
     <section class="box"><h3 class="h">How jobs get here</h3>
       <p class="side">From a chat, with the model-router MCP tools: <code>submit</code>, then <code>result</code>.
@@ -2094,7 +2097,7 @@ model-router batch result &lt;job id&gt;</pre>
     <section class="box"><h3 class="h">Reading the queue</h3>
       <dl class="legend-dl">
         <dt><span class="pill s-waiting">waiting</span></dt><dd>In line for a model that fits the task.</dd>
-        <dt><span class="pill s-running">running</span></dt><dd>Has a model, or is next in line for Strata.</dd>
+        <dt><span class="pill s-running">running</span></dt><dd>Has a model, or is next in line for one.</dd>
         <dt><span class="pill s-done">done</span></dt><dd>Answered. A handoff note follows for the next step.</dd>
         <dt><span class="pill s-failed">failed</span></dt><dd>Gave up after its retries. Run again tries anew.</dd>
         <dt><span class="pill s-refused">refused</span></dt><dd>A task local models do badly, such as code review.</dd>
@@ -2189,13 +2192,13 @@ function renderSpare() {
   b.hidden = !data.settings || (!spareServers().length && !data.nas);     // nothing to switch until there is a spare
   b.setAttribute("aria-pressed", on ? "true" : "false");
   $("spare-t").textContent = on ? "Spare servers: on" : "Spare servers: off";
-  b.setAttribute("aria-label", on ? "Spare servers is on: the Ollama box and your added servers take idle chat and code jobs. Press to stop."
-    : "Spare servers: press to let the Ollama box and your added servers take chat and code jobs while they're idle");
+  b.setAttribute("aria-label", on ? "Spare servers is on: the Ollama box and your added servers take jobs while they're idle. Press to stop."
+    : "Spare servers: press to let the Ollama box and your added servers take jobs while they're idle");
 }
 $("spare").addEventListener("click", () => {
   const on = !(data.settings && data.settings.spare);
   data.settings.spare = on; renderSpare(); renderServers();
-  saveSettings({spare: on}, on ? "Spare servers on: the Ollama box and added servers take idle chat and code jobs" : "Spare servers off: no jobs go to the Ollama box or added servers");
+  saveSettings({spare: on}, on ? "Spare servers on: the Ollama box and added servers take jobs while they're idle" : "Spare servers off: no jobs go to the Ollama box or added servers");
 });
 function renderSplit() {
   const b = $("split"), on = !!(data.settings && data.settings.split);
@@ -2211,7 +2214,7 @@ $("split").addEventListener("click", () => {
   saveSettings({split: on}, on ? "Split jobs on: long jobs that ask for it are cut into parts" : "Split jobs off: every job runs whole");
 });
 // What is set up here. Nothing is required, so what isn't here is left out instead of shown as down.
-const have = (k) => !data.have || !!data.have[k];
+const have = (k) => !data || !data.have || !!data.have[k];
 const cloudSetUp = () => (data.cloud_known || []).length > 0 || !!data.hub;
 const addServer = () => { location.hash = "#settings"; setTimeout(() => openProv(null), 0); };
 $("first-add").addEventListener("click", addServer);
@@ -2295,6 +2298,7 @@ function renderServers() {
       el("span", {class: "state", text: "not listed"}),
       el("span", {class: "c", text: "unclear jobs only"})));
   $("sg-pc").hidden = !box.children.length;
+  for (const e of document.querySelectorAll("[data-needs]")) e.hidden = !have(e.dataset.needs);    // Help about servers not here
   $("first-run").hidden = !data.settings || !!data.hub || have("strata") || have("lemonade") || !!data.nas
     || (data.providers || []).length > 0 || cloudSetUp();
 }
@@ -2326,7 +2330,7 @@ function providerChip(p) {
     p.kind !== "local" ? " It's a cloud server: the queue doesn't send it jobs." :
     !(data.settings && data.settings.spare) ? " It takes no queue jobs while Spare servers (top bar) is off." :
     !(p.models || []).length ? " Choose a model for it under Settings, Providers." :
-    " It takes chat and code jobs, one at a time: at once when it comes before this PC's models in a local order (Settings), " +
+    " It takes " + (data.scores ? "chat and code" : "text") + " jobs, one at a time: at once when it comes before this PC's models in a local order (Settings), " +
     "else when this PC is busy or no local model fits. It never gets code reviews, tools jobs or images.";
   return el("div", {class: "srv " + (job ? "busy" : !takes || p.status === false ? "down" : "free"), "data-k": "prov-chip:" + p.id,
       title: "Now: " + state + ". " + p.name + ": an added server (Settings page)." + what +
@@ -2521,7 +2525,7 @@ function modelChoice(j) {
   const clouds = (j.tools_job || j.has_images) ? [] : (data.cloud_known || []);
   const isCloud = (m) => clouds.includes(m);
   // Added servers that take queue jobs: chat and code jobs only (and jobs of no clear task), text only.
-  const provs = (j.tools_job || j.has_images || !["chat", "code", null, undefined].includes(j.task)) ? [] :
+  const provs = (j.tools_job || j.has_images || (data.scores && !["chat", "code", null, undefined].includes(j.task))) ? [] :
     spareServers().flatMap(p => p.models.map(m => ({value: "prov-" + p.id + "/" + m, m, name: p.name})));
   const sel = el("select", {"data-k": "model:" + j.id, "aria-label": open ? "Model for this job's next try" : "Model to run this job again with",
       onchange: (ev) => { p.model = ev.target.value; render(true); }},
@@ -3606,7 +3610,7 @@ function renderRemind() {
   $("rm-triggers").replaceChildren(...rc.triggers.filter(t => t.group !== "coding").map(box));
   $("rm-coding").replaceChildren(...rc.triggers.filter(t => t.group === "coding").map(box));
   $("rm-now").textContent = "Each of these fires only while the loaded model is good enough at that kind of job, by AI Model " +
-    "Lab's scores. " + (rc.loaded ? "Loaded now: " + rc.loaded + "." : "No model is loaded now, so they stay quiet.");
+    "Lab's scores. " + (rc.loaded ? "Loaded now: " + rc.loaded + "." : data.scores ? "No model is loaded now, so they stay quiet." : "There are no scores here, so they stay quiet.");
   $("rm-agents").replaceChildren(...rc.agents.map(([k, name]) => {
     const id = "rm-a-" + k;
     return el("label", {for: id},
@@ -4082,7 +4086,7 @@ const FAQ = [
   ["How do I send someone to one job?", "Open the job and press Copy link next to its id. The link opens the page with that job open, for as long as the job is kept."],
   ["Where does my job run?", "On a server you added (LM Studio, Ollama and the like), or on Strata, the shared local model server, or Lemonade, a second one, if you have them: whichever has a model good enough for the task. Lemonade runs only while Strata has no model, so when several jobs do best on a Lemonade model, the queue takes a short turn: Strata waits (at most 10 min), then Strata comes back."],
   ["Why did my job run on Lemonade instead of Strata?", "AI Model Lab scored a Lemonade model best for its task, and enough such jobs were waiting while Strata was idle, so the queue switched to Lemonade for a short turn. Strata came back right after."],
-  ["Why is my job waiting?", "Strata answers one request at a time and everyone takes turns: batch jobs, other programs and model switches. The header shows who is using it; a job may also wait for a model that isn't loaded."],
+  ["Why is my job waiting?", "Each server takes one job at a time, so jobs wait their turn. A job may also wait for a model that isn't loaded, or a server that is off: its row says what it waits for. On Strata, other programs take turns too, and the header shows who is using it."],
   ["When does a job go to the cloud?", "Only if it was submitted with cloud_ok, and no local model fits it or it has waited as long as the Settings page says (5 minutes unless you change it). Its prompt and files then leave this PC, and the cloud models are tried in the order of the cloud chain on the Settings page."],
   ["Why was my job refused?", "Some tasks are turned away on purpose. Code reviews are refused because local models found at most 3 of 10 real bugs in testing; send them with cloud_ok, or ask a strong cloud model."],
   ["How do I carry work on from a job?", "After a job finishes, the same model writes a handoff note. Submit the follow-up with continue_from set to that job's id, once the id has come back; it then waits for the job and runs with its note and answer first."],
@@ -4094,7 +4098,7 @@ const FAQ = [
 function renderHelp() {
   const box = $("faq");
   if (box.childElementCount) return;
-  box.append(...FAQ.map(([q, a]) => el("details", {}, el("summary", {text: q}), el("p", {text: a}))));
+  box.append(...FAQ.map(([q, a]) => el("details", {"data-needs": q.includes("Lemonade") ? "lemonade" : null, hidden: q.includes("Lemonade") && !have("lemonade")}, el("summary", {text: q}), el("p", {text: a}))));
 }
 
 // ---------------------------------------------------------------- tooltips

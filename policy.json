@@ -179,7 +179,7 @@
     "parallel": 1, "enabled": true
   },
   "lemonade_turn": {
-    "_about": "2026-12-08: the batch queue may take a Lemonade turn itself. It holds a strata-gate switch (AI Git Bot and other Strata callers wait), stops Strata's model, starts lemond with the Lemonade model most waiting jobs score best on, runs them, then always unloads and starts Strata's model again with its 'switch' command. When it goes: see _batch below; also when a job only Lemonade can do has waited lonely_wait_s. Leftovers run on Strata (or NVIDIA with cloud_ok).",
+    "_about": "2026-12-08: the batch queue may take a Lemonade turn itself. It holds a strata-gate switch (other Strata callers wait), stops Strata's model, starts lemond with the Lemonade model most waiting jobs score best on, runs them, then always unloads and starts Strata's model again with its 'switch' command. When it goes: see _batch below; also when a job only Lemonade can do has waited lonely_wait_s. Leftovers run on Strata (or NVIDIA with cloud_ok).",
     "who": "model-router (Lemonade turn)",
     "max_s": 600, "restore_s": 150, "lonely_wait_s": 1800, "min_gap_s": 1800, "gate_wait_s": 900,
     "chat_guess_max_chars": 1500, "run_s_default": 30,

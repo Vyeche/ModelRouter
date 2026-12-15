@@ -127,6 +127,19 @@ class DispatchRouting(unittest.TestCase):
 
     # ---------------------------------------------------------- the Ollama box
 
+    def test_one_ollama_never_gets_two_jobs_at_once(self):
+        """No Ollama box set up, and the Ollama on this PC added as a server: one job there, not one per lane."""
+        self.settings(spare=True)
+        added = {"id": "o", "name": "Ollama", "base_url": "http://localhost:11434/v1", "models": [OLLAMA], "on": True, "kind": "local"}
+        for n in (1, 2):
+            self.waiting(n, task="code", fits={}, no_scores=True)
+        with mock.patch.dict(os.environ, {"OLLAMA_URL": ""}), mock.patch.object(self.mr, "CONFIG", {}), \
+                mock.patch.object(self.bq.prov, "providers", lambda: [dict(added)]), \
+                mock.patch.object(self.mr, "OLLAMA", "http://127.0.0.1:11434"), \
+                mock.patch.object(self.mr, "ollama_ctx", lambda *a, **k: None):
+            started, _ = self.one_pass(strata=None, ollama=OLLAMA, providers=[added], cloud=())
+        self.assertEqual([(w, m) for _, w, m in started], [("provider", "o/" + OLLAMA)])
+
     def test_someone_else_on_strata_sends_it_to_the_ollama_box(self):
         self.settings(spare=True)
         self.waiting(1)

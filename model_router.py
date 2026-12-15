@@ -23,6 +23,7 @@ import contextlib
 import json
 import os
 import re
+import shutil
 import sys
 import time
 import urllib.request
@@ -306,6 +307,28 @@ def ollama_loaded(timeout=3):
         return [m.get("name") or m.get("model") for m in (_get(OLLAMA + "/api/ps", timeout).get("models") or [])]
     except Exception:
         return None
+
+
+def ollama_ctx(name, timeout=3):
+    """The context (tokens) the Ollama box loaded this model with, or None when it doesn't say."""
+    try:
+        for m in _get(OLLAMA + "/api/ps", timeout).get("models") or []:
+            if name in (m.get("name"), m.get("model")) and isinstance(m.get("context_length"), int):
+                return m["context_length"] or None
+    except Exception:
+        pass
+    return None
+
+
+def gate_here():
+    """Whether strata-gate is installed (working or not). Strata and Lemonade are only ever used through it."""
+    path = os.environ.get("STRATA_GATE") or shutil.which("strata-gate")
+    return bool(path and os.path.exists(path))
+
+
+def strata_here():
+    """Whether anything on this PC says Strata is set up: its address, its starter or strata-gate."""
+    return bool(gate_here() or os.environ.get("STRATA_URL") or config_str("strata_url") or shutil.which("strata-model"))
 
 
 def loaded_key(model_id, policy):

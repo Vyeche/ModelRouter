@@ -60,6 +60,8 @@ servers, and chats on other machines can use the queue.
 - **No job waits for a server that can't come:** a tools job without Strata, or a cloud job without a cloud model,
   says so at once. Without a scores file, an added server or a loaded model takes every kind of text job (before,
   only chat and code, or none). A machine without strata-gate no longer offers the hub its Strata or Lemonade.
+- **Servers that couldn't be added:** llama.cpp on its usual port (8080) was refused as Strata's address, and
+  Lemonade as a built-in server, even where neither Strata nor strata-gate is installed. Both can be added now.
 - **The example config** no longer fills in addresses for servers you may not have.
 - **Setups without Strata:** without strata-gate, a server added on this PC (LM Studio or Ollama on localhost)
   now gets jobs (it was read as always busy); an Ollama on this PC can be added as a server when no Ollama box is

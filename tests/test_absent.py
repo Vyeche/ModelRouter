@@ -54,14 +54,21 @@ class Absent(unittest.TestCase):
 
     def test_nothing_counts_until_there_is_a_sign_of_it(self):
         self.assertEqual(bq.set_up_here(self.live), NOTHING)
-        for name, var in (("strata", "STRATA_URL"), ("lemonade", "LEMONADE_URL"), ("ollama", "OLLAMA_URL")):
+        for name, var in (("strata", "STRATA_URL"), ("ollama", "OLLAMA_URL")):
             with mock.patch.dict(os.environ, {var: "http://192.168.1.50:1"}):
                 self.assertEqual(bq.set_up_here(self.live), dict(NOTHING, **{name: True}))
             with mock.patch.object(mr, "CONFIG", {name + "_url": "http://192.168.1.50:1"}):
                 self.assertEqual(bq.set_up_here(self.live), dict(NOTHING, **{name: True}))
-        for name, program in (("strata", "strata-model"), ("lemonade", "lemond"), ("lemonade", "lemonade-server")):
-            self.programs = {program}
-            self.assertEqual(bq.set_up_here(self.live), dict(NOTHING, **{name: True}), program)
+        self.programs = {"strata-model"}
+        self.assertEqual(bq.set_up_here(self.live), dict(NOTHING, strata=True))
+
+    def test_lemonade_counts_only_with_strata_gate(self):
+        self.programs = {"lemond"}
+        self.assertEqual(bq.set_up_here(dict(self.live, lemonade="idle")), NOTHING)    # then it's added as a server
+        with mock.patch.dict(os.environ, {"STRATA_GATE": os.devnull}):
+            self.assertEqual(bq.set_up_here(self.live), {"gate": True, "strata": True, "lemonade": True, "ollama": False})
+            self.programs = set()
+            self.assertFalse(bq.set_up_here(dict(self.live))["lemonade"] and not bq._seen("lemonade", False))
 
     def test_a_server_that_answered_lately_is_only_off(self):
         now = time.time()
@@ -135,6 +142,23 @@ class Absent(unittest.TestCase):
         self.assertEqual(bq.runnable_on_ollama(job, ["llama3:8b"], policy), "llama3:8b")
         self.assertEqual(bq.runnable_here(job, {"server": "strata", "model_id": "any"}, policy)[:2], ("strata", "any"))
         self.assertIsNone(bq.runnable_on_ollama({"task": "code", "fits": {}}, ["llama3:8b"], policy))
+
+    def test_a_job_too_big_for_the_loaded_model_is_not_sent_there(self):
+        job = {"task": "code", "fits": {}, "no_scores": True, "prompt": "x", "context": 9000}
+        for room, name in ((4096, None), (32768, "llama3:8b"), (None, "llama3:8b")):
+            with mock.patch.object(mr, "ollama_ctx", return_value=room):
+                self.assertEqual(bq.runnable_on_ollama(job, ["llama3:8b"], bq._policy()), name, room)
+
+    def test_an_ollama_added_as_a_server_is_not_also_the_ollama_box(self):
+        policy = {"ollama": {"enabled": True, "url": "http://127.0.0.1:11434"}}
+        saved = [{"id": "o", "name": "Ollama", "base_url": "http://localhost:11434/v1"}]
+        with mock.patch.dict(os.environ, {"MODEL_ROUTER_OLLAMA": "on"}):
+            with mock.patch.object(bq.prov, "providers", return_value=[]):
+                self.assertTrue(bq.ollama_settings(policy)["enabled"])
+            with mock.patch.object(bq.prov, "providers", return_value=saved):
+                self.assertFalse(bq.ollama_settings(policy)["enabled"])
+                os.environ["OLLAMA_URL"] = "http://192.168.1.50:11434"                # a box of its own: both are used
+                self.assertTrue(bq.ollama_settings(policy)["enabled"])
 
     def test_a_named_model_is_the_only_one(self):
         policy, state = bq._policy(), {"server": "strata", "model_id": "any"}

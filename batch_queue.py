@@ -1251,24 +1251,19 @@ def _seen(name, up, now=None):
     return bool(up) or now - last < SEEN_KEEP_S
 
 
-def gate_here():
-    """Whether strata-gate is installed (working or not)."""
-    path = os.environ.get("STRATA_GATE") or shutil.which("strata-gate")
-    return bool(path and os.path.exists(path))
-
-
 def set_up_here(state=None, ollama=None):
     """Which built-in servers this PC has: {"strata", "lemonade", "ollama", "gate": bool}. None of them is needed, so
     the page hides one that isn't here and no job waits for it. One counts as here when its address is set, its
     program is installed, it answers now, or it answered in the last 30 days (so one that is only off still shows).
+    Lemonade counts only with strata-gate: the queue's own turns need it. Without it, Lemonade is added as a server.
     state: mr.live_state(); ollama: the models the Ollama box has loaded, None when it doesn't answer."""
     state = state or {}
     have = lambda *names: any(shutil.which(n) for n in names)
+    gated = mr.gate_here()
     return {
-        "gate": gate_here(),
-        "strata": bool(_seen("strata", state.get("server") == "strata") or os.environ.get("STRATA_URL")
-                       or mr.config_str("strata_url") or gate_here() or have("strata-model")),
-        "lemonade": bool(_seen("lemonade", state.get("server") == "lemonade" or state.get("lemonade") in ("loaded", "idle"))
+        "gate": gated,
+        "strata": bool(_seen("strata", state.get("server") == "strata") or mr.strata_here()),
+        "lemonade": gated and bool(_seen("lemonade", state.get("server") == "lemonade" or state.get("lemonade") in ("loaded", "idle"))
                          or os.environ.get("LEMONADE_URL") or mr.config_str("lemonade_url")
                          or have("lemond", "lemonade", "lemonade-server")),
         "ollama": bool(_seen("ollama", ollama is not None) or os.environ.get("OLLAMA_URL") or mr.config_str("ollama_url")),
@@ -1310,11 +1305,11 @@ def _nowhere_to_run(job, provs, qs, policy, cloud):
         box = ollama_settings(policy)["enabled"]
         here = _here_for("strata", "lemonade", *(["ollama"] if box else []), ollama_on=box)
         here["ollama"] = here["ollama"] and not job.get("think")          # that box never takes a thinking job
-        if here["gate"] and (here["strata"] or here["lemonade"]) or here["ollama"] and qs["spare"]:
+        if here["gate"] or here["ollama"] and qs["spare"]:
             return None
     if provider_could_take(job, provs, True) or loose and here["ollama"]:
         return "a server you have could take it: turn on Spare servers at the top of the queue page"
-    need = "Strata and Lemonade need strata-gate, which isn't installed here; " if loose and (here["strata"] or here["lemonade"]) else ""
+    need = "Strata needs strata-gate, which isn't installed here; " if loose and here["strata"] else ""
     if job.get("task") == "review":
         return "reviews go only to the cloud, and no cloud model is set up (config.json \"cloud\", or the Settings page)"
     if job.get("cloud_ok") and not job.get("images"):
@@ -1608,6 +1603,12 @@ def ollama_settings(policy, qs=None):
     o.setdefault("enabled", False)
     if os.environ.get("MODEL_ROUTER_OLLAMA") == "off":     # the tests set this: never send to the real Ollama box
         o["enabled"] = False
+    if o["enabled"] and not (os.environ.get("OLLAMA_URL") or mr.config_str("ollama_url")):
+        # Nobody set up an Ollama box, so this is only the usual address on this PC. Added there as a server, that
+        # Ollama is used (or switched off) as one: never two jobs at once on the same one.
+        with contextlib.suppress(Exception):
+            if any(prov.same_address(p["base_url"], o["url"]) for p in prov.providers()):
+                o["enabled"] = False
     o["paused"] = os.path.exists(os.path.join(os.path.dirname(jobs_dir()), "ollama-paused"))
     o["off"] = not (qs or queue_settings())["spare"]    # it is one of the spare servers: their switch turns it on and off
     return o
@@ -1620,7 +1621,8 @@ def runnable_on_ollama(job, loaded, policy, fallback=False):
         return None                   # helpers_off: a helper's draft failed its second look; a stronger model redoes it
     fits = job.get("fits")
     if any_model(job):
-        return loaded[0]              # no scores to choose by: the model it has loaded
+        room = mr.ollama_ctx(loaded[0])         # no scores to choose by: the model it has loaded, if the job fits it
+        return loaded[0] if not room or job_needs(job) <= room else None
     for name in loaded:
         key = mr.loaded_key(name, policy)
         if not key or policy["models"].get(key, {}).get("server") != "ollama" or key in (job.get("local_off") or ()):
@@ -1888,7 +1890,7 @@ def provider_room(job=None, provs=None, spare=None):
                      f"({room * 4:,} characters of prompt and files)")
         if job and not provider_fits(job, p, model):
             too_big.append(p["name"])
-    line = "Added servers take chat and code jobs. " + "; ".join(parts) + "."
+    line = f"Added servers take {'any text' if no_scores() else 'chat and code'} jobs. " + "; ".join(parts) + "."
     if too_big:
         line += (f" This job is about {job_needs(job):,} tokens: too big for {', '.join(too_big)}, so it waits for "
                  "another model. Split it into smaller jobs if you want it there.")
