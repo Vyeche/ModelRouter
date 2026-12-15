@@ -45,6 +45,13 @@ servers, and chats on other machines can use the queue.
   pulling out or listing over long text. On the GPU PC, Strata and Lemonade stay one lane, so the parts spread over
   the Ollama box, added servers, other machines and the cloud (only with `cloud_ok`).
   Off by default: the **Split jobs** switch in the queue page's top bar turns it on; off, such a job runs whole.
+- **A new Queue page layout:** Activity, This PC and Limits sit side by side above the jobs, not stacked down the right
+  side where most of them were never seen. **Fold** shrinks the row to one line. On a phone, This PC and Limits open
+  on a tap.
+- **Activity for every server:** one tab for each server you have, with a status light, its state in words and its
+  last hour. Strata's tab shows everyone who used it; the others can only show this queue's own jobs, and say so.
+- **Marks moved to the Stats page,** next to the marks already there. A model held back because of poor marks shows
+  there whatever time range is picked.
 
 ### Removed
 
