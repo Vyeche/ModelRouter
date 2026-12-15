@@ -18,7 +18,7 @@ model only for jobs that allow it.
 GET requests. The queue runs jobs on the model that is loaded, with one built-in exception: a short, batched Lemonade
 turn that always puts your Strata model back (see below).
 
-![A tour of the ModelRouter dashboard on demo data, zooming into each feature with a short caption. The Strata status chip shows Review bot using the model, so jobs wait their turn. A running job shows live progress as it writes. The finished list shows a new two-model job: one model drafts and another checks. Last, the page on a phone, with the filters opened from one button.](docs/images/tour.gif)
+![A tour of the ModelRouter dashboard on demo data, with a short caption for each part. The Queue page has a tab and a status light for each server, this PC's readings and the limits in one row. A new job slides in and others finish. The Servers page shows this PC's last hour as charts and a card for each server; a red diamond marks one that stopped answering. Last, the Queue page on a phone.](docs/images/tour.gif)
 
 [![Watch the one-minute tour on YouTube: the ModelRouter dashboard on demo data, zooming into each feature, with music](https://img.youtube.com/vi/BiXVcGNvogo/maxresdefault.jpg)](https://youtu.be/BiXVcGNvogo)
 
@@ -346,9 +346,11 @@ sent alongside it. A handoff note waits at most 90 seconds for Strata's turn; af
 
 ![The Queue page on demo data. A row of three boxes on top: Activity, with a tab and a status light for each server and Strata's last hour as a bar chart; This PC, with memory, graphics memory, processor and graphics card in big numbers; and Limits. Below them, two running and two waiting jobs, with Run next, move and Cancel buttons.](docs/images/dashboard-queue.png)
 
-![The Stats view: jobs done, success rate, share kept local and work handed off, a jobs-per-hour chart, and breakdowns by caller and by where each job ran (Strata, the Ollama box, NVIDIA).](docs/images/dashboard-stats.png)
+![The Servers page: four big numbers, this PC's processor, memory, graphics memory and graphics card over the last hour, then a card for each server with its light, its model, its jobs per hour and whether it answered. The Strata maintenance switch is at the bottom.](docs/images/dashboard-servers.png)
 
-The GIF and both screenshots use demo data.
+![The Stats page: jobs done, success rate, share kept local and work handed off, a jobs-per-hour chart, breakdowns by caller and by where each job ran, and the marks, with one model held back.](docs/images/dashboard-stats.png)
+
+The GIF and all three screenshots use demo data.
 
 `model-router batch dashboard` (or `python3 -I dashboard.py`) serves a page on port 8170:
 - **Which one is it?** A badge by the title, the tab's name and the sign-in page say **This PC** on a PC's own
