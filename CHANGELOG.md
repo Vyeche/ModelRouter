@@ -46,12 +46,18 @@ servers, and chats on other machines can use the queue.
   the Ollama box, added servers, other machines and the cloud (only with `cloud_ok`).
   Off by default: the **Split jobs** switch in the queue page's top bar turns it on; off, such a job runs whole.
 
+### Removed
+
+- **Gitea is no longer part of Model Router:** the `gitea` tools for jobs are gone (`--tools web` stays), and the
+  home server stack fetches its code from a git address (`MR_REPO_URL`, the public GitHub repository by default, at
+  `MR_REPO_REF`) instead of reading a Gitea server's folder (`GITEA_REPOS`, no longer used).
+
 ### Fixed
 
 - **Setups without Strata:** without strata-gate, a server added on this PC (LM Studio or Ollama on localhost)
   now gets jobs (it was read as always busy); an Ollama on this PC can be added as a server when no Ollama box is
   set up; `model-router status`, `table` and `advise` run before any scores file exists; a job no model fits
-  says to add a server or turn on Spare servers; the Gitea tools read the owners in config.json's `gitea_owners`.
+  says to add a server or turn on Spare servers.
   The README has a short start for your own servers, the cloud only, and your own `policy.json`.
 - **Split jobs' joined answers:** the joining step gets room for about what its parts wrote (it was cut off at
   Strata's default length), each part's answer reaches it whole up to 12,000 characters, and it says a part is

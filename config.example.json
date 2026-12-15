@@ -9,14 +9,9 @@
   "mcp": {
     "web": [
       "searxng-mcp"
-    ],
-    "gitea": [
-      "gitea-mcp"
     ]
   },
   "_mcp": "The command that starts each read-only tool group's MCP server (stdio). Leave a group out to use the command shown here.",
-  "gitea_owners": ["Public"],
-  "_gitea_owners": "The Gitea users or orgs whose repos the gitea tools may read (nothing else can be read). Put your own here.",
   "strata_url": "http://127.0.0.1:8160",
   "lemonade_url": "http://127.0.0.1:13305",
   "_server_urls": "Where Strata and Lemonade answer on this PC. Leave them out to use these. STRATA_URL and LEMONADE_URL override them.",

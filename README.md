@@ -155,13 +155,11 @@ The agent asks you for the machine-specific values; they stay in your config fil
   7 days.
 
 ## Read-only tools for jobs
-A job submitted with `tools` set lets the model look things up while it works. There are two groups:
-- **`web`**: web search (titles, links and snippets) through a SearXNG instance. Opening pages is held back until the SearXNG MCP server refuses redirects to local addresses itself;
-- **`gitea`**: read repos on a Gitea server (files, commits, issues, pull requests), only those of the owners
-  listed in config.json's `gitea_owners`.
+A job submitted with `tools` set lets the model look things up while it works. There is one group:
+- **`web`**: web search (titles, links and snippets) through a SearXNG instance. Opening pages is held back until the SearXNG MCP server refuses redirects to local addresses itself.
 
 ```
-model-router batch submit --tools gitea --desc "Recent ModelRouter changes" "What changed in example/project this week?"
+model-router batch submit --tools web --desc "Current Python release" "What is the newest stable Python version?"
 ```
 
 How it's kept safe (`tool_bridge.py`):
@@ -169,7 +167,7 @@ How it's kept safe (`tool_bridge.py`):
   arguments are allowed, taken from the servers' own schemas. The model is never shown the rest, and anything else
   it asks for is refused without being sent. No write tool is on any list.
 - **No secrets stored here.** The servers are the ones Claude Code uses, and each brings its own credentials.
-- **One group per job, and per chain.** Web access never meets private data in one job. Nothing a tools job read
+- **One group per job, and per chain,** so web access would never meet private data if another group is added. Nothing a tools job read
   goes to the cloud, even in a follow-up job.
 - **Strata only, in one strata-gate turn.** At most 8 calls and 300 s per job, and results are cut at 6000
   characters. There are no tool-use scores for the other servers yet, so Lemonade and the Ollama box are left out.
@@ -177,7 +175,7 @@ How it's kept safe (`tool_bridge.py`):
   is marked as built from outside content.
 - **Off switch.** `MODEL_ROUTER_TOOLS=off` stops it; the tests set it and use `tests/fake_mcp.py` instead.
 
-`python3 tool_bridge.py list gitea` shows what a server offers and what the allowlist lets through.
+`python3 tool_bridge.py list web` shows what a server offers and what the allowlist lets through.
 
 ## A second Ollama box
 If you have a second machine running Ollama on its own GPU (`ollama_url` in the config file), the queue uses it
@@ -718,8 +716,6 @@ home folder, and keys starting with `_` are notes.
 | `lab_path` | The models' measured test scores (a lab JSON file) | `~/.config/model-router/lab.json` | `MODEL_ROUTER_LAB` |
 | `ollama_url` | The Ollama box that keeps one model loaded | `http://127.0.0.1:11434` | `OLLAMA_URL` |
 | `mcp.web` | Command that starts the web tools' MCP server | `searxng-mcp` | |
-| `mcp.gitea` | Command that starts the Gitea tools' MCP server | `gitea-mcp` | |
-| `gitea_owners` | The Gitea users or orgs whose repos the gitea tools may read | `["Public"]` | |
 | `strata_url` | Where Strata answers on this PC | `http://127.0.0.1:8160` (else 8080) | `STRATA_URL` |
 | `lemonade_url` | Where Lemonade answers on this PC | `http://127.0.0.1:13305` | `LEMONADE_URL` |
 | `docs_url` | Where the dashboard footer's documentation link goes | none: the footer is hidden | |

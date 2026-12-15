@@ -45,9 +45,10 @@ GPU PC: remote_worker.py --dials out, takes requests, answers----+   (the GPU PC
    Make both files readable by the container's user (uid 65534) and nobody else: `chown 65534 secrets/*` and
    `chmod 400 secrets/*`.
 3. **In Portainer:** a stack named `model-router` from [deploy/model-router-stack.yml](../deploy/model-router-stack.yml),
-   with `MR_BIND` (the home server's tailnet address: the only address the port is published on), `MR_PORT`, `MR_DIR` and
-   `GITEA_REPOS` set as stack variables. The sync service copies `front_door.py` from Gitea's `main` every two
-   minutes, and the front door restarts itself when it changes.
+   with `MR_BIND` (the home server's tailnet address: the only address the port is published on), `MR_PORT` and `MR_DIR` set
+   as stack variables. The sync service fetches the code every two minutes, and the front door restarts itself when
+   it changes. It comes from the public GitHub repository's `main`. To stay on one release (0.2.0 or later), set
+   `MR_REPO_REF` to its tag; to use your own copy, set `MR_REPO_URL` to any git address that needs no sign-in.
 4. **On the GPU PC:** put the worker token in `~/.config/model-router/worker-token` (mode 600), and
    `MR_FRONT_DOOR_URL=http://<server tailnet address>:<port>` in `~/.config/model-router/worker.env`. Then:
    ```

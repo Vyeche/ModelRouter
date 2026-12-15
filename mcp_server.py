@@ -146,8 +146,8 @@ TOOLS = [
                      "tier) takes it if no local model fits or it waits more than 5 minutes. Collect it with result. "
                      "Each finished job gets a handoff note from the model that did it; to carry the work on (on "
                      "any server, by any caller), submit a new job with continue_from set to that job's id. "
-                     "With tools set, the model may call one group of read-only tools while it works (web: search "
-                     "and read pages; gitea: read repos of the owners set in config.json). Such jobs run on Strata only, and never "
+                     "With tools set, the model may call one group of read-only tools while it works (web: "
+                     "search through SearXNG). Such jobs run on Strata only, and never "
                      "change anything. To ask for one model, set model; the person at the dashboard can still "
                      "change it, and result says so."),
      "inputSchema": {"type": "object", "properties": {

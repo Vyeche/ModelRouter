@@ -71,6 +71,12 @@ class TheStack(unittest.TestCase):
         self.assertNotIn("/code/.deployed)", sync)
         self.assertIn('grep -qxF hub.py', sync)                     # files are removed only after main's list was read
 
+    def test_the_code_comes_from_a_git_address_and_needs_no_git_server_of_your_own(self):
+        text = open(STACK).read()
+        self.assertIn("${MR_REPO_URL:-https://github.com/Vyeche/ModelRouter.git}", services()["sync"])
+        self.assertIn("${MR_REPO_REF:-main}", services()["sync"])
+        self.assertNotIn("gitea", text.lower())
+
 
 def git(*a):
     return subprocess.run(["git", *a], capture_output=True, text=True, check=True).stdout.strip()
@@ -89,15 +95,17 @@ class TheSyncScript(unittest.TestCase):
         os.makedirs(self.code)
         git("clone", "-q", "--bare", "--no-local", os.path.join(HERE, ".."), self.repo)
         git("--git-dir", self.repo, "branch", "-f", "main", git("--git-dir", self.repo, "rev-parse", "HEAD"))
-        block = open(STACK).read().split("      - |\n", 1)[1].split("    mem_limit: 64m", 1)[0]
+        block = open(STACK).read().split("      - |\n", 1)[1].split("    mem_limit:", 1)[0]
         script = "\n".join(line[8:] for line in block.splitlines()).replace("$$", "$").replace("sleep 120", "exit 0")
-        self.script = script.replace("/repos/*/modelrouter.git", self.repo).replace("/code", self.code)
+        self.script = script.replace("/tmp/repo.git", os.path.join(self.t, "fetched.git")).replace("/code", self.code)
+        self.env = dict(os.environ, MR_REPO_URL="file://" + self.repo, MR_REPO_REF="main")
 
     def tearDown(self):
         shutil.rmtree(self.t)
 
     def sync(self):
-        r = subprocess.run([*SHELL, "-c", self.script], capture_output=True, text=True, timeout=60)
+        r = subprocess.run([*SHELL, "-c", self.script], capture_output=True, text=True, timeout=60,
+                           env=self.env)
         return r.stdout + r.stderr
 
     def test_one_pass_after_another(self):
@@ -124,10 +132,19 @@ class TheSyncScript(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(self.code, "guided_run.py")))
         self.assertEqual(os.stat(os.path.join(self.code, "hub.py")).st_mtime_ns, hub_time)    # unchanged: kept
 
-        before = sorted(os.listdir(self.code))                              # a main with no archive
-        with open(os.path.join(self.repo, "refs", "heads", "main"), "w") as f:
-            f.write("0" * 39 + "1\n")
+        before = sorted(os.listdir(self.code))                              # a main without the hub: not deployed
+        good = git("--git-dir", self.repo, "rev-parse", "main")
+        git("-C", work, "tag", "good", good)
+        git("-C", work, "push", "-q", "origin", "good")
+        git("-C", work, "rm", "-q", "hub.py")
+        git("-C", work, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "no hub")
+        git("-C", work, "push", "-q", "origin", "main")
         self.assertIn("sync FAILED", self.sync())
+        self.assertEqual(sorted(os.listdir(self.code)), before)
+        self.env["MR_REPO_REF"] = "good"                                    # a tag pins that release
+        self.assertEqual(self.sync().strip(), "")                           # already what is deployed
+        self.env["MR_REPO_URL"] = "file://" + os.path.join(self.t, "nowhere.git")
+        self.assertIn("SYNC ERROR", self.sync())                            # out of reach: the code stays as it is
         self.assertEqual(sorted(os.listdir(self.code)), before)
 
 

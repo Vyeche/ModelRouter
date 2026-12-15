@@ -64,7 +64,7 @@ PC owns everything that touches the GPU, and the front door sends it work over t
 
 ## 5. Image and stack (phase 2 only)
 
-- Build the image from the repo and push it to the Gitea container registry.
+- Build the image from the repo and push it to a container registry.
 - A compose file for Portainer, stack named `model-router` (never "prod").
 - Read-only root, non-root user, secrets as files, private config mounted from outside the repo, a server dataset for
   queue state.
