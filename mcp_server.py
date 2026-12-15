@@ -23,6 +23,7 @@ settings batch_queue.py and model_router.py read.
 """
 import argparse
 import contextlib
+import difflib
 import json
 import time
 import os
@@ -123,6 +124,7 @@ def tool_maintenance(args):
 
 JOB_ID = {"type": "string", "description": "The id submit returned."}
 LOCAL_ONLY = {"maintenance"}       # tools for chats on this PC only: never offered to other machines (remote_calls)
+REQUIRED_ARGUMENTS = {"submit": ("prompt", "description")}
 TOOLS = [
     {"name": "advise",
      "description": ("Which local model (Strata or Lemonade) suits a kind of task, from AI Model Lab's scores: the "
@@ -225,7 +227,8 @@ TOOLS = [
                                            "do next. cloud_ok only if that job had it too. Submit the earlier job "
                                            "first and use the id it returns: never send a follow-up in the same "
                                            "set of parallel tool calls as the job it continues.")}},
-         "required": ["prompt", "description"], "additionalProperties": False},
+         # Validate in call_tool so clients report all missing fields together and forward unknown keys for hints.
+         "additionalProperties": True},
      "fn": tool_submit},
     {"name": "result",
      "description": "A job's status (and what it is waiting for), and its answer once done. Optionally wait.",
@@ -364,10 +367,21 @@ def call_tool(name, args):
         if spec["name"] == name:
             allowed = set(spec["inputSchema"].get("properties", {}))
             unknown = sorted(set(args or {}) - allowed)
+            missing = sorted(set(REQUIRED_ARGUMENTS.get(name, spec["inputSchema"].get("required", []))) - set(args or {}))
+            problems = []
+            if missing:
+                problems.append(f"missing required argument(s): {', '.join(missing)}")
             if unknown:
                 # Refuse instead of dropping them: a misspelt continue_from once ran a follow-up with no context.
-                msg = (f"unknown argument(s) {', '.join(unknown)}; {name} takes: {', '.join(sorted(allowed))}. "
-                       "Call it again with those names exactly.")
+                details = []
+                for key in unknown:
+                    # "instruction" is a common conceptual near-miss for the required "prompt" field.
+                    alias = {"instruction": "prompt"}.get(key)
+                    suggestion = [alias] if alias in allowed else difflib.get_close_matches(key, allowed, n=1, cutoff=0.45)
+                    details.append(f"{key} (did you mean {suggestion[0]}?)" if suggestion else key)
+                problems.append(f"unknown argument(s) {', '.join(details)}; {name} takes: {', '.join(sorted(allowed))}")
+            if problems:
+                msg = ". ".join(problems) + "."
                 log_call(name, args, msg)
                 return {"content": [{"type": "text", "text": f"Error: {msg}"}], "isError": True}
             log_call(name, args)

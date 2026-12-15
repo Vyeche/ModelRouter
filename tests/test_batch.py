@@ -306,7 +306,8 @@ class BatchE2E(unittest.TestCase):
         for odd in ([], "x", 1):                               # not a JSON-RPC object: an error reply, not a crash
             self.assertEqual(mcp_server.handle(odd)["error"]["code"], -32600)
         spec = next(t for t in mcp_server.TOOLS if t["name"] == "submit")
-        self.assertEqual(spec["inputSchema"]["required"], ["prompt", "description"])
+        self.assertNotIn("required", spec["inputSchema"])
+        self.assertTrue(spec["inputSchema"]["additionalProperties"])
         old_dir = os.environ.get("MODEL_ROUTER_BATCH_DIR")
         os.environ["MODEL_ROUTER_BATCH_DIR"] = os.path.join(self.tmp, "jobs")
         try:
@@ -317,7 +318,7 @@ class BatchE2E(unittest.TestCase):
             else:
                 os.environ["MODEL_ROUTER_BATCH_DIR"] = old_dir
         self.assertTrue(r["isError"])
-        self.assertIn("add a description", r["content"][0]["text"])
+        self.assertIn("missing required argument(s): description", r["content"][0]["text"])
         msgs = "\n".join(json.dumps(m) for m in (
             {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}},
             {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "queue", "arguments": {}}})) + "\n"
@@ -357,6 +358,12 @@ class BatchE2E(unittest.TestCase):
         self.assertTrue(r["isError"])
         self.assertIn("unknown argument(s) continueFrom", r["content"][0]["text"])
         self.assertIn("continue_from", r["content"][0]["text"])
+        # Required arguments are reported together, and a misspelled key gets the nearest declared name.
+        r = mcp_server.call_tool("submit", {"instruction": "x", "cloud_ok": False})
+        message = r["content"][0]["text"]
+        self.assertTrue(r["isError"])
+        self.assertIn("missing required argument(s): description, prompt", message)
+        self.assertIn("instruction (did you mean prompt?)", message)
         log = open(os.path.join(self.tmp, "jobs", "mcp-calls.log")).read()
         self.assertIn('"keys": ["continueFrom", "description", "prompt"]', log)
         self.assertNotIn('"x"', log)                                   # names only, never values
