@@ -739,7 +739,7 @@ home folder, and keys starting with `_` are notes.
 
 | Key | What it is | Default | Overridden by |
 |---|---|---|---|
-| `lab_path` | The models' measured test scores (a lab JSON file) | `~/.config/model-router/lab.json` | `MODEL_ROUTER_LAB` |
+| `lab_path` | The models' measured test scores (a lab JSON file). A missing file is fine on a fresh install. If the file is damaged, the error names it. | `~/.config/model-router/lab.json` | `MODEL_ROUTER_LAB` |
 | `ollama_url` | Optional: an Ollama box that keeps one model loaded | none shown; `http://127.0.0.1:11434` is tried | `OLLAMA_URL` |
 | `mcp.web` | Command that starts the web tools' MCP server | `searxng-mcp` | |
 | `strata_url` | Optional: where Strata answers on this PC | `http://127.0.0.1:8160` (else 8080) | `STRATA_URL` |

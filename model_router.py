@@ -119,9 +119,16 @@ def load_lab():
     """AI Model Lab's scores, or no rows at all when the file isn't there (a fresh install has none yet): then no
     local model is known to fit, and jobs go to added servers and the cloud by their own rules."""
     try:
-        return load_json(LAB)
+        lab = load_json(LAB)
     except FileNotFoundError:
         return {"rows": []}
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        raise ValueError(f"Can't read scores from {LAB}: {exc}") from exc
+
+    rows = lab.get("rows") if isinstance(lab, dict) else None
+    if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+        raise ValueError(f"Can't read scores from {LAB}: expected a list of score records in 'rows'")
+    return lab
 
 
 def model_key(row):

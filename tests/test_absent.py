@@ -147,6 +147,15 @@ class Absent(unittest.TestCase):
             f.write("{broken")
         self.assertFalse(bq.no_scores())
 
+    def test_damaged_scores_file_names_the_problem(self):
+        for contents in ("", "[]", '{"rows": 5}', '{"rows": [null]}', "{}"):
+            with self.subTest(contents=contents):
+                with open(mr.LAB, "w", encoding="utf-8") as f:
+                    f.write(contents)
+                with self.assertRaisesRegex(ValueError, r"Can't read scores from .*none\.json"):
+                    mr.load_lab()
+                self.assertFalse(bq.no_scores())
+
     def test_a_loaded_model_takes_a_job_without_scores(self):
         job = {"task": "code", "fits": {}, "no_scores": True}
         policy = bq._policy()
