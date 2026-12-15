@@ -1086,6 +1086,12 @@ def local_view(job, policy, qs, lab=None, _cache=None, provs=None):
     return v
 
 
+def any_model(job):
+    """A job sent while there are no model scores to choose by: any loaded model may take it, unless someone named one
+    (a model on this PC, an added server or the cloud), which then is the only one."""
+    return bool(job.get("no_scores")) and not job.get("override")
+
+
 def runnable_here(job, state, policy, fallback=False):  # noqa: D401
     """Which local server can run this job now: ('strata'|'lemonade', model_id, think) or None."""
     server, model_id = state.get("server"), state.get("model_id")
@@ -1096,7 +1102,7 @@ def runnable_here(job, state, policy, fallback=False):  # noqa: D401
     if job.get("tools") and server != "strata":
         return None                        # tools jobs run on Strata only
     fits = job.get("fits")
-    if fits is None or job.get("no_scores"):      # task unclear, or no scores to choose by: any loaded model
+    if fits is None or any_model(job):      # task unclear, or no scores to choose by: any loaded model
         return server, model_id, bool(job.get("think"))
     key = mr.loaded_key(model_id, policy)
     if key in fits:
@@ -1303,6 +1309,7 @@ def _nowhere_to_run(job, provs, qs, policy, cloud):
     if loose:
         box = ollama_settings(policy)["enabled"]
         here = _here_for("strata", "lemonade", *(["ollama"] if box else []), ollama_on=box)
+        here["ollama"] = here["ollama"] and not job.get("think")          # that box never takes a thinking job
         if here["gate"] and (here["strata"] or here["lemonade"]) or here["ollama"] and qs["spare"]:
             return None
     if provider_could_take(job, provs, True) or loose and here["ollama"]:
@@ -1612,7 +1619,7 @@ def runnable_on_ollama(job, loaded, policy, fallback=False):
     if not loaded or job.get("think") or job.get("tools") or job.get("helpers_off"):
         return None                   # helpers_off: a helper's draft failed its second look; a stronger model redoes it
     fits = job.get("fits")
-    if job.get("no_scores"):
+    if any_model(job):
         return loaded[0]              # no scores to choose by: the model it has loaded
     for name in loaded:
         key = mr.loaded_key(name, policy)
@@ -2037,7 +2044,7 @@ def waiting_for(job, policy, qs=None, short=False, provs=None):
         what = "Strata (any model: tools jobs run only there)"
     elif fits is None:
         what = "any loaded model"
-    elif job.get("no_scores"):
+    elif any_model(job):
         what = "any loaded model"
     elif not fits:
         what = ("every local model that fits is switched off on the Settings page" if job.get("local_all_off")
@@ -4475,7 +4482,7 @@ def _model_change(job, model, allow_cloud, policy, by):
             raise ValueError("a tools job, and any job in a chain that used tools, stays on Strata")
         if job.get("images"):
             raise ValueError("images never go to an added server")
-        if job.get("task") not in PROVIDER_TASKS:
+        if job.get("task") not in PROVIDER_TASKS and not job.get("no_scores"):
             raise ValueError(f"an added server takes chat and code jobs only, not {job.get('task')}")
         ch.update(fits={}, override={"model": model, "where": "provider", "provider": pid, "by": by},
                   cloud_first=None, provider_not_before=0, provider_skipped=False)

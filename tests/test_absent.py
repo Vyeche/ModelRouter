@@ -136,6 +136,24 @@ class Absent(unittest.TestCase):
         self.assertEqual(bq.runnable_here(job, {"server": "strata", "model_id": "any"}, policy)[:2], ("strata", "any"))
         self.assertIsNone(bq.runnable_on_ollama({"task": "code", "fits": {}}, ["llama3:8b"], policy))
 
+    def test_a_named_model_is_the_only_one(self):
+        policy, state = bq._policy(), {"server": "strata", "model_id": "any"}
+        for where in ("cloud", "provider", "strata"):
+            job = {"task": "code", "fits": {}, "no_scores": True, "override": {"model": "m", "where": where}}
+            self.assertIsNone(bq.runnable_here(job, state, policy), where)
+            self.assertIsNone(bq.runnable_on_ollama(job, ["llama3:8b"], policy), where)
+        self.provs = [LM]
+        bq._change_settings({"spare": True})
+        j = self.send(task="reasoning", model="prov-lm/my-model")
+        self.assertEqual((j["status"], j["override"]["where"]), ("waiting", "provider"))
+
+    def test_a_thinking_job_does_not_wait_for_an_ollama_box(self):
+        bq._change_settings({"spare": True})
+        with mock.patch.dict(os.environ, {"OLLAMA_URL": "http://192.168.1.50:11434"}), \
+                mock.patch.object(bq, "ollama_settings", lambda *a, **k: {"enabled": True, "url": "", "off": False, "paused": False}):
+            self.assertEqual(self.send(task="code")["status"], "waiting")
+            self.assertEqual(self.send(task="code", think=True)["status"], "failed")
+
     def test_the_hub_waits_for_its_machines(self):
         with mock.patch.dict(os.environ, {"MODEL_ROUTER_HUB": "on"}):
             self.assertEqual(self.send(task="code")["status"], "waiting")
