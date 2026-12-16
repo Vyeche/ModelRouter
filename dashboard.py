@@ -704,7 +704,7 @@ def where():
 def _badge():
     label, cls, tip = where()
     return (f'<span class="where {cls}" title="{tip}">{label}</span>'
-            f'<span class="build" title="Release, feature, bug, and build">v{mr.VERSION} · build {mr.BUILD}</span>')
+            f' <span class="build" title="Release, feature, bug, and build">v{mr.VERSION} · build {mr.BUILD}</span>')
 
 
 def _packed(data, accepts):

@@ -755,7 +755,7 @@ class WhereTheDashboardRuns(unittest.TestCase):
     def test_the_hub_says_hub_server(self):
         page, login = self.pages(True)
         self.assertIn("<title>Model Router · Hub server</title>", page)
-        self.assertRegex(page, r'<h1>Model Router</h1> <span class="where hub" title="[^"]+">Hub server</span></a>')
+        self.assertRegex(page, r'<h1>Model Router</h1> <span class="where hub" title="[^"]+">Hub server</span> <span class="build" title="Release, feature, bug, and build">v[^<]+</span></a>')
         self.assertIn('aria-label="Model Router Hub server: home"', page)
         self.assertIn("<title>Model Router · Hub server: sign in</title>", login)
         self.assertIn('class="where hub"', login)
@@ -766,7 +766,7 @@ class WhereTheDashboardRuns(unittest.TestCase):
     def test_a_pc_says_this_pc(self):
         page, login = self.pages(False)
         self.assertIn("<title>Model Router · This PC</title>", page)
-        self.assertRegex(page, r'<h1>Model Router</h1> <span class="where local" title="[^"]+">This PC</span></a>')
+        self.assertRegex(page, r'<h1>Model Router</h1> <span class="where local" title="[^"]+">This PC</span> <span class="build" title="Release, feature, bug, and build">v[^<]+</span></a>')
         self.assertNotIn('class="where hub"', page)
         self.assertIn('class="where local"', login)
         self.assertIn("~/.config/model-router/dashboard-token", login)
