@@ -703,7 +703,8 @@ def where():
 
 def _badge():
     label, cls, tip = where()
-    return f'<span class="where {cls}" title="{tip}">{label}</span>'
+    return (f'<span class="where {cls}" title="{tip}">{label}</span>'
+            f'<span class="build" title="Release, feature, bug, and build">v{mr.VERSION} · build {mr.BUILD}</span>')
 
 
 def _packed(data, accepts):
@@ -2062,6 +2063,7 @@ body.boot #servers, body.boot main { visibility: hidden; }
 .where { padding: 1px 8px; border: 1px solid var(--line); border-radius: 999px; color: var(--muted); font-size: .74rem;
   font-weight: 600; letter-spacing: .02em; white-space: nowrap; }
 .where.hub { border-color: var(--accent-line); background: var(--accent-soft); color: var(--accent-text); }
+.build { color: var(--muted); font: .72rem ui-monospace, SFMono-Regular, Consolas, monospace; white-space: nowrap; }
 .views { display: flex; gap: 2px; padding: 3px; border: 1px solid var(--line); border-radius: 9px; background: var(--panel);
   min-width: 0; max-width: 100%; overflow-x: auto; scrollbar-width: none; }
 .views::-webkit-scrollbar { display: none; }
