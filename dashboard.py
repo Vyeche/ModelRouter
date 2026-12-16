@@ -708,7 +708,7 @@ def _badge():
 
 def _foot():
     """The version, centered at the page's bottom: release, feature, bug and build, each a number (docs/RELEASING.md)."""
-    return f'<footer class="page-foot" title="Release, feature, bug, and build">{mr.VERSION_DOTTED}</footer>'
+    return f'<footer class="page-foot" title="Release, feature, bug, and build">Build: {mr.VERSION_DOTTED}</footer>'
 
 
 def _packed(data, accepts):

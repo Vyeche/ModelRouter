@@ -6,16 +6,21 @@ yes, given for each item.
 ## 1. When to release
 
 The version uses `RELEASE.FEATURE.BUG`; a separate integer is the build number. `version.py` is the source of truth.
-The dashboard and its sign-in page show all four, centered in the footer, as `RELEASE.FEATURE.BUG.BUILD`.
+The dashboard and its sign-in page show all four, centered in the footer, as `Build: RELEASE.FEATURE.BUG.BUILD`.
+`tools/version_bump.py` applies the rules below and the Gitea tests check refuses a pull request whose build number
+didn't go up, so the number can't sit still while `main` moves.
 
 - **Release:** increment for a breaking change; reset Feature and Bug to 0.
 - **Feature:** increment for a backward-compatible feature; reset Bug to 0.
 - **Bug:** increment for a backward-compatible fix.
 - The Release number stays at 0 until the project is ready for its first stable major release.
-- **Build:** increment for each code change merged to `main` and deployed. Do not change it for restarting or
+- **Build:** increment for each change merged to `main` and deployed. Do not change it for restarting or
   redeploying the same code, and do not reset it when the three-part version changes.
 
-For example, `0.2.0+build.1` means Release 0, Feature 2, Bug 0, Build 1. Run `model-router --version` to print the
+Before opening the pull request, run `python3 tools/version_bump.py` with what the change is (`--feature`, `--bug`,
+`--release`, or nothing for a plain change) and commit `version.py` in the same pull request.
+
+For example, `0.2.0+build.2` means Release 0, Feature 2, Bug 0, Build 2. Run `model-router --version` to print the
 version and build. `model-router status --json`, the MCP `serverInfo.version`, and the front door and hub `/health`
 responses expose them for debugging.
 
@@ -24,8 +29,9 @@ Release when a set of changes has run on a real queue for at least a day with no
 ## 2. Release steps
 
 1. The work is merged on Gitea, each change through its own pull request with checks passing.
-2. Still on Gitea, update the three version numbers and next build in `version.py`; add the version's section to
-   `CHANGELOG.md`: New, Fixed, and "What is still early" with the real numbers.
+2. `version.py` already names the number: every change's pull request raised the build, and a feature or a bug its
+   own number (`tools/version_bump.py`). Add the version's section to `CHANGELOG.md`: New, Fixed, and "What is still
+   early" with the real numbers.
 3. In the same change, update the README, this guide, the wiki's Releasing page, and any picture that no longer
    matches the page.
 4. Copy all of it to GitHub through a sync pull request (see `AGENTS.md`, "The public copy on GitHub"). Its body

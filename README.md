@@ -22,10 +22,14 @@ turn that always puts your Strata model back (see below).
 
 ModelRouter reports `RELEASE.FEATURE.BUG` plus a separate build number. `version.py` is the source of truth. The
 current version, `0.2.0` build `2`, appears as `ModelRouter 0.2.0 (build 2)` or `0.2.0+build.2`. The dashboard and
-its sign-in page show the whole number centered in the footer as `0.2.0.2` (release, feature, bug, build), so a
-glance says which code a page is running. Run `model-router --version` or `model-router status --json`; the MCP
-handshake and service health checks report the same version and build. See
-[the release guide](docs/RELEASING.md) for the numbering rules and update steps.
+its sign-in page show the whole number centered in the footer as `Build: 0.2.0.2` (release, feature, bug, build), so
+a glance says which code a page is running. Run `model-router --version` or `model-router status --json`; the MCP
+handshake and service health checks report the same version and build.
+
+The numbers move by rule, not by memory. Before a pull request, run `python3 tools/version_bump.py` with what the
+change is: `--feature` raises Feature and resets Bug, `--bug` raises Bug, `--release` raises Release and resets the
+rest, and no flag raises only the build, which every change does. The Gitea tests check refuses a pull request whose
+build number didn't go up. See [the release guide](docs/RELEASING.md) for the rules and update steps.
 
 ![A tour of the ModelRouter dashboard on demo data, with a short caption for each part. The Queue page has a tab and a status light for each server, this PC's readings and the limits in one row. A new job slides in and others finish. The Servers page shows this PC's last hour as charts and a card for each server; a red diamond marks one that stopped answering. Last, the Queue page on a phone.](docs/images/tour.gif)
 

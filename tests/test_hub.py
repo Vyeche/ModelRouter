@@ -757,12 +757,12 @@ class WhereTheDashboardRuns(unittest.TestCase):
         self.assertIn("<title>Model Router · Hub server</title>", page)
         self.assertRegex(page, r'<h1>Model Router</h1> <span class="where hub" title="[^"]+">Hub server</span></a>')
         self.assertRegex(page, r'<footer class="page-foot" title="Release, feature, bug, and build">'
-                               r'\d+\.\d+\.\d+\.\d+</footer>')
+                               r'Build: \d+\.\d+\.\d+\.\d+</footer>')
         self.assertIn('aria-label="Model Router Hub server: home"', page)
         self.assertIn("<title>Model Router · Hub server: sign in</title>", login)
         self.assertIn('class="where hub"', login)
         self.assertRegex(login, r'<footer class="page-foot" title="Release, feature, bug, and build">'
-                                r'\d+\.\d+\.\d+\.\d+</footer>')
+                                r'Build: \d+\.\d+\.\d+\.\d+</footer>')
         self.assertIn("MR_DASH_TOKEN_FILE", login)                  # where the hub's token really is
         self.assertNotIn("~/.config/model-router/dashboard-token", login)
         self.assertNotIn("{msg}", login)
@@ -772,7 +772,7 @@ class WhereTheDashboardRuns(unittest.TestCase):
         self.assertIn("<title>Model Router · This PC</title>", page)
         self.assertRegex(page, r'<h1>Model Router</h1> <span class="where local" title="[^"]+">This PC</span></a>')
         self.assertRegex(page, r'<footer class="page-foot" title="Release, feature, bug, and build">'
-                               r'\d+\.\d+\.\d+\.\d+</footer>')
+                               r'Build: \d+\.\d+\.\d+\.\d+</footer>')
         self.assertNotIn('class="where hub"', page)
         self.assertIn('class="where local"', login)
         self.assertIn("~/.config/model-router/dashboard-token", login)

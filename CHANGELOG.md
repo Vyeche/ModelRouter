@@ -6,7 +6,10 @@
 - **Release and build details:** the CLI, MCP handshake, and service health checks report the version and build to
   make it easier to compare installations while debugging.
 - **The version at the bottom of the page:** the dashboard and its sign-in page show it centered in the footer as
-  four numbers, release, feature, bug and build (for example `0.2.0.2`), so a glance says which code a page runs.
+  `Build: 0.2.0.2` (release, feature, bug, build), so a glance says which code a page runs.
+- **Numbers that move by rule:** `tools/version_bump.py` raises Release, Feature, Bug, or only Build for a change,
+  and the Gitea tests check refuses a pull request whose build number didn't go up, so the footer can't show an old
+  build.
 
 ### Fixed
 - **The page no longer jumps while it loads.** The switches and the page under them stay out of sight until the
