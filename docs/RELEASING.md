@@ -5,18 +5,28 @@ yes, given for each item.
 
 ## 1. When to release
 
-- **Patch (0.1.x):** fixes only. No announcement beyond the release notes.
-- **Minor (0.x.0):** something new a user would notice (a feature, a new page, a new setting).
-- **Major:** a change that breaks existing setups.
+The version uses `RELEASE.FEATURE.BUG`; a separate integer is the build number. `version.py` is the source of truth.
+
+- **Release:** increment for a breaking change; reset Feature and Bug to 0.
+- **Feature:** increment for a backward-compatible feature; reset Bug to 0.
+- **Bug:** increment for a backward-compatible fix.
+- The Release number stays at 0 until the project is ready for its first stable major release.
+- **Build:** increment for each code change merged to `main` and deployed. Do not change it for restarting or
+  redeploying the same code, and do not reset it when the three-part version changes.
+
+For example, `0.2.0+build.1` means Release 0, Feature 2, Bug 0, Build 1. Run `model-router --version` to print the
+version and build. `model-router status --json`, the MCP `serverInfo.version`, and the front door and hub `/health`
+responses expose them for debugging.
 
 Release when a set of changes has run on a real queue for at least a day with no new failures.
 
 ## 2. Release steps
 
 1. The work is merged on Gitea, each change through its own pull request with checks passing.
-2. Still on Gitea, add the version's section to `CHANGELOG.md`: New, Fixed, and "What is still early" with the
-   real numbers.
-3. In the same change, update the docs: README and any picture that no longer matches the page.
+2. Still on Gitea, update the three version numbers and next build in `version.py`; add the version's section to
+   `CHANGELOG.md`: New, Fixed, and "What is still early" with the real numbers.
+3. In the same change, update the README, this guide, the wiki's Releasing page, and any picture that no longer
+   matches the page.
 4. Copy all of it to GitHub through a sync pull request (see `AGENTS.md`, "The public copy on GitHub"). Its body
    lists the changes it carries; the release notes come from it. Update the wiki.
 5. The maintainer tags the release on GitHub, on the commit that sync brought, and publishes the notes. Nothing is

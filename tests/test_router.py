@@ -4,6 +4,8 @@ import os
 import tempfile
 import sys
 import unittest
+import contextlib
+import io
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 os.environ["MODEL_ROUTER_CONFIG"] = os.devnull  # never read this machine's config.json
@@ -49,6 +51,13 @@ class Router(unittest.TestCase):
 
     def keys(self, task, context=None):
         return [k for k, _ in mr.candidates(LAB, POLICY, task, context)]
+
+    def test_version_command_reports_release_and_build(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), self.assertRaises(SystemExit) as raised:
+            mr.main(["--version"])
+        self.assertEqual(raised.exception.code, 0)
+        self.assertEqual(out.getvalue().strip(), mr.VERSION_TEXT)
 
     def test_denied_strata_model_never_listed(self):
         self.assertNotIn("qwen4", self.keys("code"))

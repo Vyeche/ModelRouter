@@ -49,6 +49,7 @@ import batch_queue as bq  # noqa: E402
 import front_door as fd  # noqa: E402
 import hub_lanes as hl  # noqa: E402
 import remote_calls as rc  # noqa: E402
+from version import BUILD, VERSION, VERSION_ID  # noqa: E402
 
 MAX_REPORT = 64 << 10       # a machine's report
 MAX_LAB = 8 << 20           # the home machine's lab scores
@@ -319,7 +320,7 @@ class LocalCalls:
 class Handler(fd.Handler):
     """The front door's request helpers (_send, _bearer, _body, _log), with the machines' routes only."""
 
-    server_version = "model-router-hub"
+    server_version = f"model-router-hub/{VERSION_ID}"
 
     def handle_one_request(self):
         """Each request, including the next one on a kept-alive connection, gets HEAD_S for its line and headers."""
@@ -363,7 +364,8 @@ class Handler(fd.Handler):
         path, _, query = self.path.partition("?")
         if path == "/health":                  # asked without a sign-in: never keeps the connection (#151)
             self.close_connection = True
-            return self._send(200, {"ok": True, "hub": True}, extra={"Connection": "close"})
+            return self._send(200, {"ok": True, "hub": True, "version": VERSION, "build": BUILD},
+                              extra={"Connection": "close"})
         if path == "/mcp":
             return self._send(405, extra={"Allow": "POST"})
         if path != "/machine/next":

@@ -29,6 +29,9 @@ import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+HERE = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, HERE)
+from version import BUILD, VERSION, VERSION_ID
 
 PROTOCOLS = ("2025-06-18", "2025-03-26", "2024-11-05")
 MAX_BODY = 4 << 20          # a submit carries its text inline: 4 MB is above the queue's own limits
@@ -204,7 +207,7 @@ NOT_CONNECTED = ("Model Router's GPU PC isn't connected right now (asleep, off, 
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "model-router-front-door"
+    server_version = f"model-router-front-door/{VERSION_ID}"
     protocol_version = "HTTP/1.1"
     timeout = 60                        # a client that stops sending mid-request is dropped, not waited on forever
 
@@ -340,7 +343,8 @@ class Handler(BaseHTTPRequestHandler):
         t0 = time.time()
         path = self.path.split("?")[0]
         if path == "/health":
-            return self._send(200, {"ok": True, "worker": self.server.hub.connected()})
+            return self._send(200, {"ok": True, "worker": self.server.hub.connected(),
+                                    "version": VERSION, "build": BUILD})
         if path == "/mcp":
             return self._send(405, extra={"Allow": "POST"})
         if path == "/worker/next":
