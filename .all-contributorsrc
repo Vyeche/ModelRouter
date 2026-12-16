@@ -1,10 +1,26 @@
 {
+  "files": [
+    "README.md"
+  ],
+  "imageSize": 100,
+  "commit": false,
+  "commitType": "docs",
+  "commitConvention": "angular",
+  "contributors": [
+    {
+      "login": "ziyad455",
+      "name": "Ziyad Tber",
+      "avatar_url": "https://avatars.githubusercontent.com/u/182938716?v=4",
+      "profile": "https://github.com/ziyad455",
+      "contributions": [
+        "code"
+      ]
+    }
+  ],
+  "contributorsPerLine": 7,
   "projectName": "ModelRouter",
   "projectOwner": "Vyeche",
   "repoType": "github",
-  "files": ["README.md"],
-  "imageSize": 64,
-  "commit": false,
-  "contributorsPerLine": 7,
-  "contributors": []
+  "repoHost": "https://github.com",
+  "skipCi": true
 }
