@@ -448,7 +448,10 @@ def save(job):
 
 
 def update(job_id, **kw):
-    """Re-read, change, save. Never overwrites a cancel."""
+    """Re-read, change, save. Never overwrites a cancel.
+    No lock: a read, change and write of one job. So never call it on a job a worker may be finishing at the same
+    moment - the write lands over the answer written in between (#228). A job's own labels and the ids of the other
+    steps of its job go in as it is first saved: see submit's _id and _labels."""
     if _GIVEN is not None:
         return _GIVEN.update(job_id, **kw)
     job = load(job_id)
@@ -2238,18 +2241,23 @@ def _save_image_copies(job_id, copies, folder=None):
 
 def submit(prompt, who, think=False, yesno=False, files=(), images=(), max_tokens=None, cloud_ok=False,
            description=None, continue_from=None, task=None, tools=None, model=None, difficulty=None, combine=False,
-           _check_of=None, copies=(), image_copies=(), split=None, _parts=None, _choice=None, agent=None):
+           _check_of=None, copies=(), image_copies=(), split=None, _parts=None, _choice=None, agent=None,
+           _id=None, _labels=None):
     """combine: two models work on it. The job is submitted as a first draft, and a second job (the one returned)
     has a different model check the draft against the task and give the final answer. Both are ordinary jobs:
     each goes only where it would be allowed on its own, and each counts against the limits.
     split: cut the files' text into parts that run at the same time, then join them (see submit_split). Only while
     Split jobs is on (the switch at the top of the queue page; off by default): off, the job runs whole, and says so.
     agent: which assistant sent it, when known (Claude Code, Codex, oh-my-pi, OpenCode): shown with the job so the
-    dashboard can pair it with that agent's reminders."""
+    dashboard can pair it with that agent's reminders.
+    _id / _labels: the job's id and its own fields, set as it is first saved. A job made of several steps (split
+    parts and their join, a draft and its check) gives each step the others' ids this way, so nothing is written to a
+    job once it can start: a quick server may finish it in the moment between, and the write would undo its answer
+    (#228)."""
     if split and not queue_settings().get("split"):
-        job = submit(prompt, who, think, yesno, files, images, max_tokens, cloud_ok, description, continue_from, task,
-                     tools, model, difficulty, combine, _check_of, copies, image_copies, agent=agent)
-        return update(job["id"], split_off=True)
+        return submit(prompt, who, think, yesno, files, images, max_tokens, cloud_ok, description, continue_from, task,
+                      tools, model, difficulty, combine, _check_of, copies, image_copies, agent=agent,
+                      _labels={"split_off": True})
     if split:
         return submit_split(prompt, who, think, yesno, files, images, max_tokens, cloud_ok, description, continue_from,
                             task, tools, model, difficulty, combine, split, copies, image_copies, agent=agent)
@@ -2257,22 +2265,23 @@ def submit(prompt, who, think=False, yesno=False, files=(), images=(), max_token
         raise ValueError("combine doesn't go with tools, yesno, images or a named model: it needs two models free to "
                          "choose, and the checking step gets text only")
     if combine:
+        check_id = secrets.token_hex(6)        # held back: the draft names its checking step as it is first saved
         draft = submit(prompt, who, think, False, files, images, max_tokens, cloud_ok,
                        "First draft: " + short_description(description, prompt), continue_from, task, None, None, difficulty,
-                       copies=copies, agent=agent)
+                       copies=copies, agent=agent, _labels={"combine": "draft", "combine_check": check_id})
         if draft["status"] not in OPEN:
             return draft
-        update(draft["id"], combine="draft")
         try:
+            # the checking step has the draft's level; it is the sender's word only if the sender gave one
             check = submit(COMBINE_ASK, who, think, False, (), (), max_tokens, cloud_ok, description, draft["id"],
                            draft.get("task") if draft.get("task") in TASKS_YOU_CAN_NAME else None, None, None,
-                           draft.get("difficulty"), _check_of=draft["id"], agent=agent)
+                           draft.get("difficulty"), _check_of=draft["id"], agent=agent, _id=check_id,
+                           _labels={"difficulty_by": draft.get("difficulty_by"),
+                                    "difficulty_why": draft.get("difficulty_why")})
         except ValueError:
             cancel(draft["id"])            # the second step couldn't be queued (the sender's job limit): no half job
             raise
-        update(draft["id"], combine_check=check["id"])
-        # the checking step has the draft's level; it is the sender's word only if the sender gave one
-        return update(check["id"], difficulty_by=draft.get("difficulty_by"), difficulty_why=draft.get("difficulty_why"))
+        return check
     prompt = str(prompt or "").strip()
     copies = clean_copies(copies)
     image_copies = clean_image_copies(image_copies)
@@ -2329,7 +2338,7 @@ def submit(prompt, who, think=False, yesno=False, files=(), images=(), max_token
     mine = [j for j in all_jobs() if j.get("who") == who and j.get("status") in OPEN]
     if len(mine) >= MAX_OPEN:
         raise ValueError(f"{who} already has {len(mine)} unfinished jobs (limit {MAX_OPEN}); collect some first")
-    job = {"id": secrets.token_hex(6), "who": who, "prompt": prompt, "files": [os.path.abspath(p) for p in files],
+    job = {"id": _id or secrets.token_hex(6), "who": who, "prompt": prompt, "files": [os.path.abspath(p) for p in files],
            "images": [os.path.abspath(p) for p in images], "think": bool(think), "yesno": bool(yesno),
            "max_tokens": int(max_tokens) if max_tokens else None, "cloud_ok": bool(cloud_ok),
            "status": "waiting", "created": time.time(), "tries": 0, "answer": None, "error": None,
@@ -2360,6 +2369,12 @@ def submit(prompt, who, think=False, yesno=False, files=(), images=(), max_token
     try:
         task, ctx, why, fits = match(prompt, len(images), extra, policy=policy, task=task or None,
                                      cloud_ok=bool(cloud_ok) and not tools)
+    except mr.LabFileError as e:      # a damaged scores file names itself, rather than every job failing on JSON (#228)
+        job.update(status="refused", finished=time.time(),
+                   error=f"{e}. Ask AI Model Lab to make it again, or move the file away: then a job goes to whatever "
+                         "model is loaded, or to an added server")
+        save(job)
+        return job
     except ValueError as e:
         job.update(status="refused", finished=time.time(), error=str(e).replace("refused: ", "not run: ", 1)
                    + ("" if "cloud_ok" in str(e) else " Use a strong cloud model."))
@@ -2410,6 +2425,8 @@ def submit(prompt, who, think=False, yesno=False, files=(), images=(), max_token
         job.update(split="join", parts=list(_parts))
     job["waiting_for"] = (f"{len(_parts)} of {len(_parts)} parts to finish" if _parts
                           else waiting_for(job, policy, provs=provs))
+    if _labels:
+        job.update(_labels)               # the job's own labels, in its first saved self (#228)
     save(job)
     ensure_dispatcher()
     return load(job["id"])
@@ -2523,6 +2540,7 @@ def submit_split(prompt, who, think, yesno, files, images, max_tokens, cloud_ok,
     if len(pieces) < 2:
         raise ValueError("the text is too short to cut into parts: send it as one job")
     n, desc, made = len(pieces), short_description(description, prompt), []
+    join_id = secrets.token_hex(6)        # held back: every part names its joining step as it is first saved (#228)
 
     def undo():
         for j in made:
@@ -2531,7 +2549,8 @@ def submit_split(prompt, who, think, yesno, files, images, max_tokens, cloud_ok,
         try:
             part = submit(prompt + SPLIT_PART_NOTE.format(k=k, n=n), who, think, False, (), (), max_tokens, cloud_ok,
                           f"Part {k} of {n}: {desc}", None, task, None, None, difficulty,
-                          copies=[{"name": f"part {k} of {n}", "text": piece}], agent=agent)
+                          copies=[{"name": f"part {k} of {n}", "text": piece}], agent=agent,
+                          _labels={"split": "part", "split_of": join_id, "part": f"{k}/{n}"})
         except ValueError:
             undo()
             raise
@@ -2542,15 +2561,13 @@ def submit_split(prompt, who, think, yesno, files, images, max_tokens, cloud_ok,
     try:
         join = submit(SPLIT_JOIN_ASK + prompt, who, think, False, (), (), max_tokens, cloud_ok, desc, None,
                       made[0].get("task") if made[0].get("task") in TASKS_YOU_CAN_NAME else None, None, None,
-                      difficulty, _parts=[j["id"] for j in made], agent=agent)
+                      difficulty, _parts=[j["id"] for j in made], agent=agent, _id=join_id)
     except ValueError:
         undo()
         raise
     if join["status"] not in TAKEN:
         undo()
         return join
-    for k, j in enumerate(made, 1):
-        update(j["id"], split="part", split_of=join["id"], part=f"{k}/{n}")
     return load(join["id"])
 
 
@@ -4488,8 +4505,10 @@ def move(job_id, where):
         lock.close()
 
 
-def retry(job_id, _choice=None):
-    """Submit a finished job again (failed, expired, cancelled or done) as a new job. _choice: set_model's."""
+def retry(job_id, _choice=None, _labels=None, _part=False):
+    """Submit a finished job again (failed, expired, cancelled or done) as a new job. _choice: set_model's.
+    _labels / _part: only for a joining step re-running one of its parts (_retry_join): the new part is born with its
+    labels, and no one sends a part on its own (#228)."""
     old = load(job_id)
     if old.get("status") in OPEN:
         raise ValueError("this job hasn't finished")
@@ -4497,6 +4516,9 @@ def retry(job_id, _choice=None):
         raise ValueError("a refused job would be refused again")
     if old.get("parts"):
         return _retry_join(old, _choice)
+    if old.get("split_of") and not _part:
+        raise ValueError(f"this is part {old.get('part') or 'of a split job'}: run the joining step again, and it re-runs "
+                         "the parts that need it")
     images, image_copies = old.get("images") or [], []
     if old.get("image_copies"):            # sent as copies: again as copies, so it still runs anywhere (#158)
         try:
@@ -4512,7 +4534,7 @@ def retry(job_id, _choice=None):
                   images=images, max_tokens=old.get("max_tokens"), cloud_ok=old.get("cloud_ok"),
                   description=old.get("description") if old.get("described_by") == "submitter" else None,
                   continue_from=old.get("continue_from"), tools=old.get("tools"), task=_named_task(old), _choice=_choice,
-                  agent=old.get("agent"))
+                  agent=old.get("agent"), _labels=_labels)
 
 
 def _named_task(job):
@@ -4522,6 +4544,7 @@ def _named_task(job):
 def _retry_join(old, choice):
     """A split job's joining step again: the parts that finished are used as they are, the others run again first."""
     cleanup()                         # first: a part too old to keep is missed here, not after the new join is sent
+    join_id = secrets.token_hex(6)    # held back: a part started again names it from its first saving (#228)
     parts, again = [], []
 
     def undo():
@@ -4534,14 +4557,15 @@ def _retry_join(old, choice):
             except (OSError, ValueError):
                 raise ValueError(f"part {k} of this split job is no longer kept: send the whole text again") from None
             if part.get("status") not in TAKEN:
-                part = retry(pid)
+                part = retry(pid, _labels={"split": "part", "split_of": join_id, "part": f"{k}/{len(old['parts'])}"},
+                             _part=True)
                 again.append(part["id"])
                 if part.get("status") not in TAKEN:
                     raise ValueError(f"part {k} of this split job can't run again: {part.get('error')}")
             parts.append(part["id"])
         join = submit(old["prompt"], old["who"], think=old.get("think"), max_tokens=old.get("max_tokens"),
                       cloud_ok=old.get("cloud_ok"), description=old.get("description"), task=_named_task(old),
-                      _parts=parts, _choice=choice, agent=old.get("agent"))
+                      _parts=parts, _choice=choice, agent=old.get("agent"), _id=join_id)
     except ValueError:
         undo()
         raise
@@ -4549,7 +4573,8 @@ def _retry_join(old, choice):
         undo()
         return join
     for k, pid in enumerate(parts, 1):
-        update(pid, split="part", split_of=join["id"], part=f"{k}/{len(parts)}")
+        if pid not in again:      # a part that already finished: only its chain changes, and nothing is running it
+            update(pid, split="part", split_of=join_id, part=f"{k}/{len(parts)}")
     return load(join["id"])
 
 

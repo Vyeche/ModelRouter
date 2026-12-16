@@ -133,6 +133,8 @@ def _lab_row_ok(r):
     above 0), and nothing but plain values."""
     if not isinstance(r, dict) or not all(isinstance(r.get(k), str) for k in _LAB_TEXT):
         return False
+    if not (r["id"].strip() or r["prefix"].strip()):       # an unnamed row can't be routed by the hub's own queue
+        return False
     for k, v in r.items():
         if not isinstance(k, str) or len(k) > 80:
             return False
