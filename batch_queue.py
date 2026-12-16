@@ -474,6 +474,13 @@ def all_jobs():
     return sorted(out, key=lambda j: j.get("created", 0))
 
 
+def queue_free():
+    """True when nothing is waiting or running, so a job sent now starts straight away. False when the queue is busy
+    with something already. Only what the jobs say: a reminder can then tell the agent whether it is worth handing
+    work over now."""
+    return not any(j.get("status") in OPEN for j in all_jobs())
+
+
 def _alive(pid):
     try:
         os.kill(int(pid), 0)
@@ -583,7 +590,8 @@ def _settle(job):
 def stats_line(job):
     """What the stats ledger keeps of a finished job: numbers and names only, never the prompt or answer."""
     ran = job.get("ran_on") or {}
-    return {"id": job.get("id"), "who": job.get("who"), "task": job.get("task"), "status": job.get("status"),
+    return {"id": job.get("id"), "who": job.get("who"), "agent": job.get("agent"), "task": job.get("task"),
+            "status": job.get("status"),
             "created": job.get("created"), "started": job.get("started"), "finished": job.get("finished"),
             "server": ran.get("server"), "model": ran.get("model"), "tries": job.get("tries") or 0,
             "provider": (ran.get("name") or ran.get("provider")) if ran.get("server") == "provider" else None,
@@ -2230,33 +2238,35 @@ def _save_image_copies(job_id, copies, folder=None):
 
 def submit(prompt, who, think=False, yesno=False, files=(), images=(), max_tokens=None, cloud_ok=False,
            description=None, continue_from=None, task=None, tools=None, model=None, difficulty=None, combine=False,
-           _check_of=None, copies=(), image_copies=(), split=None, _parts=None, _choice=None):
+           _check_of=None, copies=(), image_copies=(), split=None, _parts=None, _choice=None, agent=None):
     """combine: two models work on it. The job is submitted as a first draft, and a second job (the one returned)
     has a different model check the draft against the task and give the final answer. Both are ordinary jobs:
     each goes only where it would be allowed on its own, and each counts against the limits.
     split: cut the files' text into parts that run at the same time, then join them (see submit_split). Only while
-    Split jobs is on (the switch at the top of the queue page; off by default): off, the job runs whole, and says so."""
+    Split jobs is on (the switch at the top of the queue page; off by default): off, the job runs whole, and says so.
+    agent: which assistant sent it, when known (Claude Code, Codex, oh-my-pi, OpenCode): shown with the job so the
+    dashboard can pair it with that agent's reminders."""
     if split and not queue_settings().get("split"):
         job = submit(prompt, who, think, yesno, files, images, max_tokens, cloud_ok, description, continue_from, task,
-                     tools, model, difficulty, combine, _check_of, copies, image_copies)
+                     tools, model, difficulty, combine, _check_of, copies, image_copies, agent=agent)
         return update(job["id"], split_off=True)
     if split:
         return submit_split(prompt, who, think, yesno, files, images, max_tokens, cloud_ok, description, continue_from,
-                            task, tools, model, difficulty, combine, split, copies, image_copies)
+                            task, tools, model, difficulty, combine, split, copies, image_copies, agent=agent)
     if combine and (tools or yesno or model or images or image_copies):
         raise ValueError("combine doesn't go with tools, yesno, images or a named model: it needs two models free to "
                          "choose, and the checking step gets text only")
     if combine:
         draft = submit(prompt, who, think, False, files, images, max_tokens, cloud_ok,
                        "First draft: " + short_description(description, prompt), continue_from, task, None, None, difficulty,
-                       copies=copies)
+                       copies=copies, agent=agent)
         if draft["status"] not in OPEN:
             return draft
         update(draft["id"], combine="draft")
         try:
             check = submit(COMBINE_ASK, who, think, False, (), (), max_tokens, cloud_ok, description, draft["id"],
                            draft.get("task") if draft.get("task") in TASKS_YOU_CAN_NAME else None, None, None,
-                           draft.get("difficulty"), _check_of=draft["id"])
+                           draft.get("difficulty"), _check_of=draft["id"], agent=agent)
         except ValueError:
             cancel(draft["id"])            # the second step couldn't be queued (the sender's job limit): no half job
             raise
@@ -2325,6 +2335,8 @@ def submit(prompt, who, think=False, yesno=False, files=(), images=(), max_token
            "status": "waiting", "created": time.time(), "tries": 0, "answer": None, "error": None,
            "ran_on": None, "task": None, "fits": None, "description": short_description(description, prompt),
            "described_by": "submitter" if str(description or "").strip() else "prompt", "tools": tools}
+    if agent:
+        job["agent"] = str(agent)[:20]
     if copies:
         job["copies"] = copies
     if image_copies:
@@ -2458,7 +2470,7 @@ def split_text(sections, n):
 
 
 def submit_split(prompt, who, think, yesno, files, images, max_tokens, cloud_ok, description, continue_from, task,
-                 tools, model, difficulty, combine, split, copies, image_copies):
+                 tools, model, difficulty, combine, split, copies, image_copies, agent=None):
     """One long job cut into parts that run at the same time, each wherever it would be allowed on its own (#210),
     then a joining step that merges their answers. The text comes from files and file copies; the prompt is the
     instruction every part runs with. The parts go as file copies, so they can run on any server or machine. On
@@ -2519,7 +2531,7 @@ def submit_split(prompt, who, think, yesno, files, images, max_tokens, cloud_ok,
         try:
             part = submit(prompt + SPLIT_PART_NOTE.format(k=k, n=n), who, think, False, (), (), max_tokens, cloud_ok,
                           f"Part {k} of {n}: {desc}", None, task, None, None, difficulty,
-                          copies=[{"name": f"part {k} of {n}", "text": piece}])
+                          copies=[{"name": f"part {k} of {n}", "text": piece}], agent=agent)
         except ValueError:
             undo()
             raise
@@ -2530,7 +2542,7 @@ def submit_split(prompt, who, think, yesno, files, images, max_tokens, cloud_ok,
     try:
         join = submit(SPLIT_JOIN_ASK + prompt, who, think, False, (), (), max_tokens, cloud_ok, desc, None,
                       made[0].get("task") if made[0].get("task") in TASKS_YOU_CAN_NAME else None, None, None,
-                      difficulty, _parts=[j["id"] for j in made])
+                      difficulty, _parts=[j["id"] for j in made], agent=agent)
     except ValueError:
         undo()
         raise
@@ -4499,7 +4511,8 @@ def retry(job_id, _choice=None):
                   copies=old.get("copies") or [], image_copies=image_copies,
                   images=images, max_tokens=old.get("max_tokens"), cloud_ok=old.get("cloud_ok"),
                   description=old.get("description") if old.get("described_by") == "submitter" else None,
-                  continue_from=old.get("continue_from"), tools=old.get("tools"), task=_named_task(old), _choice=_choice)
+                  continue_from=old.get("continue_from"), tools=old.get("tools"), task=_named_task(old), _choice=_choice,
+                  agent=old.get("agent"))
 
 
 def _named_task(job):
@@ -4528,7 +4541,7 @@ def _retry_join(old, choice):
             parts.append(part["id"])
         join = submit(old["prompt"], old["who"], think=old.get("think"), max_tokens=old.get("max_tokens"),
                       cloud_ok=old.get("cloud_ok"), description=old.get("description"), task=_named_task(old),
-                      _parts=parts, _choice=choice)
+                      _parts=parts, _choice=choice, agent=old.get("agent"))
     except ValueError:
         undo()
         raise

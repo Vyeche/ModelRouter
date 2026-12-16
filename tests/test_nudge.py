@@ -111,7 +111,7 @@ class Nudge(unittest.TestCase):
             bq.set_queue_settings(remind_on=["code_new", "agent"])
             mr.loaded_good = lambda task, state=None: asked.append(task) or True
             self.assertEqual(mr.nudge(dict(ev, session_id="g1"), now=1, state_dir=self.dir),
-                             mr.nudge_text("code_new"))
+                             mr.nudge_text("code_new", "app.py", True))
             self.assertEqual(asked, ["code"])
             mr.loaded_good = lambda task, state=None: False
             self.assertIsNone(mr.nudge(dict(ev, session_id="g2"), now=1, state_dir=self.dir))   # nothing good loaded
@@ -212,6 +212,43 @@ class Nudge(unittest.TestCase):
         with open(os.path.join(self.dir, "nudges.jsonl")) as f:                     # which agent got each one
             self.assertEqual([json.loads(x).get("agent") for x in f], ["claude", "codex", "omp", "opencode"])
 
+    def test_a_written_file_is_named_and_the_queue_state_said(self):
+        """#245: a reminder that names the file just written says what the agent did rather than what it should do,
+        and whether the queue has room for the next one."""
+        self.assertEqual(mr.nudge_detail({"tool_name": "Write", "tool_input": {"file_path": "/w/p/README.md"}}),
+                         "README.md")
+        self.assertEqual(mr.nudge_detail({"tool_name": "Edit", "tool_input": {"file_path": "/w/p/a/b/c.py"}}),
+                         "c.py")
+        self.assertEqual(mr.nudge_detail({"tool_name": "write", "tool_input": {"path": "/w/p/n.txt"}}), "n.txt")
+        self.assertEqual(mr.nudge_detail({"tool_name": "apply_patch", "tool_input": {"command": "*** Begin Patch"}}),
+                         "")                                        # a patch can name several: no file
+        self.assertEqual(mr.nudge_detail({"tool_name": "Read", "tool_input": {"file_path": "/w/p/x.md"}}), "x.md")
+        text = mr.nudge_text("doc", "README.md", True)
+        self.assertIn("README.md was just written by hand.", text)
+        self.assertIn("The queue is free right now.", text)
+        self.assertIn(mr.NUDGE_HINTS["doc"][0].lower() + mr.NUDGE_HINTS["doc"][1:], text)
+        self.assertIn("saves your tokens", text)
+        self.assertIn("README.md was just edited by hand.", mr.nudge_text("doc_edit", "README.md", False))
+        self.assertIn("The queue is busy right now", mr.nudge_text("doc_edit", "README.md", False))
+        self.assertNotIn("free right now", mr.nudge_text("doc", "README.md"))   # unreadable: no state claimed
+        self.assertNotIn("busy right now", mr.nudge_text("doc", "README.md"))
+        self.assertEqual(mr.nudge_text("doc"), f"Model Router reminder: {mr.NUDGE_HINTS['doc']} {mr.NUDGE_TAIL}")
+
+    def test_the_opencode_plugin_gets_a_plain_line_before_the_work(self):
+        """OpenCode's plugin adds what the command prints to the person's message: the check-in and the pointer at
+        the queue for a draft request, as plain text rather than Claude Code's JSON."""
+        import batch_queue as bq
+        msg = {"hook_event_name": "UserPromptSubmit", "prompt": "draft the release notes", "session_id": "o1",
+               "cwd": "/w/p"}
+        try:
+            bq.set_queue_settings(remind_on=["prompt"], remind_every=300)
+            line = mr.nudge_output(msg, "opencode", now=50, state_dir=self.dir)
+            self.assertTrue(line.startswith("Model Router reminder: "), line)
+            self.assertIn("side job", line)
+            self.assertNotIn("{", line)                                  # plain, so the plugin can append it
+        finally:
+            bq.set_queue_settings(remind_on=list(mr.REMIND_DEFAULT), remind_every=300)
+
     def test_agy_gets_it_before_its_next_step(self):
         tool = {"hookEventName": "PreToolUse", "conversationId": "c1", "cwd": "/w/p",
                 "toolCall": {"name": "invoke_subagent", "args": {}}}
@@ -276,7 +313,8 @@ class Nudge(unittest.TestCase):
             out = json.loads(mr.nudge_output(msg("x"), "codex", now=63, state_dir=self.dir))
             self.assertEqual(out["hookSpecificOutput"]["additionalContext"], mr.ASK_TEXT)
             got = [mr.nudge_output(msg("z"), "opencode", now=70 + i, state_dir=self.dir) for i in range(3)]
-            self.assertNotIn(mr.ASK_TEXT, "".join(g or "" for g in got))       # OpenCode: its hook can't see messages
+            self.assertEqual(got[2], mr.ASK_TEXT)                               # OpenCode: its plugin adds the line
+            self.assertIsNone(got[0])                                           # to the person's message
             bq.set_queue_settings(remind_agents=["codex"])                           # Claude Code not reminded
             self.assertIsNone(mr.check_in(msg("d"), now=50, state_dir=self.dir) or
                               mr.check_in(msg("d"), now=51, state_dir=self.dir) or
@@ -409,6 +447,16 @@ class Nudge(unittest.TestCase):
         nudges[0]["agent"], nudges[1]["agent"] = "opencode", "opencode"
         self.assertEqual(dashboard.stats_for([], now, nudges)["day"]["nudged_agent"],
                          [["OpenCode", 2], ["not recorded", 1]])
+        # Jobs by agent sit beside the reminders: jobs the queue was told an agent sent, older ones counted as before
+        jobs = [{"created": now - 5, "status": "done", "agent": "opencode"},
+                {"created": now - 6, "status": "done", "agent": "opencode"},
+                {"created": now - 7, "status": "done", "agent": "claude"},
+                {"created": now - 8, "status": "done"}]
+        self.assertEqual(dashboard.stats_for(jobs, now)["day"]["by_agent"],
+                         [["OpenCode", 2], ["Claude Code", 1], ["not recorded", 1]])
+        page = dashboard.page_html()
+        self.assertIn('id="mix-job-agent"', page)
+        self.assertIn("Jobs by agent", page)
 
     def test_the_hooks_page_saves_what_is_ticked_on_screen(self):
         """Ticking boxes one after another kept only the last: each save sent the list from the page's last drawing,
@@ -452,6 +500,8 @@ class HookFiles(unittest.TestCase):
         self.assertIn('"nudge", "--agent", "opencode"', ts)
         self.assertIn('"tool.execute.after"', ts)                  # older OpenCode
         self.assertIn('hook("execute.after"', ts)                  # OpenCode 2 calls only plugins with a setup
+        self.assertIn('hook("prompt"', ts)                         # the person's messages: the check-in, before the work
+        self.assertIn('hook_event_name: "UserPromptSubmit"', ts)
         self.assertIn("export default", ts)
         self.assertIn("event.result.content", ts)                  # what the model sees when there is any
         with open(os.path.join(d, "model-router-first.md")) as f:              # the standing rule for any agent

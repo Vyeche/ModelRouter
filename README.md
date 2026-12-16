@@ -638,7 +638,8 @@ never trigger it.
 four on by default and the rest as suggestions to try:
 
 - a message you send that asks for a side job (a draft, summary, rewrite, translation, outline, polishing a post or
-  its wording...), before the agent starts; Claude Code, Codex and oh-my-pi only for now (the hooks that see your messages);
+  its wording...), before the agent starts; Claude Code, Codex, oh-my-pi and OpenCode (the hooks that see your
+  messages);
 - a shell command that writes a long doc (1,500 characters or more into a `.md`, `.txt` or `.rst` file);
 - a web search;
 - a long issue, pull request or comment (800 characters or more, through an MCP tool or `gh`);
@@ -647,7 +648,8 @@ four on by default and the rest as suggestions to try:
 - looking at an image file.
 
 A **Coding** group adds seven more, also off by default: a message that asks for coding work (a polish pass, a
-refactor, a new feature, tests; Claude Code, Codex and oh-my-pi only, before the agent starts, so it can split off a piece), writing a new code file, writing a new test file, a big code
+refactor, a new feature, tests; Claude Code, Codex, oh-my-pi and OpenCode, before the agent starts, so it can split
+off a piece), writing a new code file, writing a new test file, a big code
 change (3,000 characters or more, or a patch across 3 or more files), running the tests or a build, getting ready
 to commit, and starting a coding subagent. Each fires only while the loaded model is good enough at that kind of job by
 AI Model Lab's scores (code, or long logs for test and build output), the same check `advise` makes; the page marks each
@@ -656,18 +658,18 @@ are never suggested: they stay off local models.
 
 A reminder comes just before a tool runs, so it is most useful before the work is written. "Getting ready to commit"
 fires when the agent reads or stages its changes (`git diff`, `git add`), before it writes the message; a long `git commit -m` still counts, but by then the message is already written. For the same reason, "A
-message that asks for a side job" (Claude Code, Codex and oh-my-pi) is the earliest reminder of all: it comes before the agent starts.
+message that asks for a side job" (Claude Code, Codex, oh-my-pi and OpenCode) is the earliest reminder of all: it comes before the agent starts.
 
-Each reminder names the job for its trigger instead of giving general advice. Getting ready to commit, for example,
-gets "before you write the commit message, save the staged diff to a file, submit it and ask for a draft". After that, every reminder says
-the same thing: handing work over saves tokens, so do it wherever possible; gathering the input with the agent's own
-tools is fine. It also says what stays with the agent: secrets, code review and live judgment.
+A reminder that follows a write or a big edit names the file just written or edited, says whether the queue is free
+or busy right now, and then gives the step for the next one. The other reminders name their job too. After that,
+every reminder says the same thing: handing work over saves tokens, so do it wherever possible; gathering the input
+with the agent's own tools is fine. It also says what stays with the agent: secrets, code review and live judgment.
 
 **Ask me about batch jobs:** the Hooks page can also have the agent check in with you every 3, 5 or 10 messages
 you send (off by default). Before it starts on that message, the agent asks you one short question: should part of
 this go to the queue as a batch job? It names the part it would send, or says nothing fits, and waits for your
-answer. Messages that start with `/` aren't counted, and each chat counts on its own. Claude Code, Codex and oh-my-pi
-only for now (the hooks that see your messages).
+answer. Messages that start with `/` aren't counted, and each chat counts on its own. Claude Code, Codex, oh-my-pi
+and OpenCode: the harnesses whose hooks see your messages.
 
 The same page picks which agents get reminders and how far apart they come (1 minute to an hour;
 `MODEL_ROUTER_NUDGE_EVERY`, in seconds, overrides it). Changes apply from the agents' next tool call and show under
@@ -683,14 +685,16 @@ matcher only reminds on the tools it passes.
 | oh-my-pi (`omp`) | `~/.omp/agent/extensions/` (or list it under `extensions:` in `~/.omp/agent/config.yml`) | `omp-model-router-nudge.ts` |
 | OpenCode | `~/.config/opencode/plugins/` | `opencode-model-router-nudge.ts` |
 
-Claude Code, Codex and omp add the reminder as a note before the tool runs. OpenCode can't, so its reminder comes
-with the tool's result, before the model's next step. `agy` can't add a note at that point either, so
-its reminder arrives just before its next step.
+Claude Code, Codex and omp add the reminder as a note before the tool runs. OpenCode adds it to the person's next
+message instead, so it can do what OpenCode's tool hook cannot: say what to hand over before the work starts, and
+carry the check-in. Its other reminders come with the tool's result, before the model's next step. `agy` can't add a
+note at that point either, so its reminder arrives just before its next step.
 
 Each reminder is recorded in `~/.local/state/model-router/nudges.jsonl` (time, caller, kind and agent; never the prompt or a
 file's text). The dashboard's **How it's working** page lists them per caller under **Reminded to use the queue**,
 beside the jobs each caller sent: many reminders and few jobs means a chat keeps doing side jobs itself. **Reminders
-by agent** under it shows which harness gets them (records from before this was added show as "not recorded").
+by agent** under it shows which harness gets them, and **Jobs by agent** beside it shows the jobs the queue was told
+an assistant sent (records from before this was added show as "not recorded").
 
 The hook comes late: by the time an agent writes a doc, it has already written the text. So also put the standing
 rule, `hooks/model-router-first.md`, in each agent's global instructions, where it is read at the start of every
@@ -774,7 +778,7 @@ it (Claude Code: `/mcp`).
   - per model: `server`, `switch` (how it's loaded), `health_ids` (exact `/health` ids), `need_ram_gb`, `max_ctx_k`, `needs_mount`, `needs_ok`, `warn`, and `load_s` for Lemonade;
   - `good_enough` margins, `strata_switch_s`, `server_swap_s`, `chat_floor_humaneval`.
 - **Other settings:** `STRATA_URL`, `LEMONADE_URL` (default `http://127.0.0.1:13305`), `MODEL_ROUTER_POLICY`, and `MODEL_ROUTER_CALLER` (the name logged).
-- **Batch settings:** `MODEL_ROUTER_BATCH_DIR`, `MODEL_ROUTER_WHO` (name in the queue), `STRATA_GATE` (default: `strata-gate` on PATH), `MODEL_ROUTER_OMP`, `MODEL_ROUTER_CLOUD_AFTER` (300 s), `MODEL_ROUTER_BATCH_MAX_WAIT` (12 h), `MODEL_ROUTER_RETRY_S` (30 s), `MODEL_ROUTER_CLOUD_TIMEOUT` (300 s per model). `policy.json` `cloud` holds the cloud model order.
+- **Batch settings:** `MODEL_ROUTER_BATCH_DIR`, `MODEL_ROUTER_WHO` (name in the queue), `MODEL_ROUTER_AGENT` (which assistant is asking, when the setup can name it; otherwise the starting process is read), `STRATA_GATE` (default: `strata-gate` on PATH), `MODEL_ROUTER_OMP`, `MODEL_ROUTER_CLOUD_AFTER` (300 s), `MODEL_ROUTER_BATCH_MAX_WAIT` (12 h), `MODEL_ROUTER_RETRY_S` (30 s), `MODEL_ROUTER_CLOUD_TIMEOUT` (300 s per model). `policy.json` `cloud` holds the cloud model order.
 
 ## Documentation
 
@@ -811,7 +815,7 @@ folder: `MODEL_ROUTER_CONFIG` points at an empty file, and the lab is a small te
 - `test_hub_lanes.py` (76): hub step 2b, a PC's lanes on another machine joined in-process: every step 1 routing test again through `RemotePC` (a Lemonade turn only when the machine says it takes one), a whole run whose answer lands on the hub, only the fields a run writes (checked against the code), changes for another job or attempt or after the end dropped, leases, cancel, refusals, the cleaned report and its cloud room, a restarted hub taking back running attempts, a turned-down job free for the Ollama box; the machine end off by default, each job in a process of its own, cancel, and its report; values of the wrong kind never taken and reports cleaned (#151), and the PC never running more hub jobs than its own limits allow, nor sending while it holds its lock; Lemonade turns for the hub (#156): a turn's jobs held at once and sent nowhere else, what a turn left going back to waiting without counting a try, one cancelled job sparing the turn, no turn while this PC's lane runs a hub job or a turn of its own, and the machine's own rules for each job; a turn runs only the jobs it vetted, and one turned down is not planned again. More machines (#155): a machine offers its added servers without their addresses, its offer cleaned, another machine's server takes a job and nothing else of that machine is used, a server counted busy by its machine, no machine touching another's jobs, a quiet machine's servers missing and its jobs back, machines known only from the reports the hub wrote, capped, where a job ran staying the hub's own record (only the model taken), a job only another machine's server can take taken in, a sender naming another machine's server (`prov-<server>@<machine>/<model>`) on the hub only, a server the machine doesn't have put off rather than a crash, a worker for the hub alone needing no front door; and the GPU PC's own servers (decision 7): taking jobs through it, one on the PC itself waiting for its lane and keeping it busy, the PC saying only which model ran, the PC counting such a job as its one lane job, turning it down while its lane is off or Strata is in use there and taking no Lemonade turn meanwhile, the hub keeping the lane busy until the run has ended, and the notes and cut-off marks of a machine's answer kept. `test_hub.py` runs it end to end: a second machine's server answers a job the real dispatcher sent. Two more, with strata-gate, in `test_batch.py`: a hub turn ends its jobs as a local turn does, and a stopped one puts them back and Strata too.
 - `test_absent.py` (21): someone without Strata, Lemonade, strata-gate, an Ollama box, the cloud or a scores file: what counts as set up, no job that waits for a server that isn't there, one added server taking every kind of text job, and a page that leaves out what is missing but shows what is only off.
 - `test_stack.py` (8): the home server stack file: the hub's services start only with the `hub` profile, every Model Router service runs read-only without privileges, ports only on the tailnet address, the hub's jobs and secrets kept apart from the front door's (and its lab scores and no tools), and the sync copying the whole code (its own marker, so the first pass copies everything), only changed files, never a cut or broken archive, and removing files main no longer has only after reading main's list; and the sync script itself run under busybox (or the plain sh) against a throwaway repo.
-- `test_nudge.py` (20): the reminder: side-job shapes in all five agents (OpenCode's tool names too), each suggested trigger, the coding triggers and their loaded-model check, the Settings page's triggers, agents and spacing (bad values refused), code and notes left alone, Codex patches, once per session per 5 minutes, recorded without content and with the agent, the output for each agent, `agy`'s next-step delivery, the command never fails, the dashboard's count per caller and per agent, and the hook files and the standing rule.
+- `test_nudge.py` (22): the reminder: side-job shapes in all five agents (OpenCode's tool names too), each suggested trigger, a written file named with the queue's state, the coding triggers and their loaded-model check, the Settings page's triggers, agents and spacing (bad values refused), code and notes left alone, Codex patches, once per session per 5 minutes, recorded without content and with the agent, the output for each agent (OpenCode's plain line before the work too), `agy`'s next-step delivery, the command never fails, the dashboard's count per caller and per agent (and jobs per agent), and the hook files and the standing rule.
 - `test_remote.py` (13): the front door and worker end to end on 127.0.0.1: tokens (short, wrong and worker tokens never work as client tokens), Origin, the MCP basics (202, 400, 405, no batches), the caller name comes from the token, file paths and unapproved `cloud_ok` refused, no worker means a quick plain answer, only the MCP tools run, call limits, no chunked bodies, one answer per request, a follow-up of a job that has files on the GPU PC is refused (one with only copies is fine), and `file_copies` is offered.
 - `test_batch.py` units (4): description fallback, moving jobs (top, up, down, bottom; only waiting jobs); a Lemonade job never posts to a model that isn't loaded; a waiting job expires; a cloud chain that fails sends the job back to waiting.
 

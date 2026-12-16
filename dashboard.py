@@ -461,6 +461,7 @@ def stats_for(recs, now, nudges=()):
             "by_who": _mix(rs, lambda r: (r.get("who") or "?").replace(" (batch)", "")),
             "nudged": _mix(ns, lambda n: n["who"]),
             "nudged_agent": _mix(ns, lambda n: AGENT_NAMES.get(n.get("agent"), "not recorded")),
+            "by_agent": _mix(rs, lambda r: AGENT_NAMES.get(r.get("agent"), "not recorded")),
             "by_server": _mix(done, _where_ran),
             "buckets": _buckets(rs, now, span, out["since"]),
             "marks": _marks_in(rs, len(done), len(rs)),
@@ -2373,6 +2374,9 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
       <p class="side">Times an agent's hook suggested a side job could go to the queue. Many reminders and few jobs
         above means a chat keeps doing side jobs itself.</p><div id="mix-nudge"></div>
       <h4 class="h" style="margin-top:12px">Reminders by agent</h4><div id="mix-nudge-agent"></div>
+      <h4 class="h" style="margin-top:12px">Jobs by agent</h4>
+      <p class="side">Jobs the queue was told an agent sent. Reminders and jobs by the same agent sit beside each
+        other, so many reminders and few jobs above shows a chat still doing side jobs itself.</p><div id="mix-job-agent"></div>
       <h3 class="h" style="margin-top:18px">Where done jobs ran</h3><div id="mix-srv"></div></section>
   </div>
   <section class="box st-marks" id="st-marks">
@@ -2417,7 +2421,8 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
   <section class="box" id="set-ask" hidden>
     <h3 class="h">Ask me first</h3>
     <p class="side" id="ask-about">Every few messages you send, the agent stops before it starts and asks you whether part of your
-      request should go to the queue as a batch job, then waits for your answer. Claude Code, Codex and <span class="nw">oh-my-pi</span>.</p>
+      request should go to the queue as a batch job, then waits for your answer. Claude Code, Codex,
+      <span class="nw">oh-my-pi</span> and OpenCode.</p>
     <div class="set-row rm-every"><label for="rm-ask"><b>Ask every</b></label>
       <select id="rm-ask" data-k="rm-ask" aria-describedby="ask-about"></select></div>
     <p class="side" id="ask-note" role="status"></p>
@@ -4662,7 +4667,7 @@ function renderStats() {
   };
   const SERVER = {strata: "Strata", lemonade: "Lemonade", ollama: "Ollama box", nvidia: "NVIDIA", openrouter: "OpenRouter",
     codex: "Codex", opencode: "OpenCode", cloud: "Cloud"};
-  mix(w.by_who || [], $("mix-who")); mix(w.nudged || [], $("mix-nudge")); mix(w.nudged_agent || [], $("mix-nudge-agent")); mix((w.by_server || []).map(([k, n]) => [SERVER[k] || k, n]), $("mix-srv"));
+  mix(w.by_who || [], $("mix-who")); mix(w.nudged || [], $("mix-nudge")); mix(w.nudged_agent || [], $("mix-nudge-agent")); mix(w.by_agent || [], $("mix-job-agent")); mix((w.by_server || []).map(([k, n]) => [SERVER[k] || k, n]), $("mix-srv"));
   // marks: what the chats that sent the jobs said about the answers
   const M = w.marks || {rated: 0, bands: [], reasons: [], models: []};
   $("mk-sub").textContent = M.rated ? M.rated + " of " + (M.finished || M.done || 0) + " finished jobs marked · average " + Number(M.avg).toFixed(1) + " of 10"

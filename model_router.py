@@ -728,7 +728,7 @@ NUDGE_TAIL = ("Handing it over saves your tokens, so do it wherever you can: gat
 
 
 # The check-in: every few messages the person sends, the agent asks them whether part of the request should be a
-# batch job, and waits for the answer. 0 = off. Claude Code, Codex and oh-my-pi, whose hooks see the person's messages.
+# batch job, and waits for the answer. 0 = off. For the agents whose hooks see the person's messages.
 ASK_EVERYS = (0, 3, 5, 10)
 ASK_TEXT = ("Model Router check-in (the user asked for this every few requests): before you start on this request, ask "
             "the user one short question: should any part of it go to the Model Router queue as a batch job? Name the "
@@ -736,10 +736,19 @@ ASK_TEXT = ("Model Router check-in (the user asked for this every few requests):
             "fits. Then wait for their answer and follow it.")
 
 
-def nudge_text(kind):
-    """The reminder for one trigger: its own step, then the shared tail. An unknown kind gets the general one."""
+def nudge_text(kind, detail="", free=None):
+    """The reminder for one trigger: its own step, then the shared tail. An unknown kind gets the general one.
+    detail names the file a write or edit just touched: the note then says what was done by hand and what the next
+    one should be instead. free (True/False/None) says whether the queue has anything waiting or running."""
     hint = NUDGE_HINTS.get(kind)
-    return f"Model Router reminder: {hint} {NUDGE_TAIL}" if hint else NUDGE_TEXT
+    if not hint:
+        return NUDGE_TEXT
+    if not detail:
+        return f"Model Router reminder: {hint} {NUDGE_TAIL}"
+    did = "edited" if kind in ("doc_edit", "code_change") else "written"
+    state = {True: " The queue is free right now.", False: " The queue is busy right now, so the job would wait."}.get(free, "")
+    return (f"Model Router reminder: {detail} was just {did} by hand.{state} For the next one: {hint[0].lower()}"
+            f"{hint[1:]} {NUDGE_TAIL}")
 
 
 NUDGE_DOCS = (".md", ".txt", ".rst")
@@ -755,7 +764,7 @@ REMIND_TRIGGERS = (
     ("page", "Reading a web page", "Fetching a page to read or sum up.", True),
     ("prompt", "A message that asks for a side job",
      "Your message asks for a draft, summary, rewrite, translation, outline or the like. Comes before the agent "
-     "starts. Claude Code, Codex and oh-my-pi only for now.", False),
+     "starts. Claude Code, Codex, oh-my-pi and OpenCode.", False),
     ("shell_doc", "A shell command that writes a doc", "A long text written into a .md, .txt or .rst file from the "
      "shell, as some agents do instead of using their write tool.", False),
     ("search", "A web search", "Searching the web to gather or sum up results.", False),
@@ -777,7 +786,7 @@ REMIND_TRIGGERS = (
      "written, or a long commit message (500 characters or more): a local model can draft it from the diff.", False),
     ("code_ask", "A message that asks for coding work", "Your message asks for a polish pass, a refactor, a new "
      "feature, tests and the like. Comes before the agent starts, so it can split off a piece for the queue. Claude "
-     "Code, Codex and oh-my-pi only for now.", False),
+     "Code, Codex, oh-my-pi and OpenCode.", False),
     ("code_agent", "Starting a coding subagent", "A helper agent sent to write or fix code. Without this ticked, it "
      "counts as any subagent.", False),
 )
@@ -921,6 +930,21 @@ def nudge_kind(event):
     return kinds[0] if kinds else None
 
 
+# The kinds whose reminder can name the file just written or edited.
+DETAIL_KINDS = ("doc", "doc_edit", "code_new", "test_new", "code_change")
+
+
+def nudge_detail(event):
+    """The name of the one file a write or an edit just touched, so the reminder says what was done by hand. Only the
+    file's own name, never a folder from someone's home; empty for every other call, and for a patch that names
+    several files."""
+    name, args = _tool_call(event)
+    if not name or name == "apply_patch":
+        return ""
+    path = args.get("file_path") or args.get("filePath") or args.get("path") or args.get("Path") or ""
+    return os.path.basename(path.rstrip("/"))[:60] if isinstance(path, str) else ""
+
+
 def nudge_kinds(event):
     """Every one of REMIND_TRIGGERS a hook event looks like, most specific first, so a trigger that is switched off
     never hides one that is on (`git add -A && pytest` is both getting ready to commit and a test run). Most are tool
@@ -1027,6 +1051,16 @@ def remind_settings():
     return (tuple(on) if isinstance(on, list) else REMIND_DEFAULT,
             tuple(agents) if isinstance(agents, list) else NUDGE_AGENTS,
             every if isinstance(every, int) and every in REMIND_EVERYS else 300)
+
+
+def _queue_free():
+    """Whether the queue has nothing waiting or running (None when that can't be read, so the note stays quiet)."""
+    try:
+        sys.path.insert(0, HERE)
+        import batch_queue
+        return batch_queue.queue_free()
+    except Exception:
+        return None
 
 
 def _session(event):
@@ -1140,7 +1174,8 @@ def nudge(event, now=None, every=None, state_dir=None, defer=False, agent=None):
         _save_nudge_state(state_dir, st, now)
     if not defer:
         _record_nudge(state_dir, now, who, kind, agent)
-    return nudge_text(kind)
+    detail = nudge_detail(event) if kind in DETAIL_KINDS else ""
+    return nudge_text(kind, detail, _queue_free() if detail else None)
 
 
 def ask_every():
@@ -1186,7 +1221,8 @@ def check_in(event, now=None, state_dir=None, agent="claude"):
 def nudge_output(event, agent="claude", now=None, state_dir=None, every=None):
     """What the `nudge` command prints for each agent, or None to print nothing (the tool always goes ahead).
     claude, codex: PreToolUse JSON with additionalContext. omp, opencode: the plain line (our extension adds it to
-    the tool's result). agy: its PreToolUse can't add a note, so the reminder waits for its next PreInvocation as injectSteps;
+    the tool's result; OpenCode's plugin also adds the check-in to the person's message, before the model starts).
+    agy: its PreToolUse can't add a note, so the reminder waits for its next PreInvocation as injectSteps;
     the 5-minute spacing and the record both count from then."""
     if agent == "agy":
         state_dir = state_dir or os.path.dirname(LOG)
@@ -1210,10 +1246,10 @@ def nudge_output(event, agent="claude", now=None, state_dir=None, every=None):
             return json.dumps({"injectSteps": [{"systemMessage": {"systemMessage": nudge_text(p.get("kind"))}}]})
         nudge(event, now=now, every=every, state_dir=state_dir, defer=True, agent="agy")
         return None
-    if agent in ("claude", "codex", "omp"):             # the agents whose hooks see the person's messages
+    if agent in ("claude", "codex", "omp", "opencode"):  # the agents whose hooks see the person's messages
         ask = check_in(event, now=now, state_dir=state_dir, agent=agent)
-        if ask and agent == "omp":
-            return ask
+        if ask and agent in ("omp", "opencode"):
+            return ask                                # plain line: their plugins add it to the person's message
         if ask:
             return json.dumps({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": ask}})
     line = nudge(event, now=now, every=every, state_dir=state_dir, agent=agent)

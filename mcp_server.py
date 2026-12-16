@@ -18,8 +18,9 @@ Standard library only. Newline-delimited JSON-RPC 2.0 on stdin/stdout.
     python3 mcp_server.py --list-tools
     python3 mcp_server.py --call queue
 
-Settings: MODEL_ROUTER_WHO (name shown in the queue; default: the folder the client started it in), plus the
-settings batch_queue.py and model_router.py read.
+Settings: MODEL_ROUTER_WHO (name shown in the queue; default: the folder the client started it in),
+MODEL_ROUTER_AGENT (which assistant is asking, when the setup can name it; otherwise the parent process is read),
+plus the settings batch_queue.py and model_router.py read.
 """
 import argparse
 import contextlib
@@ -45,6 +46,52 @@ def who():
     return os.environ.get("MODEL_ROUTER_WHO") or os.path.basename(os.getcwd().rstrip("/")) or "mcp"
 
 
+# The names the reminder side already uses for each assistant, and the way people write them.
+AGENTS = {"claude": "claude", "claude code": "claude", "codex": "codex", "opencode": "opencode",
+          "open code": "opencode", "omp": "omp", "oh-my-pi": "omp", "oh my pi": "omp"}
+
+
+def _server_id_agent(texts):
+    """Which assistant a HOL Guard relay names, from its server id mcp_server:<client>:<name>, if one does. The
+    relay puts it on its own command line, which is the parent process's when the client's tools arrive that way."""
+    for text in texts:
+        for name, shown in AGENTS.items():
+            if f"mcp_server:{name}:" in str(text or "").lower():
+                return shown
+    return ""
+
+
+def _parent_agent():
+    """Which assistant started this server, from the process that did. HOL Guard names the relayed server
+    mcp_server:<client>:<name>, so the client is in the server's own id; otherwise the parent's command name is
+    looked at. Empty when it can't be read (tools then work as before, just without an assistant's name)."""
+    found = _server_id_agent([os.environ.get("MODEL_ROUTER_SERVER_ID"), os.environ.get("HOL_GUARD_SERVER_ID")] + sys.argv)
+    if found:
+        return found
+    try:
+        with open(f"/proc/{os.getppid()}/cmdline", "rb") as f:
+            parts = [p.decode("utf-8", "replace") for p in f.read().split(b"\0") if p]
+    except OSError:
+        return ""
+    found = _server_id_agent(parts)                 # the relay process: its server id names the client
+    if found:
+        return found
+    for part in parts:
+        name = os.path.basename(part).lower()
+        name = name[:-3] if name.endswith(".js") else name
+        for agent, shown in AGENTS.items():
+            if name == agent or name.startswith(agent + "-") or name.startswith(agent + "."):
+                return shown
+    return ""
+
+
+def agent():
+    """Which assistant is asking, when it can be told: MODEL_ROUTER_AGENT if the setup names it, else the process
+    that started this server. Recorded with each job, so the dashboard can pair a job with its sender's reminders."""
+    named = str(os.environ.get("MODEL_ROUTER_AGENT") or "").strip().lower()
+    return AGENTS.get(named) or _parent_agent()
+
+
 def tool_advise(args):
     task = str(args.get("task") or "")
     if task not in mr.TASKS:
@@ -68,7 +115,8 @@ def tool_submit(args):
                     tools=args.get("tools") or None, model=args.get("model") or None,
                     difficulty=args.get("difficulty") or None, combine=bool(args.get("combine")),
                     split=args.get("split") or None,
-                    copies=args.get("file_copies") or [], image_copies=args.get("image_copies") or [])
+                    copies=args.get("file_copies") or [], image_copies=args.get("image_copies") or [],
+                    agent=agent())
     if job["status"] not in bq.OPEN:
         return bq.describe(job)
     task = f" Guessed task: {job['task']} ({job.get('why')})." if job.get("task") else ""
