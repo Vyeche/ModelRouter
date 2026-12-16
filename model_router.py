@@ -29,7 +29,7 @@ import time
 import urllib.request
 HERE = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, HERE)
-from version import BUILD, VERSION, VERSION_ID, VERSION_TEXT
+from version import BUILD, VERSION, VERSION_DOTTED, VERSION_ID, VERSION_TEXT
 
 # Machine-specific settings (addresses, paths) live outside the repo, in this file; see config.example.json.
 CONFIG_PATH = os.environ.get("MODEL_ROUTER_CONFIG") or os.path.expanduser("~/.config/model-router/config.json")

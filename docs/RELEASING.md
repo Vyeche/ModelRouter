@@ -6,6 +6,7 @@ yes, given for each item.
 ## 1. When to release
 
 The version uses `RELEASE.FEATURE.BUG`; a separate integer is the build number. `version.py` is the source of truth.
+The dashboard and its sign-in page show all four, centered in the footer, as `RELEASE.FEATURE.BUG.BUILD`.
 
 - **Release:** increment for a breaking change; reset Feature and Bug to 0.
 - **Feature:** increment for a backward-compatible feature; reset Bug to 0.

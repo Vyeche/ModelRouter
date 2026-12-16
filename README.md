@@ -21,9 +21,11 @@ turn that always puts your Strata model back (see below).
 ## Version and build
 
 ModelRouter reports `RELEASE.FEATURE.BUG` plus a separate build number. `version.py` is the source of truth. The
-current version, `0.2.0` build `1`, appears as `ModelRouter 0.2.0 (build 1)` or `0.2.0+build.1`. Run
-`model-router --version` or `model-router status --json`; the MCP handshake and service health checks report the same
-version and build. See [the release guide](docs/RELEASING.md) for the numbering rules and update steps.
+current version, `0.2.0` build `2`, appears as `ModelRouter 0.2.0 (build 2)` or `0.2.0+build.2`. The dashboard and
+its sign-in page show the whole number centered in the footer as `0.2.0.2` (release, feature, bug, build), so a
+glance says which code a page is running. Run `model-router --version` or `model-router status --json`; the MCP
+handshake and service health checks report the same version and build. See
+[the release guide](docs/RELEASING.md) for the numbering rules and update steps.
 
 ![A tour of the ModelRouter dashboard on demo data, with a short caption for each part. The Queue page has a tab and a status light for each server, this PC's readings and the limits in one row. A new job slides in and others finish. The Servers page shows this PC's last hour as charts and a card for each server; a red diamond marks one that stopped answering. Last, the Queue page on a phone.](docs/images/tour.gif)
 

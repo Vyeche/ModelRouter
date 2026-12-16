@@ -755,10 +755,14 @@ class WhereTheDashboardRuns(unittest.TestCase):
     def test_the_hub_says_hub_server(self):
         page, login = self.pages(True)
         self.assertIn("<title>Model Router · Hub server</title>", page)
-        self.assertRegex(page, r'<h1>Model Router</h1> <span class="where hub" title="[^"]+">Hub server</span> <span class="build" title="Release, feature, bug, and build">v[^<]+</span></a>')
+        self.assertRegex(page, r'<h1>Model Router</h1> <span class="where hub" title="[^"]+">Hub server</span></a>')
+        self.assertRegex(page, r'<footer class="page-foot" title="Release, feature, bug, and build">'
+                               r'\d+\.\d+\.\d+\.\d+</footer>')
         self.assertIn('aria-label="Model Router Hub server: home"', page)
         self.assertIn("<title>Model Router · Hub server: sign in</title>", login)
         self.assertIn('class="where hub"', login)
+        self.assertRegex(login, r'<footer class="page-foot" title="Release, feature, bug, and build">'
+                                r'\d+\.\d+\.\d+\.\d+</footer>')
         self.assertIn("MR_DASH_TOKEN_FILE", login)                  # where the hub's token really is
         self.assertNotIn("~/.config/model-router/dashboard-token", login)
         self.assertNotIn("{msg}", login)
@@ -766,10 +770,20 @@ class WhereTheDashboardRuns(unittest.TestCase):
     def test_a_pc_says_this_pc(self):
         page, login = self.pages(False)
         self.assertIn("<title>Model Router · This PC</title>", page)
-        self.assertRegex(page, r'<h1>Model Router</h1> <span class="where local" title="[^"]+">This PC</span> <span class="build" title="Release, feature, bug, and build">v[^<]+</span></a>')
+        self.assertRegex(page, r'<h1>Model Router</h1> <span class="where local" title="[^"]+">This PC</span></a>')
+        self.assertRegex(page, r'<footer class="page-foot" title="Release, feature, bug, and build">'
+                               r'\d+\.\d+\.\d+\.\d+</footer>')
         self.assertNotIn('class="where hub"', page)
         self.assertIn('class="where local"', login)
         self.assertIn("~/.config/model-router/dashboard-token", login)
+
+    def test_the_footer_has_the_number_and_centered_style(self):
+        page, login = self.pages(False)
+        self.assertIn('<footer class="page-foot"', page)
+        self.assertIn(".page-foot { margin: 26px 0 22px; text-align: center", page)   # centered under the page
+        self.assertIn(".page-foot { position: fixed; left: 0; right: 0; bottom: 12px; margin: 0; text-align: center",
+                      login)
+        self.assertNotIn('class="build"', page)                   # moved out of the title
 
     def test_a_wrong_token_keeps_the_badge(self):
         import dashboard

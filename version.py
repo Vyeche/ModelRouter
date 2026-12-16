@@ -3,7 +3,7 @@
 RELEASE = 0
 FEATURE = 2
 BUG = 0
-BUILD = 1
+BUILD = 2
 
 
 def _check_non_negative_int(name, value):
@@ -20,4 +20,5 @@ _check_non_negative_int("BUILD", BUILD)
 
 VERSION = f"{RELEASE}.{FEATURE}.{BUG}"
 VERSION_ID = f"{VERSION}+build.{BUILD}"
+VERSION_DOTTED = f"{RELEASE}.{FEATURE}.{BUG}.{BUILD}"      # release, feature, bug, build: the pages' footer
 VERSION_TEXT = f"ModelRouter {VERSION} (build {BUILD})"

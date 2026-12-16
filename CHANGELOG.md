@@ -5,6 +5,8 @@
 ### New
 - **Release and build details:** the CLI, MCP handshake, and service health checks report the version and build to
   make it easier to compare installations while debugging.
+- **The version at the bottom of the page:** the dashboard and its sign-in page show it centered in the footer as
+  four numbers, release, feature, bug and build (for example `0.2.0.2`), so a glance says which code a page runs.
 
 ### Fixed
 - **The page no longer jumps while it loads.** The switches and the page under them stay out of sight until the
