@@ -3,6 +3,11 @@
 ## Next
 
 ### New
+- **OpenCode hands work over before it starts.** Its plugin now adds the check-in (every few messages) and the
+  pointer at the queue to your message, so the agent can ask before it begins, as the other agents already do.
+  Reminders that follow a write or a big edit name the file just written and say whether the queue is free right
+  now. Each job records which assistant sent it, and **Jobs by agent** on the How it's working page sits beside
+  **Reminders by agent**, so many reminders and few jobs is easy to see.
 - **Release and build details:** the CLI, MCP handshake, and service health checks report the version and build to
   make it easier to compare installations while debugging.
 - **The version at the bottom of the page:** the dashboard and its sign-in page show it centered in the footer as

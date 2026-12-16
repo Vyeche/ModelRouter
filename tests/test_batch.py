@@ -555,6 +555,62 @@ class BatchUnits(unittest.TestCase):
         self.assertTrue(bq.short_description(None, "x" * 200).endswith("…"))
         self.assertEqual(bq.short_description(None, "short prompt"), "short prompt")
 
+    def test_the_queue_says_when_it_is_free_and_jobs_say_who_sent_them(self):
+        """#245: the reminder can say whether the queue has room, and each job keeps the assistant that sent it so
+        the dashboard can pair jobs with that agent's reminders."""
+        bq = self.bq
+        self.assertTrue(bq.queue_free())                     # nothing waiting or running
+        self.job(id="a" * 12, status="waiting")
+        self.assertFalse(bq.queue_free())
+        bq.update("a" * 12, status="done", answer="x")
+        self.assertTrue(bq.queue_free())
+        # The agent is kept with the job, and a retry keeps it: the same assistant sent the new job.
+        self.job(id="d" * 12, status="done", answer="x", agent="opencode", described_by="submitter", description="d")
+        self.assertEqual(bq.stats_line(bq.load("d" * 12)).get("agent"), "opencode")
+        seen = {}
+        old = bq.submit
+        bq.submit = lambda *a, **kw: seen.update(kw) or {"id": "e" * 12, "status": "waiting"}
+        try:
+            bq.retry("d" * 12)
+        finally:
+            bq.submit = old
+        self.assertEqual(seen.get("agent"), "opencode")
+
+    def test_the_server_names_the_assistant_that_sent_the_job(self):
+        """#245: a job records which assistant asked for it. The setup may name it, and HOL Guard's relay does it in
+        the server's own id (mcp_server:<client>:<name>), so no setting is needed on that path."""
+        import mcp_server
+        old = dict(os.environ)
+        try:
+            os.environ["MODEL_ROUTER_AGENT"] = "OpenCode"
+            self.assertEqual(mcp_server.agent(), "opencode")
+            os.environ["MODEL_ROUTER_AGENT"] = "Claude Code"           # a display name, not a key
+            self.assertEqual(mcp_server.agent(), "claude")
+            os.environ.pop("MODEL_ROUTER_AGENT")
+            argv = sys.argv
+            sys.argv = ["mcp_server.py", "mcp_server:codex:model-router"]
+            try:
+                self.assertEqual(mcp_server.agent(), "codex")
+            finally:
+                sys.argv = argv
+            # HOL Guard's relay names the client in its server id, which is on the parent process's command line.
+            self.assertEqual(mcp_server._server_id_agent(
+                ["hol-guard-runtime", "mcp-relay", "--server-id", "mcp_server:opencode:global:model-router:abc"]),
+                "opencode")
+            # The submit tool hands the name to the queue with the job.
+            os.environ["MODEL_ROUTER_AGENT"] = "opencode"
+            seen = {}
+            old_submit = mcp_server.bq.submit
+            mcp_server.bq.submit = lambda *a, **kw: seen.update(kw) or {"id": "f" * 12, "status": "waiting"}
+            try:
+                mcp_server.tool_submit({"prompt": "x", "description": "d"})
+            finally:
+                mcp_server.bq.submit = old_submit
+            self.assertEqual(seen.get("agent"), "opencode")
+        finally:
+            os.environ.clear()
+            os.environ.update(old)
+
     def test_waiting_job_expires(self):
         j = self.job(status="waiting", created=time.time() - self.bq.MAX_WAIT_S - 5, waiting_for="one of: iq3s")
         self.assertEqual(self.bq._settle(j)["status"], "expired")
