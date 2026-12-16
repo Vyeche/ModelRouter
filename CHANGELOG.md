@@ -1,6 +1,11 @@
 # Changelog
 
-## Next
+## 0.3.1 (2026-12-16): answers that survive a fast server, and a scores file that names itself
+
+A part of a split job that is answered quickly no longer loses its answer, and a model scores file that is empty or
+cut short now names itself instead of failing every scored job. OpenCode gets the queue reminders the other
+assistants have, the running build shows at the bottom of every page, and the page and its data arrive about a fifth
+of their size.
 
 ### New
 - **OpenCode hands work over before it starts.** Its plugin now adds the check-in (every few messages) and the
