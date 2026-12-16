@@ -299,7 +299,9 @@ Lab scores say how a model did on tests. The queue also keeps how it did on your
     the Ollama box and added servers may take any step.
   - The joining step waits for every part, then merges their answers in order. If a part ended badly, it joins the
     rest and says at the top which part is missing; if none finished, it fails. Collect the joining step; cancelling
-    it stops its parts. `result` says where each part ran, and the Queue page links the parts and the join.
+    it stops its parts, and running one part again is refused with a line saying to run the joining step, which
+    re-runs only the parts that need it. `result` says where each part ran, and the Queue page links the parts and
+    the join.
   - For summing up, pulling out, sorting or listing over long text; not for jobs that need the whole text at once
     (reasoning across distant parts, code that spans files). Not with tools, images, yes/no jobs, a named model,
     `combine`, `continue_from` or reviews. At least 2,000 characters and at most 2 MB of text.
@@ -746,6 +748,9 @@ could run fails at once and says what to do. Your setup is likely different from
 - **No scores file:** `model-router status`, `table` and `advise` still run; no local model is ranked, and a job
   goes to whatever model is loaded (Strata or Lemonade through strata-gate, the Ollama box), an added server or the
   cloud. Marks then show which model suits which job.
+- **A scores file that is damaged** (empty, cut short, or not a list of scored models) is named as the problem: a job
+  that needs model scores is refused with the file's name and what to do about it, instead of every job failing on a
+  message about JSON.
 - **Your own rules:** `policy.json` holds the maintainer's measured models and switch times. Point
   `MODEL_ROUTER_POLICY` at a copy to change them without touching the repo.
 

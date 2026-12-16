@@ -117,13 +117,27 @@ def load_json(path):
         return json.load(f)
 
 
+class LabFileError(ValueError):
+    """AI Model Lab's scores file is there but can't be used: empty, cut short, or not a list of scored models."""
+
+
 def load_lab():
     """AI Model Lab's scores, or no rows at all when the file isn't there (a fresh install has none yet): then no
-    local model is known to fit, and jobs go to added servers and the cloud by their own rules."""
+    local model is known to fit, and jobs go to added servers and the cloud by their own rules. A file that is there
+    but holds nothing readable names itself: guessing at a broken one would send every job to a model that was never
+    scored, and say something about JSON instead of about the file (#228)."""
     try:
-        return load_json(LAB)
+        lab = load_json(LAB)
     except FileNotFoundError:
         return {"rows": []}
+    except OSError as e:
+        raise LabFileError(f"the model scores file can't be read: {LAB} ({e.strerror or e})") from e
+    except ValueError as e:
+        raise LabFileError(f"the model scores file isn't readable JSON: {LAB} ({e})") from e
+    if not isinstance(lab, dict) or not isinstance(lab.get("rows"), list) \
+            or not all(isinstance(r, dict) and (r.get("prefix") or r.get("id")) for r in lab["rows"]):
+        raise LabFileError(f"the model scores file holds no list of scored models: {LAB}")
+    return lab
 
 
 def model_key(row):

@@ -183,6 +183,39 @@ class SplitJobs(unittest.TestCase):
         self.assertEqual((join["split"], len(join["parts"])), ("join", 2))
         self.assertEqual(bq.load(join["parts"][0])["split_of"], join["id"])
 
+    def test_a_part_carries_its_labels_from_the_moment_it_is_saved(self):
+        """A quick server can answer a part before the joining step exists: nothing may be written to the part after
+        it can start, or the answer written in that moment is lost (#228)."""
+        bq, real = self.bq, self.bq.save
+        born, saves = {}, {}
+
+        def watch(job):
+            saves[job["id"]] = saves.get(job["id"], 0) + 1
+            if job.get("split") == "part" and job["id"] not in born:
+                born[job["id"]] = dict(job)         # the part as it is first saved, before anything can run it
+            real(job)
+        with mock.patch.object(bq, "save", watch):
+            join = self.split(3)
+        for k, pid in enumerate(join["parts"], 1):
+            self.assertEqual((born[pid]["split"], born[pid]["split_of"], born[pid]["part"]),
+                             ("part", join["id"], f"{k}/3"))
+            self.assertEqual(saves[pid], 1)         # saved once: its labels came with it, not after
+
+    def test_running_one_part_again_names_the_joining_step(self):
+        """A part run on its own would be a job nothing joins: the joining step is what re-runs parts (#228)."""
+        bq = self.bq
+        join = self.split(2)
+        a = join["parts"][0]
+        bq.update(a, status="failed", finished=time.time(), error="the server was off")
+        with self.assertRaisesRegex(ValueError, "run the joining step again"):
+            bq.retry(a)
+        self.assertEqual(len(bq.all_jobs()), 3)                     # nothing sent that no one joins
+        bq.update(join["id"], status="failed", finished=time.time(), error="no part answered")
+        new = bq.retry(join["id"])                                  # the way that works
+        self.assertNotIn(a, new["parts"])
+        self.assertEqual({bq.load(p)["split_of"] for p in new["parts"]}, {new["id"]})
+        self.assertEqual([bq.load(p)["part"] for p in new["parts"]], ["1/2", "2/2"])
+
     def test_running_the_join_again_reads_the_parts_that_finished_and_runs_the_others_again(self):
         bq = self.bq
         join = self.split(3)

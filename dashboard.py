@@ -997,7 +997,11 @@ def cloud_out(policy):
 def lab_models(policy):
     """{"strata": [names], "lemonade": [names]}: the models this machine's own test scores and policy.json both know, so
     the ones the queue can use here. Empty without scores: what else is on the disk isn't known, so it isn't said."""
-    out, scored = {"strata": [], "lemonade": []}, {mr.model_key(r) for r in mr.load_lab().get("rows") or [] if not mr.is_denied(r, policy)}
+    try:
+        rows = mr.load_lab().get("rows") or []
+    except (OSError, ValueError):
+        rows = []                     # a damaged scores file is said where a job is refused, not on every page (#228)
+    out, scored = {"strata": [], "lemonade": []}, {mr.model_key(r) for r in rows if not mr.is_denied(r, policy)}
     for key, m in (policy.get("models") or {}).items():
         if key in scored and not m.get("skip") and m.get("server") in out:
             out[m["server"]].append((m.get("health_ids") or [key])[0])
@@ -3097,7 +3101,19 @@ function actions(j) {
       button("Cancel", j.id, "cancel", {danger: true}));
   }
   if (j.status === "running") return el("div", {class: "acts"}, button("Cancel", j.id, "cancel", {danger: true}));
-  if (j.status !== "refused") return el("div", {class: "acts"}, button("Run again", j.id, "retry", {title: "Submit this job again as a new job"}));
+  // A part run on its own is a job nothing joins: its button runs the joining step, which re-runs the parts that
+  // need it (the queue says the same when a part is sent by itself). While the joining step is still going there is
+  // nothing to run again: it ends on its own and says which part is missing.
+  if (j.status !== "refused") {
+    const join = j.split === "part" ? (data.jobs.find(x => x.id === j.split_of) || {}) : {};
+    const busy = join.status === "waiting" || join.status === "running";
+    return el("div", {class: "acts"}, j.split === "part" && j.split_of
+      ? button("Run the join again", j.split_of, "retry", {
+          disabled: busy,
+          title: busy ? "This is part " + (j.part || "") + " of a split job, and its joining step is still going"
+                      : "This is part " + (j.part || "") + " of a split job: the joining step re-runs the parts that need them"})
+      : button("Run again", j.id, "retry", {title: "Submit this job again as a new job"}));
+  }
   return null;
 }
 

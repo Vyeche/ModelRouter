@@ -17,6 +17,13 @@
   build.
 
 ### Fixed
+- **A split job's parts carry their labels from the moment they are saved.** A fast server could answer a part in the
+  moment before its labels were written to it, and that write undid the answer; the first draft of a two-model job
+  was written to the same way. Running one part of a split job again now says to run the joining step, which re-runs
+  only the parts that need it: on its own it made a job that nothing joined.
+- **A damaged model scores file names itself.** An empty, cut short or wrongly shaped `lab.json` turned every job that
+  needs model scores down with a message about JSON; the job now says which file is the problem and what to do about
+  it. The page keeps working, and the hub refuses scores with a model row that has no name.
 - **The page no longer jumps while it loads.** The switches and the page under them stay out of sight until the
   first answer arrives, instead of being seen moving into place.
 - **The page and its data are sent packed (gzip)** to browsers that ask, which is every current one: about a

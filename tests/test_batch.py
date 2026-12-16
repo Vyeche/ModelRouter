@@ -471,6 +471,46 @@ class NoGate(unittest.TestCase):
         finally:
             mr.LAB = old
 
+    def test_a_damaged_scores_file_names_itself_rather_than_the_json_parse(self):
+        """An empty, cut short or wrongly shaped scores file is a broken file, not "no scores yet" (#228)."""
+        import model_router as mr
+        old = mr.LAB
+        try:
+            for text, why in (("", "isn't readable JSON"), ("{", "isn't readable JSON"),
+                              ("[]", "no list of scored models"), ('{"rows": "all of them"}', "no list of scored models"),
+                              ('{"rows": [{"model": "qwen", "humaneval": 120}]}', "no list of scored models")):
+                path = os.path.join(self.tmp, "broken-lab.json")
+                with open(path, "w") as f:
+                    f.write(text)
+                mr.LAB = path
+                with self.subTest(text=text):
+                    with self.assertRaisesRegex(mr.LabFileError, why):
+                        mr.load_lab()
+                    with self.assertRaisesRegex(mr.LabFileError, "broken-lab.json"):
+                        mr.load_lab()
+        finally:
+            mr.LAB = old
+
+    def test_a_job_stopped_by_a_damaged_scores_file_says_which_file_it_is(self):
+        """The sender reads what to fix, not what a JSON parser expected (#228)."""
+        import model_router as mr
+        bq = self.bq
+        path = os.path.join(self.tmp, "cut-lab.json")
+        with open(path, "w") as f:
+            f.write('{"rows": [')
+        old = mr.LAB
+        mr.LAB = path
+        try:
+            job = bq.submit("Sum up this note.", who="labtest", description="A note", task="long",
+                            copies=[{"name": "note.txt", "text": "one two three"}])
+            self.assertEqual(job["status"], "refused")
+            self.assertIn("cut-lab.json", job["error"])
+            self.assertIn("isn't readable JSON", job["error"])
+            self.assertIn("AI Model Lab", job["error"])
+            self.assertNotIn("Use a strong cloud model", job["error"])
+        finally:
+            mr.LAB = old
+
     def test_the_install_checks_run_on_a_fresh_machine_without_scores(self):
         """README's install step runs `model-router status`: it must work before any scores exist."""
         env = dict(os.environ, MODEL_ROUTER_LAB=os.path.join(self.tmp, "no-lab.json"), HOME=self.tmp,
