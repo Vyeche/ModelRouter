@@ -703,8 +703,12 @@ def where():
 
 def _badge():
     label, cls, tip = where()
-    return (f'<span class="where {cls}" title="{tip}">{label}</span>'
-            f' <span class="build" title="Release, feature, bug, and build">v{mr.VERSION} · build {mr.BUILD}</span>')
+    return f'<span class="where {cls}" title="{tip}">{label}</span>'
+
+
+def _foot():
+    """The version, centered at the page's bottom: release, feature, bug and build, each a number (docs/RELEASING.md)."""
+    return f'<footer class="page-foot" title="Release, feature, bug, and build">Build: {mr.VERSION_DOTTED}</footer>'
 
 
 def _packed(data, accepts):
@@ -719,13 +723,15 @@ def page_html():
     label = where()[0]
     return (PAGE.replace("<title>Model Router</title>", f"<title>Model Router · {label}</title>")
                 .replace('aria-label="Model Router: home"', f'aria-label="Model Router {label}: home"')     # starts with the words on show
-                .replace("<h1>Model Router</h1></a>", f"<h1>Model Router</h1> {_badge()}</a>"))
+                .replace("<h1>Model Router</h1></a>", f"<h1>Model Router</h1> {_badge()}</a>")
+                .replace('<div id="tip" role="tooltip" hidden></div>', f'{_foot()}<div id="tip" role="tooltip" hidden></div>'))
 
 
 def login_html(msg=""):
     label = where()[0]
     page = (LOGIN.replace("<title>Model Router: sign in</title>", f"<title>Model Router · {label}: sign in</title>")
-                 .replace("<h1>Model Router</h1>", f"<h1>Model Router {_badge()}</h1>"))
+                 .replace("<h1>Model Router</h1>", f"<h1>Model Router {_badge()}</h1>")
+                 .replace("</body>", f"{_foot()}</body>"))
     if hub_on():
         page = page.replace("The token is in <code>~/.config/model-router/dashboard-token</code> on the PC that runs "
                             "the dashboard.", "The token is in the hub's <code>dashboard-token</code> file (its "
@@ -1471,6 +1477,8 @@ button:hover { background: #ff9216; }
 .where { margin-left: 6px; padding: 1px 8px; border: 1px solid #464646; border-radius: 999px; color: #a9a9a9;
   font-size: .74rem; font-weight: 600; vertical-align: 2px; }
 .where.hub { border-color: rgba(230,126,0,.55); background: rgba(230,126,0,.14); color: #ffa53d; }
+.page-foot { position: fixed; left: 0; right: 0; bottom: 12px; margin: 0; text-align: center; color: #7a7a7a;
+  font: .72rem ui-monospace, SFMono-Regular, Consolas, monospace; }
 </style></head><body>
 <form method="post" action="/login">
   <h1>Model Router</h1>
@@ -2063,7 +2071,8 @@ body.boot #servers, body.boot main { visibility: hidden; }
 .where { padding: 1px 8px; border: 1px solid var(--line); border-radius: 999px; color: var(--muted); font-size: .74rem;
   font-weight: 600; letter-spacing: .02em; white-space: nowrap; }
 .where.hub { border-color: var(--accent-line); background: var(--accent-soft); color: var(--accent-text); }
-.build { color: var(--muted); font: .72rem ui-monospace, SFMono-Regular, Consolas, monospace; white-space: nowrap; }
+.page-foot { margin: 26px 0 22px; text-align: center; color: var(--faint);
+  font: .72rem ui-monospace, SFMono-Regular, Consolas, monospace; }
 .views { display: flex; gap: 2px; padding: 3px; border: 1px solid var(--line); border-radius: 9px; background: var(--panel);
   min-width: 0; max-width: 100%; overflow-x: auto; scrollbar-width: none; }
 .views::-webkit-scrollbar { display: none; }

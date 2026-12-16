@@ -18,6 +18,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+import version  # noqa: E402  (the expected number, so a build bump never fails a test)
 CLI = os.path.join(ROOT, "model_router.py")
 MCP = os.path.join(ROOT, "mcp_server.py")
 GATE = os.environ.get("STRATA_GATE") or shutil.which("strata-gate")
@@ -325,7 +327,7 @@ class BatchE2E(unittest.TestCase):
         p = subprocess.run([sys.executable, "-I", MCP], input=msgs, capture_output=True, text=True, env=self.env)
         replies = [json.loads(l) for l in p.stdout.splitlines()]
         self.assertEqual(replies[0]["result"]["serverInfo"]["name"], "model-router")
-        self.assertEqual(replies[0]["result"]["serverInfo"]["version"], "0.2.0+build.1")
+        self.assertEqual(replies[0]["result"]["serverInfo"]["version"], version.VERSION_ID)
         self.assertIn("cancelled", replies[1]["result"]["content"][0]["text"])
         # 9b. A result that waits never holds up a quick call sent with it (a chat's parallel calls once hung).
         with open(os.path.join(self.tmp, "jobs", "e" * 12 + ".json"), "w") as f:
