@@ -41,6 +41,7 @@ sys.path.insert(0, HERE)
 import batch_queue as bq  # noqa: E402
 import model_router as mr  # noqa: E402
 import providers as prov  # noqa: E402
+import rules  # noqa: E402
 
 PORT = 8170
 COOKIE = "mr_dash"
@@ -290,6 +291,50 @@ def undo_change(entry_id):
         bq.notify("changed", e["what"], "Undone on the Settings page")
         return {"ok": True}
     raise ValueError("that change can't be undone here (provider changes aren't: their keys are never kept)")
+
+
+def rules_action(body):
+    """One change asked for by the Rules page; answers with the whole list as the page should now show it.
+    The page sends the rule's own parts (when, then) as they are kept, so they are checked, not translated.
+    Bad ids and half-filled rules come back as a short message the page can show as-is."""
+    if not isinstance(body, dict):
+        raise ValueError("bad request")
+    where = bq.jobs_dir()
+    rs = rules.load(where)
+    act = body.get("action")
+    if act == "on":
+        want = str(body.get("id") or "")
+        for r in rs:
+            if r.get("id") == want:
+                r["on"] = bool(body.get("on"))
+                break
+        else:
+            raise ValueError("that rule is not there any more")
+    elif act == "add":
+        rs = [rules.new_rule(body, existing=rs)] + rs          # one you wrote comes before the built-in ones
+    elif act == "save":
+        want = str(body.get("id") or "")
+        for i, r in enumerate(rs):
+            if r.get("id") == want:
+                rs[i] = rules.new_rule({**body, "id": want}, existing=rs)
+                break
+        else:
+            raise ValueError("that rule is not there any more")
+    elif act == "remove":
+        want = str(body.get("id") or "")
+        rest = [r for r in rs if r.get("id") != want]
+        if len(rest) == len(rs):
+            raise ValueError("that rule is not there any more")
+        rs = rest
+    elif act == "reset":
+        rs = rules.default_rules()
+    else:
+        raise ValueError("I don't know that rule action")
+    try:
+        rules.save(where, rs)
+    except OSError:
+        raise ValueError("the queue could not save the rules on this PC") from None
+    return rules.as_page(rules.load(where))
 
 
 def provider_action(body):
@@ -1156,6 +1201,7 @@ def state():
         "turn_rule": bq.turn_settings(policy) if hasattr(bq, "turn_settings") else None,
         "nas": nas, "have": have, "scores": not bq.no_scores(),
         "settings": bq.queue_settings(), "cloud_max": bq.CLOUD_MAX,
+        "rules": rules.as_page(rules.cached(bq.jobs_dir())),
         "loaded_key": mr.loaded_key(st.get("model_id"), policy),
         "providers": (provs := provider_list()),
         "offered": [p.get("name") or p["id"] for p in _safe(lambda: _offered(hub), []) if p.get("kind") == "local"
@@ -1269,6 +1315,12 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, login_html(), "text/html")
         if self.path in ("/favicon.svg", "/favicon.ico"):    # no secrets in a logo: no sign-in needed
             return self._send(200, LOGO_SVG, "image/svg+xml")
+        # Public API endpoints (no auth required)
+        if self.path == "/api/field-stats":
+            try:
+                return self._send(200, json.dumps(bq.field_stats()))
+            except Exception as e:
+                return self._send(500, json.dumps({"error": f"{type(e).__name__}: {e}"}))
         if not self._authed():
             if self.path.startswith("/api/"):
                 return self._send(401, '{"error": "sign in again"}')
@@ -1293,12 +1345,13 @@ class Handler(BaseHTTPRequestHandler):
                                            "HttpOnly; SameSite=Strict")
             time.sleep(1.5)   # slow down guessing
             return self._send(401, login_html('<p class="err">That token is not right.</p>'), "text/html")
-        if self.path not in ("/api/cancel", "/api/job", "/api/settings", "/api/notices", "/api/providers") or self.headers.get("X-Batch-Dashboard") != "1" \
+        if self.path not in ("/api/cancel", "/api/job", "/api/settings", "/api/notices", "/api/providers",
+                             "/api/rules") or self.headers.get("X-Batch-Dashboard") != "1" \
                 or not self._authed():
             return self._send(403, '{"error": "refused"}')
         try:
             n = max(0, min(int(self.headers.get("Content-Length") or 0),
-                           20000 if self.path in ("/api/settings", "/api/providers") else 1000))
+                           20000 if self.path in ("/api/settings", "/api/providers", "/api/rules") else 1000))
             body = json.loads(self.rfile.read(n) or b"{}")
             if not isinstance(body, dict):
                 raise ValueError("the request must be a JSON object")
@@ -1310,6 +1363,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, '{"ok": true}')
             if self.path == "/api/providers":
                 return self._send(200, json.dumps(provider_action(body)))
+            if self.path == "/api/rules":
+                return self._send(200, json.dumps(rules_action(body)))
             if self.path == "/api/settings":
                 if not isinstance(body, dict) or not body:
                     raise ValueError("nothing to change")
@@ -2251,7 +2306,7 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
 <header class="top"><div class="top-in">
   <a class="brand" href="#" aria-label="Model Router: home"><img src="/favicon.svg" width="26" height="26" alt=""><h1>Model Router</h1></a>
   <nav class="views" aria-label="Views">
-    <a href="#" data-view="queue">Queue<span class="nbadge qbadge" id="qbadge" hidden></span></a><a href="#stats" data-view="stats">Stats</a><a href="#server-list" data-view="server-list">Servers</a><a href="#notices" data-view="notices">Notices<span class="nbadge" id="nbadge" hidden></span></a><a href="#settings" data-view="settings">Settings</a><a href="#hooks" data-view="hooks" id="nav-hooks">Hooks</a><a href="#help" data-view="help">Help</a>
+    <a href="#" data-view="queue">Queue<span class="nbadge qbadge" id="qbadge" hidden></span></a><a href="#stats" data-view="stats">Stats</a><a href="#server-list" data-view="server-list">Servers</a><a href="#notices" data-view="notices">Notices<span class="nbadge" id="nbadge" hidden></span></a><a href="#settings" data-view="settings">Settings</a><a href="#rules" data-view="rules">Rules</a><a href="#hooks" data-view="hooks" id="nav-hooks">Hooks</a><a href="#help" data-view="help">Help</a>
   </nav>
   <div class="top-r"><div class="fresh loading" id="fresh">Loading…</div>
     <button class="lonly snd" id="snd" type="button" aria-pressed="false"
@@ -2549,6 +2604,23 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
     <div class="set-foot"><button class="btn" type="button" id="rec-open" data-k="rec-open">Recommend an order</button>
       <button class="btn" type="button" id="chain-reset" data-k="chain-reset">Use config.json's order</button>
       <span class="side" id="chain-note" role="status"></span></div>
+  </section>
+</main>
+<main id="v-rules" class="single" hidden>
+  <div class="st-head"><div><h2 class="page">Rules</h2>
+    <p class="side">What the queue must not do. A rule looks at the job and at the machine right now, and says: don't run
+      this there, don't take a turn on the other model, or let this job wait. The queue reads them again every few
+      seconds, so a change here works within about a second. Switching a rule off keeps it in the list.</p></div></div>
+  <section class="box set-sec">
+    <div class="box-head"><h3 class="h">The rules</h3>
+      <button class="btn primary" type="button" id="rules-add">+ Add a rule</button></div>
+    <div id="rules-list"></div>
+    <p class="side"><button class="btn" type="button" id="rules-reset">Restore the built-in rules</button>
+      <span id="rules-note" role="status"></span></p>
+  </section>
+  <section class="box set-sec" id="rules-card" hidden>
+    <div class="box-head"><h3 class="h" id="rules-title">Add a rule</h3></div>
+    <div id="rules-form"></div>
   </section>
 </main>
 <main id="v-help" class="single help" hidden>
@@ -3755,7 +3827,7 @@ function alertBanner(msg) { fetchMsg = msg; showBanner(); }
 function actionError(msg) { actMsg = msg; clearTimeout(actTimer); actTimer = setTimeout(() => { actMsg = ""; showBanner(); }, 10000); showBanner(); }
 function fromHash() {
   const [h, q] = location.hash.slice(1).split(/&(.*)/s), p = new URLSearchParams(q || "");
-  if (h === "stats" || h === "help" || h === "notices" || h === "settings" || h === "server-list" || h === "hooks") view = h;
+  if (h === "stats" || h === "help" || h === "notices" || h === "settings" || h === "rules" || h === "server-list" || h === "hooks") view = h;
   else { view = "queue"; tab = (h === "finished" || h === "all") ? h : "active";
     filt = {who: (p.get("who") || "").slice(0, 80), status: FILTER_STATUS.includes(p.get("status")) ? p.get("status") : "",
       type: p.get("type") in MODEL_TYPE ? p.get("type") : "", model: (p.get("model") || "").slice(0, 120),
@@ -3793,7 +3865,7 @@ function renderAll(force) {
   const fh = view === "queue" ? filterHash() : "";
   const hash = view !== "queue" ? view : (tab === "active" && !fh ? "" : tab + (fh ? "&" + fh : ""));
   if (location.hash.slice(1) !== hash) history.replaceState(null, "", hash ? "#" + hash : location.pathname + location.search);
-  for (const v of ["queue", "stats", "help", "notices", "settings", "server-list", "hooks"]) $("v-" + v).hidden = view !== v;
+  for (const v of ["queue", "stats", "help", "notices", "settings", "rules", "server-list", "hooks"]) $("v-" + v).hidden = view !== v;
   $("nav-hooks").hidden = !(data && data.remind_choices);      // the hub's dashboard: reminders are chosen on each machine
   for (const a of document.querySelectorAll(".views a"))
     if (a.dataset.view === view) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
@@ -3805,9 +3877,135 @@ function renderAll(force) {
   else if (view === "notices") renderNotices();
   else if (view === "server-list") renderServerList(force);
   else if (view === "settings") renderSettings();
+  else if (view === "rules") renderRules();
   else if (view === "hooks") renderRemind();
   else renderHelp();
   renderNoticeBadge(); renderQueueBadge(); renderPop();
+}
+
+// ---------------------------------------------------------------- rules ----
+const RULE_SERVERS = [["strata", "this PC (Strata)"], ["lemonade", "a turn on the other model"],
+                      ["ollama", "the Ollama box"], ["provider", "an added server"], ["cloud", "the cloud"]];
+const RULE_TASKS = ["code", "reasoning", "long", "vision", "chat", "agent", "review"];
+let ruleEditing = null;      // the rule being edited, or null when adding
+let ruleFields = null;       // its form's controls, while the form is open
+
+async function postRules(body) {
+  const r = await fetch("/api/rules", {method: "POST", headers: {"Content-Type": "application/json", "X-Batch-Dashboard": "1"}, body: JSON.stringify(body)});
+  if (r.status === 401 || r.status === 403) { location.href = "/login"; throw new Error("sign in again"); }
+  const d = await r.json();
+  if (!r.ok) throw new Error(d.error || r.status);
+  return d;
+}
+function ruleNote(t, bad) {
+  const n = $("rules-note");
+  n.textContent = t || "";
+  n.className = bad ? "err" : "side";
+}
+async function saveRules(body, ok) {
+  try {
+    ruleNote("");
+    data.rules = await postRules(body);
+    renderRules();
+    if (ok) ruleNote(ok);
+  } catch (e) { ruleNote(e.message, true); }
+}
+function ruleRow(r) {
+  const hit = r.hits ? `stopped things ${r.hits}\u00d7` + (r.last ? `, last ${ago(r.last)}` : "")
+                     : "has not stopped anything yet";
+  return el("div", {class: "set-row" + (r.on ? "" : " off")},
+    el("div", {class: "top"}, el("b", {text: r.name || "a rule"}),
+      el("label", {class: "sw"},
+        el("input", {type: "checkbox", checked: r.on, "aria-label": "Switch for " + (r.name || "the rule"),
+          onchange: (e) => saveRules({action: "on", id: r.id, on: e.target.checked})}),
+        el("span", {text: r.on ? "On" : "Off"}))),
+    el("div", {class: "why"}, (r.lines || []).join("  \u2192  ")),
+    r.why ? el("div", {class: "why sub", text: r.why}) : null,
+    el("div", {class: "why sub"}, hit, " \u00b7 ",
+      el("button", {class: "btn", type: "button", text: "Edit", onclick: () => openRule(r)}),
+      el("button", {class: "btn", type: "button", text: "Remove", onclick: () => {
+        if (!confirm(`Remove the rule \u201c${r.name || "a rule"}\u201d?`)) return;
+        saveRules({action: "remove", id: r.id}, "Removed.");
+      }})));
+}
+function closeRule() {
+  ruleEditing = null;
+  ruleFields = null;
+  $("rules-card").hidden = true;
+  $("rules-form").replaceChildren();
+}
+function ruleField(label, ...controls) {
+  return el("div", {class: "fld"}, el("span", {class: "lbl"}, label), ...controls);
+}
+function openRule(r) {
+  ruleEditing = r || null;
+  $("rules-card").hidden = false;
+  $("rules-title").textContent = r ? "Edit this rule" : "Add a rule";
+  const w = (r && r.when) || {}, th = (r && r.then) || {};
+  const sel = (label, opts, have) => {
+    const s = el("select", {"aria-label": label});
+    for (const [v, t] of opts) s.append(el("option", {value: v, text: t, selected: (have || []).includes(v)}));
+    return s;
+  };
+  const yn = (v) => v === true ? ["1"] : v === false ? ["0"] : [];
+  const f = {
+    name: el("input", {type: "text", maxlength: 90, value: (r && r.name) || "", placeholder: "a name you will recognise"}),
+    why: el("input", {type: "text", maxlength: 200, value: (r && r.why) || "", placeholder: "why this rule exists (shown under it)"}),
+    task: sel("kind of job", [["", "any kind of job"]].concat(RULE_TASKS.map((k) => [k, "only " + k + " jobs"])), w.task),
+    server: sel("server", [["", "any server"]].concat(RULE_SERVERS.map(([v, t]) => [v, "only on " + t])), w.server),
+    busy: sel("Strata in use", [["", "any"], ["1", "yes"], ["0", "no"]], yn(w.strata_busy)),
+    cloud: sel("cloud allowed", [["", "any"], ["1", "yes"], ["0", "no"]], yn(w.cloud_ok)),
+    deny: el("select", {"aria-label": "keep it off", multiple: true, size: 4}),
+    noturn: el("input", {type: "checkbox", checked: !!th.no_turn}),
+    hold: el("input", {type: "number", min: 0, max: 3600, step: 30, value: th.hold_s != null ? th.hold_s : "", placeholder: "0"}),
+    batch: el("input", {type: "number", min: 1, max: 99, value: th.turn_batch_min != null ? th.turn_batch_min : "", placeholder: "the usual number"}),
+  };
+  for (const [v, t] of RULE_SERVERS) f.deny.append(el("option", {value: v, text: t, selected: (th.deny_server || []).includes(v)}));
+  ruleFields = f;
+  $("rules-form").replaceChildren(
+    el("p", {class: "side"}, "When a job matches every line here, do this. Leave a line on \u201cany\u201d to ignore it. A few things the queue also knows \u2014 the hour, how many jobs wait, a model's name, pictures, tools \u2014 can only be written in rules.json by hand."),
+    ruleField("name", f.name), ruleField("why", f.why), ruleField("kind of job", f.task), ruleField("server", f.server),
+    ruleField("Strata in use", f.busy), ruleField("cloud allowed", f.cloud),
+    ruleField("keep it off", f.deny, el("span", {class: "side"}, "Ctrl (Cmd) and click picks more than one; the job then goes to another server")),
+    ruleField("no turn on the other model", f.noturn),
+    ruleField("let the job wait, seconds", f.hold),
+    ruleField("jobs needed before a turn", f.batch),
+    el("p", {}, el("button", {class: "btn primary", type: "button", text: "Save the rule", onclick: submitRule}),
+      el("button", {class: "btn", type: "button", text: "Cancel", onclick: closeRule})));
+  f.name.focus();
+}
+function submitRule() {
+  const f = ruleFields, e = ruleEditing || {};
+  const w = {...(e.when || {})}, th = {...(e.then || {})};
+  const one = (k, v) => { if (v) w[k] = [v]; else delete w[k]; };
+  one("task", f.task.value);
+  one("server", f.server.value);
+  const yn = (k, s) => { if (s.value === "1") w[k] = true; else if (s.value === "0") w[k] = false; else delete w[k]; };
+  yn("strata_busy", f.busy);
+  yn("cloud_ok", f.cloud);
+  const off = Array.from(f.deny.selectedOptions).map((o) => o.value);
+  if (off.length) th.deny_server = off; else delete th.deny_server;
+  if (f.noturn.checked) th.no_turn = true; else delete th.no_turn;
+  const num = (k, inp) => { const v = inp.value === "" ? null : Number(inp.value); if (v !== null && !Number.isNaN(v)) th[k] = v; else delete th[k]; };
+  num("hold_s", f.hold);
+  num("turn_batch_min", f.batch);
+  const body = {action: ruleEditing ? "save" : "add", name: f.name.value, why: f.why.value, when: w, then: th};
+  if (ruleEditing) body.id = ruleEditing.id;
+  closeRule();
+  saveRules(body, "Saved.");
+}
+function renderRules() {
+  if (ruleFields) return;      // the form is open: don't redraw it under the person typing
+  $("rules-add").onclick = () => openRule(null);
+  $("rules-reset").onclick = () => {
+    if (!confirm("Put the built-in rules back? Rules you wrote yourself will be removed.")) return;
+    saveRules({action: "reset"}, "The built-in rules are back.");
+  };
+  const box = $("rules-list");
+  box.replaceChildren();
+  const rs = (data && data.rules) || [];
+  if (!rs.length) box.append(el("p", {class: "side"}, "No rules: the queue picks a model and a server the way it always has."));
+  for (const r of rs) box.append(ruleRow(r));
 }
 
 // ---------------------------------------------------------------- settings
