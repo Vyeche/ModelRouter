@@ -35,7 +35,7 @@ change is: `--feature` raises Feature and resets Bug, `--bug` raises Bug, `--rel
 rest, and no flag raises only the build, which every change does. The Gitea tests check refuses a pull request whose
 build number didn't go up. See [the release guide](docs/RELEASING.md) for the rules and update steps.
 
-![A tour of the ModelRouter dashboard on demo data, with a short caption for each part. The Queue page has a tab and a status light for each server, this PC's readings and the limits in one row. A new job slides in and others finish. The Servers page shows this PC's last hour as charts and a card for each server; a red diamond marks one that stopped answering. Last, the Queue page on a phone.](docs/images/tour.gif)
+![A tour of the ModelRouter dashboard on demo data, with a short caption for each part. The Queue page has a status light for each server, this PC's readings and the limits in one row, with the waiting jobs below. The Servers page shows a card for each server; a red diamond marks one that stopped answering. The Rules page lists what must not happen, in the maintainer's words. Last, the Queue page on a phone.](docs/images/tour.gif)
 
 [![Watch the one-minute tour of version 0.2.0 on YouTube: the ModelRouter dashboard on demo data, zooming into each part, with its sounds](https://img.youtube.com/vi/R9wsMvkLUjA/maxresdefault.jpg)](https://youtu.be/R9wsMvkLUjA)
 
