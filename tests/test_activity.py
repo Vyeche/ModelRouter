@@ -109,7 +109,10 @@ class Tabs(unittest.TestCase):
         self.assertEqual(tabs(have=ALL, st=st, gate=gate, maint={"by": "x"})["strata"]["state"], "Maintenance")
 
     def test_the_ollama_box_and_the_cloud(self):
-        for nas, want in (({"loaded": None}, "Not answering"), ({"loaded": []}, "No model loaded"), ({"loaded": ["m"]}, "Ready"),
+        for nas, want in (({"loaded": None}, "Not answering"),
+                          ({"loaded": None, "answered": NOW - 300}, "Not answering"),
+                          ({"loaded": None, "answered": NOW - 30}, "Busy: slow to answer"),
+                          ({"loaded": []}, "No model loaded"), ({"loaded": ["m"]}, "Ready"),
                           ({"loaded": ["m"], "paused": True}, "Paused"), ({"loaded": ["m"], "off": True}, "Takes no jobs: Spare servers is off")):
             self.assertEqual(tabs(nas=nas)["ollama"]["state"], want)
         self.assertEqual(tabs(cloud=True)["cloud"]["state"], "Ready")
@@ -148,6 +151,18 @@ class ThePage(unittest.TestCase):
             p = mock.patch.object(where, name, stand_in)
             p.start()
             self.addCleanup(p.stop)
+
+    def test_the_builtin_row_shows_what_the_ollama_box_is_doing(self):
+        have = {"strata": False, "lemonade": False, "ollama": True, "gate": False}
+        rows = {r["id"]: r for r in dashboard.builtin_servers(have, {"loaded": ["qwen2.5:7b"]})}
+        self.assertEqual((rows["ollama"]["status"], rows["ollama"]["models"]), (True, ["qwen2.5:7b"]))
+        self.assertEqual(rows["strata"].get("status"), None)       # only the box is probed this way
+        rows = {r["id"]: r for r in dashboard.builtin_servers(have, {"loaded": None})}
+        self.assertFalse(rows["ollama"]["status"])
+        self.assertIn("didn't answer", rows["ollama"]["why"])
+        rows = {r["id"]: r for r in dashboard.builtin_servers(
+            {"strata": False, "lemonade": False, "ollama": False, "gate": False}, {"loaded": ["m"]})}
+        self.assertNotIn("status", rows["ollama"])                 # not set up: the row says that instead
 
     def test_servers_other_machines_offer_count_as_spares_on_the_page(self):
         offer = [{"id": "lm@box", "name": "LM on box", "kind": "local", "on": True, "models": ["m"]},

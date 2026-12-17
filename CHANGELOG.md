@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.4.1 (2026-12-16): the second machine speaks up, and a kept model no longer ends a job
+
+The server list tells you what the queue's second machine is doing, and the page header no longer calls it
+"not answering" while the queue is still using it. A job a desktop server refuses because it won't change its
+loaded model now goes elsewhere instead of failing.
+
+### Fixed
+- **The server list shows the Ollama box like every other server.** Its row carries the same badge the added
+  servers have - **Working** or **Check failed**, with the reason - and names the model it keeps loaded. The
+  light in the page header calls the box "slow to answer" while it is busy with the queue (a machine generating
+  can take its time over the page's quick check), and only says "not answering" after two minutes of silence.
+- **A server that keeps its model open no longer ends the job.** LM Studio and similar desktop servers answer
+  such a request with "it answered HTTP 400", and the job died there. The queue now reads what the server said:
+  when it amounts to "I won't open that model, it keeps the one it has loaded", the job goes on to another model,
+  server or the cloud, and the line whoever sent it sees says that too. A request the server really can't handle
+  still fails at once, with the code.
+
 ## 0.4.0 (2026-12-16): rules you can set from the page
 
 The queue now asks your rules as well as its scores: a new tab keeps plain statements about what must not happen on

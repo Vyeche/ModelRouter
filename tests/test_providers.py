@@ -73,6 +73,13 @@ class Fake(BaseHTTPRequestHandler):
             return self._send(400, {"error": "bad request, your key was fake-echo-key and you said: private words"})
         if self.path == "/busy/chat/completions":
             return self._send(503, {"error": "loading"})
+        if self.path == "/keeps/chat/completions":       # LM Studio holding another model: it won't eject it
+            return self._send(400, {"error": {"message": "Another model is loaded and there is not enough memory "
+                                 "to load this one. Please eject it first. (key fake-echo-key said: private words)"}})
+        if self.path == "/nosuch/chat/completions":      # a model the server doesn't have at all
+            return self._send(404, {"error": {"message": "The model 'gpt-4o-mini' does not exist."}})
+        if self.path == "/notloaded/chat/completions":     # Ollama: model not loaded
+            return self._send(404, {"error": {"message": "The model 'qwen3.8-flash-next-iq3_s' is not loaded; currently serving 'qwen4-35b-a3b' (type=invalid_request_error param=model code=model_not_found)"}})
         if self.path == "/cut/chat/completions":         # a stream that stops part-way: no finish, no [DONE]
             b = b'data: {"choices": [{"delta": {"content": "Half an ans"}}]}\n\n'
             self.send_response(200)
@@ -457,6 +464,15 @@ class Providers(unittest.TestCase):
         self.assertNotIn("private words", str(e.exception))
         with self.assertRaises(prov.NotNow):                               # 5xx: try again later
             prov.chat(dict(p, base_url=f"http://127.0.0.1:{port}/busy"), "m", [{"role": "user", "content": "x"}], 5)
+        with self.assertRaises(prov.NotNow) as e:                     # it keeps the model it has loaded: not the end
+            prov.chat(dict(p, base_url=f"http://127.0.0.1:{port}/keeps"), "m", [{"role": "user", "content": "x"}], 5)
+        self.assertIn("keeps the model", str(e.exception))                  # says why, so the page isn't a mystery
+        self.assertNotIn("fake-echo-key", str(e.exception))
+        self.assertNotIn("private words", str(e.exception))
+        with self.assertRaises(prov.NotNow):                          # a model it hasn't got: try elsewhere
+            prov.chat(dict(p, base_url=f"http://127.0.0.1:{port}/nosuch"), "m", [{"role": "user", "content": "x"}], 5)
+        with self.assertRaises(prov.NotNow):                    # Ollama: the model it was asked for isn't loaded
+            prov.chat(dict(p, base_url=f"http://127.0.0.1:{port}/notloaded"), "m", [{"role": "user", "content": "x"}], 5)
         with self.assertRaises(prov.NotNow):                               # nothing listening: try again later
             prov.chat(dict(p, base_url="http://127.0.0.1:9/v1"), "m", [{"role": "user", "content": "x"}], 5)
         with self.assertRaises(RuntimeError) as e:                         # at most 4 MB read

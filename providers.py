@@ -371,6 +371,13 @@ class Refused(RuntimeError):
 
 TOO_BIG = "the job is too big for the model it has loaded (its context window is smaller than the prompt)"
 _TOO_BIG_WORDS = ("context", "n_ctx", "too many tokens", "maximum length", "too long")
+# What a desktop server like LM Studio says when it won't open the model it was asked for: it keeps the model it
+# has loaded and won't eject it by itself. That says nothing about the job, so it isn't the job's end.
+CANNOT_OPEN = "it would not open the model it was asked for (it keeps the model it already has loaded)"
+_CANNOT_WORDS = ("could not load", "couldn't load", "could not be loaded", "failed to load", "please eject",
+                 "not enough memory", "not enough vram", "insufficient memory", "insufficient vram",
+                 "out of memory", "model not found", "no such model", "does not exist", "is not loaded",
+                 "not loaded")
 
 
 def _refusal(text):
@@ -497,8 +504,8 @@ def chat(p, model, messages, max_tokens, timeout=900, think=None, on_progress=No
     read, and errors never quote the reply (it could echo the key or the prompt).
     on_progress(phase, tokens): ask for a streamed reply and report it as it comes (a server that answers in one
     piece anyway works as before).
-    NotNow when it can't answer now (refused, timed out, HTTP 5xx); Refused when it turned this request down itself
-    (too big for its model); RuntimeError for anything else."""
+    NotNow when it can't answer now (refused, timed out, HTTP 5xx, or it won't open the model it was asked for);
+    Refused when it turned this request down itself (too big for its model); RuntimeError for anything else."""
     kind = kind_of(p["base_url"])          # ValueError for an address that can't be used
     body = {"model": model, "messages": messages, "temperature": 0.2, "max_tokens": int(max_tokens),
             "stream": bool(on_progress)}
@@ -520,12 +527,14 @@ def chat(p, model, messages, max_tokens, timeout=900, think=None, on_progress=No
             raise NotNow(f"it answered HTTP {e.code}") from None
         if 300 <= e.code < 400:
             raise RuntimeError(f"it answered with a redirect (HTTP {e.code}), which isn't followed") from None
-        if e.code in (400, 413):
+        if e.code in (400, 404, 413):
             why = ""
             with contextlib.suppress(Exception):
                 why = e.read(4096).decode("utf-8", "replace").lower()
             if any(w in why for w in _TOO_BIG_WORDS):
                 raise _refusal(why) from None
+            if any(w in why for w in _CANNOT_WORDS):
+                raise NotNow(CANNOT_OPEN) from None     # the job goes on to another model or server
         raise RuntimeError(f"it answered HTTP {e.code}") from None
     except urllib.error.URLError as e:
         r = getattr(e, "reason", None)
