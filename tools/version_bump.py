@@ -89,8 +89,12 @@ def check(repo, ref, text):
     elif old["FEATURE"] > base["FEATURE"] and old["BUG"]:
         raise SystemExit(f"FEATURE went up ({base['FEATURE']} -> {old['FEATURE']}) but BUG wasn't reset to 0: run  "
                          f"python3 tools/version_bump.py --feature")
+    released = old["RELEASE"] > base["RELEASE"]
     for k in ("RELEASE", "FEATURE", "BUG"):
         if old[k] < base[k]:
+            # A release resets everything below it; a feature bump resets BUG only.
+            if released or (k == "BUG" and old["FEATURE"] > base["FEATURE"]):
+                continue
             raise SystemExit(f"{k} went down ({base[k]} -> {old[k]}): only a release may reset the numbers below it")
     return 0
 

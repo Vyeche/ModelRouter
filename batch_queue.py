@@ -72,6 +72,7 @@ HERE = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, HERE)
 import model_router as mr  # noqa: E402
 import providers as prov  # noqa: E402
+import rules  # noqa: E402
 import tool_bridge as tb  # noqa: E402
 
 MAX_OPEN = 6
@@ -2906,11 +2907,22 @@ def dispatch(pc=None):
         gate_busy = rep["gate_busy"]
         idle_since = None if (busy_local or gate_busy) else (idle_since or now)
         t = turn_settings(policy)
+        # The person's rules (the dashboard's Rules page): what must not happen on this machine right now. Read
+        # once a turn of the loop from a copy kept in memory, so a changed file takes effect within a second.
+        rs = rules.cached(jobs_dir())
+        sit = rules.situation(strata_busy=busy_local, gate_held=bool(gate_busy), waiting=len(waiting),
+                              strata_idle_s=(now - idle_since) if idle_since else 0)
+        hold_until = {}                # a rule asked one of these jobs to wait: id -> not before this moment
         if qs["pc"] and not busy_local and waiting and turns:
-            plan = lemonade_plan(jobs, state, policy, now, idle_for=now - idle_since if idle_since else 0, last=last)
-            if plan:
-                local = pc.start_turn(plan)
-                busy_local = True
+            tctx = dict(sit, server="lemonade", on_a_turn=True)
+            if rules.blocked_turn(rs, tctx, now):
+                pass                   # a rule says no to the turn; the page shows which one, and how often
+            else:
+                plan = lemonade_plan(jobs, state, policy, now, idle_for=now - idle_since if idle_since else 0,
+                                     last=last, batch_min=rules.turn_batch_min(rs, tctx))
+                if plan:
+                    local = pc.start_turn(plan)
+                    busy_local = True
 
         def could_stay(job):
             """No scores and a kind of job the queue couldn't tell (one with a file, say): a model here may take it, so
@@ -2919,6 +2931,8 @@ def dispatch(pc=None):
                     (bool(state.get("server") and not rep.get("no_gate")) or bool(nas_loaded) or provider_could_take(job, provs, qs["spare"])))
         taken = set(getattr(local, "jobs", None) or ())     # a hub turn holds its jobs now: not on another lane too
         for job in waiting:
+            if hold_until.get(job["id"], 0) > now:
+                continue                     # a rule asked this job to wait a little longer
             if job["id"] in taken:
                 continue
             hold = parent_hold(job)
@@ -2932,7 +2946,9 @@ def dispatch(pc=None):
                 nonlocal busy_local
                 pick = provider_for(job, provs, prov_busy, now, busy_local or gate_busy or not qs["pc"], qs["spare"],
                                     skip=lambda m: (held_back(weak, "provider", m, job, qs, policy)
-                                                    or same_as_draft(job, "provider", m, now)))
+                                                    or same_as_draft(job, "provider", m, now)
+                                                    or rules.blocked_by(rs, rules.job_ctx(
+                                                        job, dict(sit, server="provider", model=m)), now)))
                 if not pick:
                     return False
                 p = next(x for x in provs if x["id"] == pick[0])
@@ -2972,6 +2988,8 @@ def dispatch(pc=None):
                 hold = (turns and state.get("server") == "strata" and not job.get("lemonade_skipped") and waited < t["collect_s"]
                         and now - (last.get("ended") or 0) >= t["min_gap_s"])
                 name = runnable_on_ollama(job, nas_loaded, policy, fallback=not hold)
+                if name and rules.blocked_by(rs, rules.job_ctx(job, dict(sit, server="ollama", model=name)), now):
+                    return False             # a rule keeps this job off the Ollama box (the Rules page)
                 if not name or held_back(weak, "ollama", name, job, qs, policy) or same_as_draft(job, "ollama", name, now):
                     return False
                 nas, busy_nas = _spawn(job["id"], "ollama", name, False), True
@@ -2998,6 +3016,14 @@ def dispatch(pc=None):
                     here = None              # its chain ran on the other one: Strata and Lemonade never mix in a chain
                 if here and job.get("no_scores") and rep.get("no_gate"):
                     here = None              # Strata and Lemonade can't be asked without strata-gate: leave it to the others
+                if here and rules.blocked_by(rs, rules.job_ctx(job, dict(sit, server=here[0], model=here[1])), now):
+                    here = None              # a rule keeps this job off that model or server (the Rules page)
+                if here:
+                    wanted = rules.hold_rule(rs, rules.job_ctx(job, dict(sit, server=here[0])))
+                    if wanted:               # ...or wants it to wait a little before anything runs it
+                        hold_until[job["id"]] = now + int((wanted.get("then") or {}).get("hold_s") or 0)
+                        rules.note_hit(wanted, now)
+                        continue
                 if here and not same_as_draft(job, here[0], here[1], now):
                     local = pc.start(job["id"], here[0], here[1], here[2])
                     busy_local = True
@@ -3011,7 +3037,8 @@ def dispatch(pc=None):
                     and job.get("cloud_not_before", 0) <= now and (
                     (job.get("fits") == {} and not could_stay(job)) or job.get("local_all_off") or now - job.get("created", now) >= qs["cloud_after"]
                     or spill_ready(job, waiting, qs, now) or skip_pc) \
-                    and cloud_models(job.get("task"), policy, qs, job):
+                    and cloud_models(job.get("task"), policy, qs, job) \
+                    and not rules.blocked_by(rs, rules.job_ctx(job, dict(sit, server="cloud")), now):
                 cloud.append(pc.start(job["id"], "nvidia"))          # omp and the cloud keys live on the PC
                 cloud_busy += 1
                 cloud_room = None if cloud_room is None else cloud_room - 1
@@ -3020,6 +3047,7 @@ def dispatch(pc=None):
             wf += chain_note(job, jobs, state, policy)
             if wf != job.get("waiting_for"):
                 update(job["id"], waiting_for=wf)
+        rules.flush(jobs_dir())          # a rule stopped something this pass: keep that count across a restart
         time.sleep(POLL_S)
 
 
@@ -4809,12 +4837,13 @@ def _median_run_s(default):
     return runs[len(runs) // 2] if runs else default
 
 
-def lemonade_plan(jobs, state, policy, now=None, idle_for=0, last=None):
+def lemonade_plan(jobs, state, policy, now=None, idle_for=0, last=None, batch_min=None):
     """Whether to take a Lemonade turn now, from the lab scores and the queue's own stats, or None.
     Jobs that only Lemonade models fit vote for their best one. Go when either
       - batch_min of them wait and Strata has had nothing else to do for idle_s (chosen 2026-12-08: a pure
         time-saving rule would need about 38 quick jobs at once, so Lemonade would never run), or
       - a job nothing on Strata can do has waited lonely_wait_s.
+    batch_min: a rule's say on how many jobs are enough (the Rules page); by default the policy's number.
     The time saved against the swap cost is still worked out and logged with each turn.
     Never within min_gap_s of the last turn, and only when Strata's model can be put back with strata-model.
     {"model", "load_name", "jobs", "why", "restore"}."""
@@ -4822,6 +4851,8 @@ def lemonade_plan(jobs, state, policy, now=None, idle_for=0, last=None):
         return None             # a turn hasn't put Strata back yet; never start another
     now = now or time.time()
     t = turn_settings(policy)
+    enough = batch_min if (isinstance(batch_min, int) and not isinstance(batch_min, bool) and batch_min >= 1) \
+        else t["batch_min"]
     if state.get("server") != "strata":
         return None
     lk = mr.loaded_key(state.get("model_id"), policy)
@@ -4852,7 +4883,7 @@ def lemonade_plan(jobs, state, policy, now=None, idle_for=0, last=None):
                 if (j.get("fallback") or j.get("guessed_chat")) and (j.get("lemonade_gain") or 0) > 1)
     lonely = [j for j in mine if (held(j) or not j.get("fallback") and not j.get("guessed_chat"))
               and now - j.get("created", now) >= t["lonely_wait_s"]]
-    if len(mine) >= t["batch_min"] and idle_for >= t["idle_s"]:
+    if len(mine) >= enough and idle_for >= t["idle_s"]:
         why = (f"{len(mine)} jobs score best on {key} and Strata is idle (they save about {saved:.0f} s there; "
                f"the swap costs about {cost:.0f} s)")
     elif lonely:

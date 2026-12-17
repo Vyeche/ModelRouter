@@ -57,3 +57,35 @@ class TheNextNumbers(unittest.TestCase):
     def test_a_missing_number_is_refused(self):
         with self.assertRaises(SystemExit):
             vb.read_numbers("RELEASE = 0\nFEATURE = 2\nBUG = 0\n")
+
+
+class TheCheck(unittest.TestCase):
+    """The pull request check: the build must go up, and a number may only go down when the rules allow it."""
+
+    def _check(self, base, head):
+        text = (f"RELEASE = {head['RELEASE']}\nFEATURE = {head['FEATURE']}\n"
+                f"BUG = {head['BUG']}\nBUILD = {head['BUILD']}\n")
+        orig = vb.base_numbers
+        vb.base_numbers = lambda repo, ref: base
+        try:
+            return vb.check(None, None, text)
+        finally:
+            vb.base_numbers = orig
+
+    def test_a_feature_may_reset_the_bug(self):
+        self.assertEqual(self._check({"RELEASE": 0, "FEATURE": 3, "BUG": 1, "BUILD": 5},
+                                     {"RELEASE": 0, "FEATURE": 4, "BUG": 0, "BUILD": 6}), 0)
+
+    def test_a_release_may_reset_everything(self):
+        self.assertEqual(self._check({"RELEASE": 0, "FEATURE": 3, "BUG": 1, "BUILD": 5},
+                                     {"RELEASE": 1, "FEATURE": 0, "BUG": 0, "BUILD": 6}), 0)
+
+    def test_a_drop_without_a_rule_is_refused(self):
+        with self.assertRaises(SystemExit):
+            self._check({"RELEASE": 0, "FEATURE": 3, "BUG": 2, "BUILD": 6},
+                        {"RELEASE": 0, "FEATURE": 3, "BUG": 1, "BUILD": 7})
+
+    def test_a_stale_build_is_refused(self):
+        with self.assertRaises(SystemExit):
+            self._check({"RELEASE": 0, "FEATURE": 3, "BUG": 1, "BUILD": 6},
+                        {"RELEASE": 0, "FEATURE": 4, "BUG": 0, "BUILD": 6})

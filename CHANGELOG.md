@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.4.0 (2026-12-16): rules you can set from the page
+
+The queue now asks your rules as well as its scores: a new tab keeps plain statements about what must not happen on
+this PC, and the dispatcher obeys them every round.
+
+### New
+- **Rules: what the queue must not do.** A tab next to Settings keeps rules in words you wrote: when these things
+  are all true, do this. A rule can watch the kind of job, the server it was about to run on, whether Strata is in
+  use, and whether the sender allowed the cloud (the hour, how many jobs wait, a model's name, pictures and tools
+  can be written in `rules.json` by hand). It can keep the job off named servers, say no to a Lemonade turn, let
+  the job wait a while, or say how few jobs are enough to be worth bringing Lemonade up for. Six rules come with
+  the queue, each can be switched off or changed, and a row counts how often its rule stopped something. A rule
+  that says nothing to do, or watches something the queue can't check, is turned back with a line saying what is
+  missing.
+
 ## 0.3.1 (2026-12-16): answers that survive a fast server, and a scores file that names itself
 
 A part of a split job that is answered quickly no longer loses its answer, and a model scores file that is empty or

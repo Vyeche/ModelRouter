@@ -461,6 +461,14 @@ The GIF and all three screenshots use demo data.
   ("do the work yourself, or submit it again later"); a job a local model fits keeps waiting for that model.
 - **Stopped jobs explain themselves:** a job cancelled on the dashboard, or by its sender, tells whoever collects it
   that it was stopped and by whom, so the AI that sent it knows to do the work itself.
+- **Rules (page tab):** the queue's own rules, written in words: when these things are all true, do this. A rule
+  can watch the kind of job, the server it was about to run on, whether Strata is in use, and whether the sender
+  allowed the cloud (the hour, how many jobs wait, a model's name, pictures and tools can be written in
+  `rules.json` by hand). It can keep the job off named servers, say no to a Lemonade turn, let the job wait a
+  while, or say how few jobs are enough to be worth bringing Lemonade up for. Six rules come with the queue; each
+  can be switched off or changed, and a row counts how often its rule stopped something. Restoring the built-in
+  rules puts those six back as they were shipped and takes away the ones you wrote. The queue reads the file again
+  within about a second, so a change works almost at once.
 - **Providers (Settings page):** the servers the queue can send jobs to. The built-in ones are listed with their
   addresses, and each can be changed (this PC, the home network or Tailscale only; empty goes back to the default):
   the Ollama box, Lemonade (the queue starts it on this PC for its turns, so usually 127.0.0.1), and Strata. For
