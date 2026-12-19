@@ -360,6 +360,9 @@ def provider_action(body):
     if a in ("strata", "lemonade") and hub_on():
         raise ValueError("the hub reaches Strata and Lemonade through the GPU PC: change the address on the PC's own dashboard")
     if a == "test":
+        if body.get("builtin") == "ollama":       # the box speaks Ollama's own API: no /models there
+            ok, ids, why = prov.check_ollama(str(body.get("base_url") or "").strip() or mr.OLLAMA)
+            return {"ok": ok, "models": ids, "why": why}
         if body.get("id") and not body.get("api_key") and not body.get("base_url"):
             ok, ids, why = prov.check_saved(str(body["id"]))
         else:
@@ -4273,7 +4276,7 @@ $("pd-mid").addEventListener("keydown", (ev) => { if (ev.key === "Enter") { ev.p
 $("pd-test").addEventListener("click", async () => {
   pdMsg("Testing…");
   try {
-    const d = await postProv({action: "test", id: pd.id || undefined, base_url: $("pd-url").value.trim(), api_key: $("pd-key").value.trim() || undefined});
+    const d = await postProv({action: "test", id: pd.id || undefined, builtin: pd.builtin ? pd.builtin.id : undefined, base_url: $("pd-url").value.trim(), api_key: $("pd-key").value.trim() || undefined});
     if (!pd) return;
     if (d.ok) { pd.found = d.models; pdMsg(d.models.length ? "Working: found " + d.models.length + " model" + (d.models.length > 1 ? "s" : "") + "." : d.why); }
     else pdMsg(d.why, true);

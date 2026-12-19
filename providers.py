@@ -595,21 +595,23 @@ def refused_why(base_url):
     return "connection refused: is it running?"
 
 
-def check(base_url, api_key=None, timeout=6):
+def check(base_url, api_key=None, timeout=6, path="/models", names=None):
     """GET <base>/models: (ok, model ids, why). Same address rules as save; no redirects; at most 1 MB read. why
-    never quotes the server's reply (it could echo the key)."""
+    never quotes the server's reply (it could echo the key). path and names: another list to read (check_ollama)."""
     try:
         kind = kind_of(base_url)
     except ValueError as e:
         return False, [], str(e)
-    req = urllib.request.Request(base_url.rstrip("/") + "/models", headers={"Accept": "application/json"})
+    req = urllib.request.Request(base_url.rstrip("/") + path, headers={"Accept": "application/json"})
     if api_key:
         req.add_header("Authorization", "Bearer " + api_key)
     try:
         with _opener(kind).open(req, timeout=timeout) as r:
             d = json.loads(r.read(1 << 20))
     except urllib.error.HTTPError as e:
-        why = {401: "the API key was refused (401)", 403: "not allowed (403)", 404: "no /models here (404): check the base URL ends in /v1"}
+        why = {401: "the API key was refused (401)", 403: "not allowed (403)",
+               404: ("no /models here (404): check the base URL ends in /v1" if names is None
+                     else f"no {path} here (404): the Ollama box's address has no /v1 at the end")}
         return False, [], why.get(e.code, f"the server answered {e.code}")
     except urllib.error.URLError as e:
         r = getattr(e, "reason", None)
@@ -622,10 +624,24 @@ def check(base_url, api_key=None, timeout=6):
         return False, [], NOT_WEB
     except ValueError:
         return False, [], "the answer wasn't JSON"
+    if names is not None:
+        return True, names(d), ""
     items = d.get("data") if isinstance(d, dict) else None
     ids = [m.get("id") for m in (items if isinstance(items, list) else []) if isinstance(m, dict) and isinstance(m.get("id"), str)
            and MODEL.fullmatch(m["id"])][:200]
     return True, ids, "" if ids else "it answered, but listed no models"
+
+
+def check_ollama(base_url, timeout=6):
+    """The Ollama box's Test button: (ok, model names, why). The box speaks Ollama's own API, and the queue asks it
+    at <base>/api/ps, so its address has no /v1: asking <base>/models, as for an added server, always said 404.
+    This reads <base>/api/tags (what the box has), under the same address rules as any check."""
+    def names(d):
+        items = d.get("models") if isinstance(d, dict) else None
+        out = [m.get("name") or m.get("model") for m in (items if isinstance(items, list) else []) if isinstance(m, dict)]
+        return [n for n in out if isinstance(n, str) and MODEL.fullmatch(n)][:200]
+    ok, ids, why = check(base_url, None, timeout, path="/api/tags", names=names)
+    return ok, ids, why or ("" if ids else "it answered, but has no models yet")
 
 
 def check_saved(pid, timeout=6):
