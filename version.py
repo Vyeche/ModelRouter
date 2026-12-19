@@ -2,8 +2,8 @@
 
 RELEASE = 0
 FEATURE = 4
-BUG = 3
-BUILD = 10
+BUG = 4
+BUILD = 11
 
 
 def _check_non_negative_int(name, value):

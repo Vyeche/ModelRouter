@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.4 (2026-12-19): the Ollama box's Test button tells the truth
+
+### Fixed
+- **Test works for the Ollama box.** The button asked the box the question meant for added servers, which the box
+  doesn't answer, so a working box read as failed. It now asks the box for its own list of models and shows how
+  many it found. The usual address rules apply to this check too.
+
 ## 0.4.3 (2026-12-19): Lemonade waits to be sure Strata is really off
 
 ### Fixed

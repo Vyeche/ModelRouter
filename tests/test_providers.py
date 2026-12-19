@@ -49,6 +49,8 @@ class Fake(BaseHTTPRequestHandler):
                                              {"id": "c-model", "state": "loaded", "loaded_context_length": "big"}]})
         if self.path == "/odd/models":
             return self._send(200, {"data": 1})
+        if self.path == "/api/tags":                     # the Ollama box's own list
+            return self._send(200, {"models": [{"name": "gemma4:e4b"}, {"model": "qwen3:4b"}, {"name": 7}, "odd"]})
         if self.path == "/moved/models":
             self.send_response(302)
             self.send_header("Location", "http://192.168.1.51/steal")
@@ -265,6 +267,24 @@ class Providers(unittest.TestCase):
                 prov.save({"name": "Third", "base_url": "http://192.168.1.61:1234/v1", "models": odd})
         self.assertEqual(prov.remove(p["id"]), "LM Studio")
         self.assertEqual(prov.providers(), [])
+
+    def test_the_ollama_box_is_checked_by_its_own_list(self):
+        """The Test button asked the box for /models, as for an added server; the box has none, so a working box
+        always read as failed. It is asked for /api/tags now, under the same address rules."""
+        if self.no_loopback:
+            self.skipTest(self.no_loopback)
+        root = f"http://127.0.0.1:{self.srv.server_port}"
+        self.assertEqual(prov.check_ollama(root), (True, ["gemma4:e4b", "qwen3:4b"], ""))
+        self.assertIn(("/api/tags", None), SEEN)                        # never a key
+        ok, ids, why = prov.check_ollama(root + "/v1")                   # the address the box must not have
+        self.assertEqual((ok, ids), (False, []))
+        self.assertIn("no /v1", why)
+        self.assertFalse(prov.check_ollama("http://api.example.com")[0])  # the address rules still hold
+        self.assertFalse(prov.check_ollama("ftp://192.168.1.50")[0])
+        import dashboard
+        got = dashboard.provider_action({"action": "test", "builtin": "ollama", "base_url": root})
+        self.assertEqual(got, {"ok": True, "models": ["gemma4:e4b", "qwen3:4b"], "why": ""})
+        self.assertIn("builtin: pd.builtin ? pd.builtin.id : undefined", dashboard.page_html())
 
     def test_check_lists_models_without_leaking_the_reply(self):
         if self.no_loopback:
