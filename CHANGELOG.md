@@ -1,6 +1,6 @@
 # Changelog
 
-## Next
+## 0.4.2 (2026-12-19): Lemonade starts on its own while Strata is off
 
 ### Fixed
 - **Lemonade starts on its own while Strata is off.** The queue only knew how to borrow the PC for Lemonade from a
