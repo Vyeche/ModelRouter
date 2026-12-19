@@ -1,5 +1,14 @@
 # Changelog
 
+## Next
+
+### Fixed
+- **Lemonade starts on its own while Strata is off.** The queue only knew how to borrow the PC for Lemonade from a
+  running Strata. With Strata off it never started Lemonade or loaded a model, so a job waited for something that
+  could not happen, and starting Lemonade by hand changed nothing. Now, when no model is loaded and a waiting job
+  fits a Lemonade model, the queue starts Lemonade, loads the model, runs the jobs, and leaves Lemonade as it
+  found it. If Lemonade will not start or load, the jobs move on to your other servers.
+
 ## 0.4.1 (2026-12-16): the second machine speaks up, and a kept model no longer ends a job
 
 The server list tells you what the queue's second machine is doing, and the page header no longer calls it

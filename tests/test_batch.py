@@ -1477,6 +1477,93 @@ class BatchUnits(unittest.TestCase):
         self.assertEqual(j["status"], "waiting")
         self.assertTrue(j["lemonade_skipped"])                             # goes to Strata now, not another turn
 
+    def test_lemonade_plan_with_strata_off_takes_one_job(self):
+        """#255: with no model on Strata or Lemonade no turn was ever planned, so nothing started Lemonade."""
+        bq = self.bq
+        pol = {"models": {"iq3s": {"server": "strata", "switch": "strata-model qwen", "health_ids": ["q"]},
+                          "lem": {"server": "lemonade", "health_ids": ["Lem-GGUF"], "load_s": 30}},
+               "lemonade_turn": {"run_s_default": 60}}
+        st = {"server": None, "model_id": None}
+        now = time.time()
+        job = lambda i, **k: dict({"id": i, "status": "waiting", "fits": {"lem": False}, "created": now,
+                                   "fallback": {"iq3s": False}, "lemonade_gain": 2.2}, **k)
+        one = [job("a")]
+        plan = bq.lemonade_plan(one, st, pol, now, idle_for=61)
+        self.assertEqual((plan["model"], plan["load_name"], plan["restore"], plan["jobs"]),
+                         ("lem", "Lem-GGUF", "", ["a"]))                   # one job is enough: no swap to pay for
+        both = bq.lemonade_plan([job("a", fits={"iq3s": False, "lem": False})], st, pol, now, idle_for=61)
+        self.assertEqual(both["model"], "lem")                            # one Strata could have done comes too
+        self.assertIsNone(bq.lemonade_plan(one, st, pol, now, idle_for=10))         # a starting Strata gets time
+        self.assertIsNone(bq.lemonade_plan([job("a", lemonade_skipped=True)], st, pol, now, idle_for=61))
+        self.assertIsNone(bq.lemonade_plan([job("a", tools="web")], st, pol, now, idle_for=61))
+        self.assertIsNone(bq.lemonade_plan([job("a", fits={"iq3s": False})], st, pol, now, idle_for=61))
+        self.assertIsNone(bq.lemonade_plan(one, {"server": "lemonade", "model_id": "other"}, pol, now, idle_for=61))
+        with mock.patch.object(bq, "strata_maintenance", lambda: True):
+            self.assertIsNone(bq.lemonade_plan(one, st, pol, now, idle_for=61))
+        # after a turn that went wrong, not again within min_gap_s; after a good one, soon
+        self.assertIsNone(bq.lemonade_plan(one, st, pol, now, idle_for=61,
+                                           last={"ended": now - 60, "outcome": "failed: x"}))
+        self.assertIsNotNone(bq.lemonade_plan(one, st, pol, now, idle_for=61,
+                                              last={"ended": now - 60, "outcome": "done"}))
+        self.assertIsNone(bq.lemonade_plan(one, st, pol, now, idle_for=61,
+                                           last={"ended": now - 5, "outcome": "done"}))
+
+    def test_lemonade_turn_with_strata_off_starts_lemonade_and_leaves_it_as_found(self):
+        bq = self.bq
+        log = self._turn_rig()
+        STATE["strata"] = None                                             # Strata is off
+        jobs = self._chat_jobs(2)
+        key = next(iter(jobs[0]["fits"]))
+        bq.lemonade_turn(key)
+        for j in jobs:
+            j = bq.load(j["id"])
+            self.assertEqual(j["status"], "done", j.get("error"))
+            self.assertEqual(j["ran_on"]["server"], "lemonade")
+        self.assertIsNone(STATE["strata"])                                 # nobody started Strata
+        self.assertIsNone(STATE["lemonade"])                               # the model is unloaded again
+        self.assertFalse(STATE["lemonade_up"])                             # and lemond, which the turn started, stopped
+        self.assertFalse(os.path.exists(bq._marker_path()))                # nothing to put back, so no marker
+        turn = bq.last_turn()
+        self.assertEqual((turn["outcome"], len(turn["ran"])), ("done", 2))
+        self.assertNotIn("restored", turn)                                 # so no page says Strata did not come back
+        cmds = open(log).read().splitlines()
+        self.assertFalse([c for c in cmds if c.startswith("strata-model")], cmds)
+        self.assertTrue(any("start lemond" in c for c in cmds) and any("stop lemond" in c for c in cmds), cmds)
+
+    def test_lemonade_turn_with_strata_off_keeps_a_lemonade_that_was_already_up(self):
+        bq = self.bq
+        log = self._turn_rig()
+        STATE.update(strata=None, lemonade_up=True)                        # started by hand, no model loaded
+        jobs = self._chat_jobs(1)
+        bq.lemonade_turn(next(iter(jobs[0]["fits"])))
+        self.assertEqual(bq.load(jobs[0]["id"])["status"], "done")
+        self.assertTrue(STATE["lemonade_up"])                              # left running, as it was found
+        self.assertIsNone(STATE["lemonade"])
+        cmds = open(log).read().splitlines() if os.path.exists(log) else []
+        self.assertFalse([c for c in cmds if "lemond" in c or c.startswith("strata-model")], cmds)
+
+    def test_lemonade_turn_with_strata_off_that_cannot_load_sends_its_jobs_on(self):
+        bq = self.bq
+        self._turn_rig()
+        STATE.update(strata=None, load_fails=True)
+        jobs = self._chat_jobs(1)
+        bq.lemonade_turn(next(iter(jobs[0]["fits"])))
+        self.assertTrue(bq.last_turn()["outcome"].startswith("failed"))
+        self.assertFalse(STATE["lemonade_up"])                             # what the turn started, it stopped
+        j = bq.load(jobs[0]["id"])
+        self.assertEqual(j["status"], "waiting")
+        self.assertTrue(j["lemonade_skipped"])                             # the other servers take it now
+
+    def test_a_turn_never_swaps_a_model_lemonade_already_has(self):
+        bq = self.bq
+        log = self._turn_rig()
+        STATE.update(strata=None, lemonade_up=True, lemonade="someone-elses-model")
+        jobs = self._chat_jobs(1)
+        bq.lemonade_turn(next(iter(jobs[0]["fits"])))
+        self.assertTrue(bq.last_turn()["outcome"].startswith("skipped: Lemonade already has"))
+        self.assertEqual(STATE["lemonade"], "someone-elses-model")
+        self.assertFalse(os.path.exists(log) and open(log).read())
+
     def test_dead_turn_is_finished_by_the_dispatcher(self):
         bq = self.bq
         self._turn_rig()
