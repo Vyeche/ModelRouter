@@ -141,8 +141,9 @@ The agent asks you for the machine-specific values; they stay in your config fil
     Strata, or NVIDIA with `cloud_ok`. Each turn is logged in `lemonade-turns.jsonl`; the dashboard and `queue`
     show the last one, and say so loudly if Strata did not come back.
   - **While Strata is off** (no model on Strata or Lemonade) there is nothing to swap or put back, so one waiting
-    job a Lemonade model fits is enough. Once this PC has been quiet for 45 seconds the queue takes the same named
-    switch, starts `lemond` if it isn't running, loads the model, runs the jobs, then unloads the model and stops
+    job a Lemonade model fits is enough (or the number a rule on the Rules page asks for). Once this PC has been
+    quiet for two minutes (longer than Strata takes to load a model) the queue takes the same named switch, checks
+    that Strata still has no model, starts `lemond` if it isn't running, loads the model, runs the jobs, then unloads the model and stops
     `lemond` if it was the one that started it. If Lemonade won't start or load, those jobs go on to the other
     servers, and the queue doesn't try again for 30 minutes. A model someone loaded on Lemonade by hand is never
     swapped.
