@@ -96,7 +96,7 @@ GATE_WAIT = 600            # one try at a gate turn; on timeout the job goes bac
 MAX_TRIES = 6              # worker deaths (logout, reboot) before a job fails
 TURN_DEFAULTS = {"who": "model-router (Lemonade turn)", "max_s": 600, "restore_s": 150, "lonely_wait_s": 1800,
                  "min_gap_s": 1800, "gate_wait_s": 900, "chat_guess_max_chars": 1500, "run_s_default": 30,
-                 "batch_min": 4, "collect_s": 90, "idle_s": 45}
+                 "batch_min": 4, "collect_s": 90, "idle_s": 45, "off_wait_s": 120}
 RETRY_S = float(os.environ.get("MODEL_ROUTER_RETRY_S") or 30)   # first back-off after "not now"; doubles, max 10 min
 CLOUD_TIMEOUT = int(os.environ.get("MODEL_ROUTER_CLOUD_TIMEOUT") or 300)
 CLOUD_RUN_CAP = 5        # a cloud model still sending may run up to 5 times its wait in all
@@ -4855,8 +4855,9 @@ def lemonade_plan(jobs, state, policy, now=None, idle_for=0, last=None, batch_mi
     t = turn_settings(policy)
     enough = batch_min if (isinstance(batch_min, int) and not isinstance(batch_min, bool) and batch_min >= 1) \
         else t["batch_min"]
-    if state.get("server") is None:
-        return _plan_without_strata(jobs, policy, t, now, idle_for, last_turn() if last is None else last)
+    if state.get("server") is None and state.get("lemonade") in ("down", "idle"):
+        # really read, and nothing loaded anywhere: a PC that is down or asleep reports no state at all, never this
+        return _plan_without_strata(jobs, policy, t, now, idle_for, last_turn() if last is None else last, batch_min)
     if state.get("server") != "strata":
         return None
     lk = mr.loaded_key(state.get("model_id"), policy)
@@ -4898,14 +4899,18 @@ def lemonade_plan(jobs, state, policy, now=None, idle_for=0, last=None, batch_mi
             "why": why, "restore": restore, "cost_s": round(cost), "saved_s": round(saved)}
 
 
-def _plan_without_strata(jobs, policy, t, now, idle_for, last):
+NO_STRATA_WHY = "no model is loaded on Strata"
+
+
+def _plan_without_strata(jobs, policy, t, now, idle_for, last, batch_min=None):
     """lemonade_plan while nothing is loaded on Strata or Lemonade (#255: with Strata off no turn was ever taken,
     so nothing started Lemonade or loaded a model, and the jobs waited until they expired). No swap to pay for, so
-    one job is enough: go once the PC's lanes have been quiet for idle_s (a Strata that is only starting gets that
-    long to answer). Every waiting job a Lemonade model fits may come, also one Strata could have done. After a
-    turn that didn't end well, not again within min_gap_s; what such a turn left goes to the other servers
-    (lemonade_skipped), as after any turn. Never in maintenance."""
-    if strata_maintenance() or idle_for < t["idle_s"]:
+    one job is enough, unless a rule names a number (batch_min): go once the PC's lanes have been quiet for
+    off_wait_s. "No model" is also what a Strata that is still loading looks like, so that wait is longer than a
+    switch takes; and the turn checks again once it holds the gate. Every waiting job a Lemonade model fits may
+    come, also one Strata could have done. After a turn that didn't end well, not again within min_gap_s; what
+    such a turn left goes to the other servers (lemonade_skipped), as after any turn. Never in maintenance."""
+    if strata_maintenance() or idle_for < max(t["idle_s"], t["off_wait_s"]):
         return None
     gap = t["idle_s"] if (last or {}).get("outcome") == "done" else t["min_gap_s"]
     if now - ((last or {}).get("ended") or 0) < gap:
@@ -4923,9 +4928,11 @@ def _plan_without_strata(jobs, policy, t, now, idle_for, last):
         votes[best] = votes.get(best, 0) + 1
     key = max(votes, key=votes.get)
     mine = [j for j in lemon if key in j["fits"]]
+    if isinstance(batch_min, int) and not isinstance(batch_min, bool) and len(mine) < batch_min:
+        return None                                # a rule on the Rules page asks for more jobs before any turn
     pm = policy["models"].get(key) or {}
     return {"model": key, "load_name": (pm.get("health_ids") or [key])[0], "jobs": [j["id"] for j in mine],
-            "why": f"no model is loaded on Strata, and {len(mine)} job(s) can run on {key}", "restore": "",
+            "why": f"{NO_STRATA_WHY}, and {len(mine)} job(s) can run on {key}", "restore": "",
             "cost_s": round(pm.get("load_s", 30)), "saved_s": 0}
 
 
@@ -5116,9 +5123,13 @@ def lemonade_turn(key, wait=True):
             st = mr.live_state(timeout=5)
             lk = mr.loaded_key(st.get("model_id"), policy) if st.get("server") == "strata" else None
             restore = (policy["models"].get(lk) or {}).get("switch") or ""
-            plain = st.get("server") is None        # nothing loaded on Strata or Lemonade: nothing to put back (#255)
+            # Planned for a PC with nothing loaded (#255), and still so now that the gate is ours: nothing to put back.
+            planned_plain = (os.environ.get("MR_TURN_WHY") or "").startswith(NO_STRATA_WHY)
+            plain = planned_plain and st.get("server") is None
             if strata_maintenance():           # switched on while the turn waited: touch nothing (#206)
                 rec["outcome"] = "skipped: " + maint_text()
+            elif planned_plain and st.get("server") == "strata":
+                rec["outcome"] = f"skipped: Strata came up with {st.get('model_id')} while the turn waited"
             elif st.get("server") == "lemonade":
                 rec["outcome"] = f"skipped: Lemonade already has {st.get('model_id')} loaded, and a turn never swaps it"
             elif not plain and not restore.startswith("strata-model "):

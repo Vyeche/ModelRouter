@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.3 (2026-12-19): Lemonade waits to be sure Strata is really off
+
+### Fixed
+- **A Strata that is still loading is left alone.** While Strata loads a model it looks the same as a Strata that is
+  off. The queue now waits two quiet minutes before it starts Lemonade on its own, and checks once more just before
+  it does. A machine that is asleep or unreachable is never taken for one with nothing loaded, and a rule that
+  asks for a number of jobs before a Lemonade turn counts here too.
+
 ## 0.4.2 (2026-12-19): Lemonade starts on its own while Strata is off
 
 ### Fixed
