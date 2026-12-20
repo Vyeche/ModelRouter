@@ -615,7 +615,10 @@ class LabScoresOnTheHub(unittest.TestCase):
     def test_real_rows_with_a_broken_value_are_refused(self):
         import copy
         self.assertTrue(hub.lab_ok({"rows": self.rows}))
-        for k, v in (("humaneval", "x"), ("invalid", "x"), ("humaneval_of", 0), ("thinking", 5), ("prefix", None),
+        zero = copy.deepcopy(self.rows)                # a run with no verdict yet counts 0 tests: the PC routes
+        zero[0].update(agent_of=0, agent_passed=0)     # with such rows, so the hub takes them too
+        self.assertTrue(hub.lab_ok({"rows": zero}))
+        for k, v in (("humaneval", "x"), ("invalid", "x"), ("humaneval_of", -1), ("thinking", 5), ("prefix", None),
                      ("humaneval", float("nan")), ("slow", {"a": float("inf")})):
             with self.subTest(key=k, value=repr(v)):
                 rows = copy.deepcopy(self.rows)

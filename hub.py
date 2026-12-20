@@ -130,7 +130,7 @@ _LAB_NOTES = ("invalid", "slow")
 
 def _lab_row_ok(r):
     """One lab row's shape: names as text, the notes as objects, every score a finite number (a count of tests
-    above 0), and nothing but plain values."""
+    never below 0), and nothing but plain values."""
     if not isinstance(r, dict) or not all(isinstance(r.get(k), str) for k in _LAB_TEXT):
         return False
     if not (r["id"].strip() or r["prefix"].strip()):       # an unnamed row can't be routed by the hub's own queue
@@ -144,7 +144,7 @@ def _lab_row_ok(r):
             if v is not None and not (isinstance(v, dict) and _lab_plain(v)):
                 return False
         elif k.endswith("_of"):
-            if v is not None and not (hl._num(v) and v > 0):
+            if v is not None and not (hl._num(v) and v >= 0):      # 0: a run with no verdict yet, read as "no score"
                 return False
         elif not _lab_plain(v):
             return False
