@@ -1010,6 +1010,16 @@ class BatchUnits(unittest.TestCase):
         self.assertIn("too big for LM Studio", room)
         self.assertNotIn("too big", bq.provider_room(dict(big, context=3000), [p], True))
         self.assertEqual(bq.provider_room(big, [p], False), "")                   # Spare servers off: nothing to say
+        self.assertNotIn("small model", room)                                     # not tagged: no word about it
+        tagged = bq.provider_room(big, [dict(p, small=True)], True)               # the owner's tag reaches the sender
+        self.assertIn("LM Studio (small model, qwen-7b,", tagged)
+        self.assertIn(bq.SMALL_NOTE, tagged)
+        small = dict(big, context=3000)                                           # a tag only: the job goes where it went
+        self.assertEqual(bq.provider_for(small, [dict(p, small=True)], set(), time.time(), False), (pid, "qwen-7b"))
+        self.assertEqual(bq.small_text({"ollama": {"enabled": True, "small": True}}), "")   # tests keep the box off
+        with mock.patch.dict(os.environ, {"MODEL_ROUTER_OLLAMA": "on", "OLLAMA_URL": "http://192.168.1.50:11434"}):
+            self.assertIn("marked small model", bq.small_text({"ollama": {"enabled": True, "small": True}}))
+            self.assertEqual(bq.small_text({"ollama": {"enabled": True}}), "")
         old, prov.loaded_context = prov.loaded_context, lambda p, timeout=4: {"qwen-7b": 32768}
         try:
             bq.refresh_provider_ctx([p], time.time() + bq.PROVIDER_CTX_S + 1)

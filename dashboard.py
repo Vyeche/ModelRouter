@@ -319,12 +319,16 @@ def builtin_servers(have=None, nas=None, st=None):
         if have is not None and not have["gate"] and row["id"] != "ollama":
             row["note"] = "Optional, and needs strata-gate, which isn't installed here." + (
                 " Without it, use + Add a provider for Lemonade." if row["id"] == "lemonade" else "")
+    if (bq._policy().get("ollama") or {}).get("small"):
+        for row in rows:
+            if row["id"] == "ollama" and row["address"] != "not set up":
+                row["small"] = True            # policy.json's word: a tag on the page, nothing more
     return _mark_ollama_row(_mark_pc_rows(rows, st), nas)
 
 
 def _prov_summary(p):
     """A provider as the Settings history keeps it: never the key, only whether one is saved."""
-    return {k: p.get(k) for k in ("name", "base_url", "models", "on", "jobs", "switch", "key_set")} if p else None
+    return {k: p.get(k) for k in ("name", "base_url", "models", "on", "jobs", "switch", "small", "key_set")} if p else None
 
 
 def _builtin_url(which):
@@ -2710,6 +2714,9 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
           <span><b>The queue may change the model here.</b> While <b>Model switching</b> (top bar) is on, the queue loads the
           model waiting jobs ask for, runs them, then puts the earlier model back. Works with LM Studio and llama.cpp's
           server. Leave it off for a server other people use.</span></label></p>
+        <p class="side" id="pd-small-f"><label class="pd-check"><input type="checkbox" id="pd-small">
+          <span><b>Small model.</b> Tag this server as one that runs a small model (a phone, a small box). The page and
+          whoever sends jobs see the tag, so they keep jobs for it short and simple. It doesn't change where jobs go.</span></label></p>
         <p class="pd-msg" id="pd-msg" role="status"></p>
       </div>
       <div class="dlg-foot"><button class="btn danger" type="button" id="pd-rm" hidden>Remove provider</button>
@@ -3066,7 +3073,7 @@ function providerChip(p) {
     !(data.settings && data.settings.spare) ? " It takes no queue jobs while Spare servers (top bar) is off." :
     !(p.models || []).length ? " Choose a model for it under Settings, Providers." :
     " It takes " + (data.scores ? "chat and code" : "text") + " jobs, one at a time: at once when it comes before this PC's models in a local order (Settings), " +
-    "else when this PC is busy or no local model fits. It never gets code reviews, tools jobs or images.";
+    "else when this PC is busy or no local model fits. It never gets code reviews, tools jobs or images." + (p.small ? " Marked small model: for short, simple jobs." : "");
   return el("div", {class: "srv " + (job || state === "in use elsewhere" ? "busy" : !takes || p.status === false ? "down" : "free"), "data-k": "prov-chip:" + p.id,
       title: "Now: " + state + ". " + p.name + ": an added server (Settings page)." + what +
         (state === "in use elsewhere" ? " Another program is using it now (its own count says so); a job sent there waits its turn." : "") +
@@ -4357,6 +4364,9 @@ async function postProv(body) {
   if (!r.ok) throw new Error(d.error || r.status);
   return d;
 }
+function smallTag() {
+  return el("span", {class: "tag small-tag", text: "small model", title: "A small model: for short, simple jobs. A tag only; it doesn't change where jobs go."});
+}
 function renderProviders() {
   if (pd) return;          // the dialog is open: keep the button that opened it; the list redraws when it closes
   const ul = $("plist"); ul.replaceChildren();
@@ -4364,7 +4374,7 @@ function renderProviders() {
     const models = b.models || [];
     const badge = b.status === undefined ? null : b.status === true ? ["ok", "Working"] : b.status === false ? ["bad", "Check failed"] : ["", b.word || "Not checked"];
     ul.append(el("li", {class: "prow"},
-      el("div", {class: "pmain"}, el("b", {text: b.name}), el("span", {class: "tag", text: "built in"}),
+      el("div", {class: "pmain"}, el("b", {text: b.name}), el("span", {class: "tag", text: "built in"}), b.small ? smallTag() : null,
         el("span", {class: "side", text: b.note + (models.length ? " · " + models.length + " model" + (models.length > 1 ? "s" : "") + ": " + models.slice(0, 2).join(", ") + (models.length > 2 ? " · +" + (models.length - 2) + " more" : "") : "") + (b.status !== true && b.why ? " · " + b.why : "")})),
       el("span", {class: "mono paddr", text: b.address}),
       el("span", {class: "pright"}, badge ? el("span", {class: "pbadge " + badge[0], text: badge[1]}) : null,
@@ -4374,7 +4384,7 @@ function renderProviders() {
     const models = p.models || [];
     const badge = p.status === true ? ["ok", "Working"] : p.status === false ? ["bad", "Check failed"] : ["", "Not checked"];
     ul.append(el("li", {class: "prow" + (p.on ? "" : " off")},
-      el("div", {class: "pmain"}, el("b", {text: p.name}), el("span", {class: "tag", text: p.kind === "cloud" ? "cloud" : "local"}),
+      el("div", {class: "pmain"}, el("b", {text: p.name}), el("span", {class: "tag", text: p.kind === "cloud" ? "cloud" : "local"}), p.small ? smallTag() : null,
         el("span", {class: "side", text: (models.length ? models.length + " model" + (models.length > 1 ? "s" : "") + ": " + models.slice(0, 3).join(", ") + (models.length > 3 ? " · +" + (models.length - 3) + " more" : "") : "no models chosen") +
           (models.length && p.ctx && p.ctx[models[0]] ? " · loaded with " + ctxK(p.ctx[models[0]]) + " of context (bigger jobs go elsewhere)" : "") +
           (p.on ? "" : " · switched off") + (p.kind === "local" && p.on && data.settings && data.settings.spare ? " · takes idle queue jobs" : "") + (p.status === false && p.why ? " · " + p.why : "")})),
@@ -4403,6 +4413,8 @@ function pdKind() {
   $("pd-jobs-f").hidden = !!(pd && pd.builtin) || !jobsOk;
   $("pd-switch-f").hidden = $("pd-jobs-f").hidden;
   if ($("pd-switch-f").hidden) $("pd-switch").checked = false;
+  $("pd-small-f").hidden = $("pd-jobs-f").hidden;
+  if ($("pd-small-f").hidden) $("pd-small").checked = false;
 }
 let provOpener = null;      // what had focus when the dialog opened; it gets focus back on close
 function openProv(p, builtin) {
@@ -4419,6 +4431,7 @@ function openProv(p, builtin) {
   for (const id of ["pd-name-f", "pd-key-f", "pd-models-f"]) $(id).hidden = b;
   $("pd-name").value = p ? p.name : "";
   $("pd-switch").checked = !!(p && p.switch);
+  $("pd-small").checked = !!(p && p.small);
   $("pd-url").value = b ? (builtin.url || "") : p ? p.base_url : "";
   $("pd-key").value = ""; $("pd-key").type = "password"; $("pd-eye").textContent = "Show"; $("pd-eye").setAttribute("aria-pressed", "false");
   $("pd-key").placeholder = pd.keySet ? "Key saved: leave empty to keep it" : "Paste your API key";
@@ -4472,7 +4485,7 @@ $("pd-form").addEventListener("submit", async (ev) => {
     if (pd.builtin) await postProv({action: pd.builtin.id, url: $("pd-url").value.trim()});
     else await postProv({action: "save", provider: {id: pd.id || undefined, name: $("pd-name").value.trim(), base_url: $("pd-url").value.trim(),
       api_key: $("pd-key").value.trim() || undefined, clear_key: pd.clear || undefined, models: [...pd.models], on: true,
-      switch: $("pd-switch").checked}});
+      switch: $("pd-switch").checked, small: $("pd-small").checked}});
     $("prov-dlg").close(); refresh();
   } catch (e) { pdMsg(e.message, true); }
 });

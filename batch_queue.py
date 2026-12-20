@@ -1945,6 +1945,19 @@ def job_needs(job):
     return int((job.get("context") or 0) * 1.2) + 512
 
 
+SMALL_NOTE = "A server marked small model runs a small model: send it short, simple jobs, and check its answers."
+
+
+def small_text(policy=None):
+    """One line for whoever sends jobs when the Ollama box is marked small (policy.json, "ollama": {"small": true}),
+    else "". A tag only: where jobs go is decided by scores and sizes, as before."""
+    o = ollama_settings(policy or _policy())
+    if not (o.get("enabled") and o.get("small")):
+        return ""
+    return ("The Ollama box is marked small model: it only uses the model it has loaded, for short, simple jobs "
+            "(and pictures, when that model was tested for them).")
+
+
 def provider_room(job=None, provs=None, spare=None):
     """One line for whoever sends jobs: how big a job each added server can take right now (from the context its
     model is loaded with), and, for a job, which of them it is too big for. "" when Spare servers is off or no
@@ -1957,15 +1970,18 @@ def provider_room(job=None, provs=None, spare=None):
     for p in ready:
         model = p["models"][0]
         c = (p.get("ctx") or {}).get(model)
+        tag = "small model, " if p.get("small") else ""
         if not c:
-            parts.append(f"{p['name']} ({model}): its context size isn't known")
+            parts.append(f"{p['name']} ({tag}{model}): its context size isn't known")
             continue
         room = max(0, int((c - 512) / 1.2))
-        parts.append(f"{p['name']} ({model}, {c:,} tokens of context loaded): jobs up to about {room:,} tokens "
+        parts.append(f"{p['name']} ({tag}{model}, {c:,} tokens of context loaded): jobs up to about {room:,} tokens "
                      f"({room * 4:,} characters of prompt and files)")
         if job and not provider_fits(job, p, model):
             too_big.append(p["name"])
     line = f"Added servers take {'any text' if no_scores() else 'chat and code'} jobs. " + "; ".join(parts) + "."
+    if any(p.get("small") for p in ready):
+        line += " " + SMALL_NOTE
     if too_big:
         line += (f" This job is about {job_needs(job):,} tokens: too big for {', '.join(too_big)}, so it waits for "
                  "another model. Split it into smaller jobs if you want it there.")
@@ -5800,7 +5816,7 @@ def queue_text(who=None):
     jobs = [j for j in all_jobs() if not who or j.get("who") == who]
     strata = "\n".join(x for x in (maint_text(), strata_now()) if x)
     if not jobs:
-        return "\n".join(x for x in ("No batch jobs.", strata, provider_room()) if x)
+        return "\n".join(x for x in ("No batch jobs.", strata, provider_room(), small_text()) if x)
     out = [strata] if strata else []
     for j in sorted(jobs, key=lambda j: (j.get("status") != "waiting", order_of(j)))[-30:]:
         extra = ""
@@ -5830,9 +5846,9 @@ def queue_text(who=None):
     if lt:
         out.append(f"Last Lemonade turn: {lt.get('model')}, {len(lt.get('ran') or [])} job(s), {lt.get('outcome')}"
                    + ("" if lt.get("restored", True) else " — STRATA DID NOT COME BACK; check it by hand"))
-    room = provider_room()
-    if room:
-        out.append(room)
+    for line in (provider_room(), small_text()):
+        if line:
+            out.append(line)
     return "\n".join(out)
 
 
