@@ -127,7 +127,8 @@ def _clean(p):
     out = {"id": p["id"], "name": str(p.get("name") or p["id"])[:40], "base_url": p["base_url"].rstrip("/"),
            "models": models, "on": p.get("on") is not False, "kind": kind,
            "jobs": p.get("jobs") is True and kind == "local",     # queue jobs: local only, and only when ticked
-           "switch": p.get("switch") is True and kind == "local"}  # the queue may change its model (#215): ticked only
+           "switch": p.get("switch") is True and kind == "local",  # the queue may change its model (#215): ticked only
+           "small": p.get("small") is True and kind == "local"}    # its owner's word: a small model, for small jobs
     if isinstance(p.get("api_key"), str) and p["api_key"]:
         out["api_key"] = p["api_key"]
     return out
@@ -211,6 +212,10 @@ def save(p):
         raise ValueError("'the queue may change the model here' is true or false")
     if switch and kind != "local":
         raise ValueError("the queue may change the model only on a server on this PC or the home network")
+    small = p.get("small", False)
+    if not isinstance(small, bool):
+        raise ValueError("'small model' is true or false")
+    small = small and kind == "local"          # a tag for the queue's own helpers: it says nothing about a cloud model
 
     def change(cfg):
         lst = cfg.get("providers") if isinstance(cfg.get("providers"), list) else []
@@ -227,7 +232,7 @@ def save(p):
                 raise ValueError(f"{x.get('name') or 'another provider'} already uses that base URL")
         new = old if old is not None else {"id": _slug(name, {x.get("id") for x in lst if isinstance(x, dict)})}
         moved = old is not None and old.get("base_url", "").rstrip("/") != url
-        new.update(name=name, base_url=url, models=list(models), on=on, jobs=jobs, switch=switch)
+        new.update(name=name, base_url=url, models=list(models), on=on, jobs=jobs, switch=switch, small=small)
         if key:
             new["api_key"] = key
         elif p.get("clear_key") or moved:

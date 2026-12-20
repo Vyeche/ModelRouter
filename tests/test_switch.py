@@ -425,6 +425,19 @@ class SwitchPlan(unittest.TestCase):
             with self.assertRaises(ValueError):
                 prov.save({"name": "Odd", "base_url": "http://192.168.1.51:1234/v1", "models": ["m"], "switch": "yes"})
 
+    def test_the_small_model_tag_is_saved_for_a_server_at_home(self):
+        cfg = os.path.join(tempfile.mkdtemp(), "config.json")
+        with mock.patch.object(self.mr, "CONFIG_PATH", cfg):
+            got, _ = prov.save({"name": "Phone", "base_url": "http://192.168.1.50:8000/v1", "models": ["g"], "small": True})
+            self.assertIs(got["small"], True)
+            self.assertIs(prov.public([got])[0]["small"], True)           # the page gets it
+            got, _ = prov.save({"id": got["id"], "name": "Phone", "base_url": "http://192.168.1.50:8000/v1", "models": ["g"]})
+            self.assertIs(got["small"], False)                            # left out means off
+            far, _ = prov.save({"name": "Far", "base_url": "https://example.com/v1", "models": ["m"], "small": True})
+            self.assertIs(far["small"], False)                            # it says nothing about a cloud model
+            with self.assertRaises(ValueError):
+                prov.save({"name": "Odd", "base_url": "http://192.168.1.51:1234/v1", "models": ["m"], "small": "yes"})
+
     def test_the_earlier_model_goes_back_when_its_jobs_are_done(self):
         bq, now = self.bq, time.time()
         rec = {"lms": {"state": "using", "now": "coder", "earlier": ["vision"], "since": now - 30}}

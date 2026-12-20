@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.10.0 (2026-12-20): a "small model" tag
+
+### Added
+- **A "small model" tag for small servers.** The Ollama box carries it (`policy.json`, `"ollama": {"small": true}`),
+  and an added server on this PC or your network gets it when you tick **Small model** in its settings (off by
+  default). The tag shows on the Settings page, in the server's tip in the top bar, and in what `queue`, `submit`
+  and `advise` tell whoever sends jobs, so they keep jobs for it short and simple. It is a tag only: where jobs go
+  is decided by scores and sizes, as before.
+
 ## 0.9.1 (2026-12-20)
 
 ### Changed

@@ -598,6 +598,8 @@ def advise(task, context=None, lab=None, policy=None, state=None, thinking=None,
     if res["best"]["server"] == "lemonade" and state.get("server") == "strata":
         res["notes"].append("Lemonade scores are with thinking off/low; Strata's with thinking on. "
                             "Using Lemonade means stopping Strata first.")
+    if res["best"]["server"] == "ollama" and (policy.get("ollama") or {}).get("small"):
+        res["notes"].append("The Ollama box is marked small model: keep the job short and simple, and check the answer.")
     if task == "agent":
         res["notes"].append("Agent verdicts other than 'pass' are drafts until you confirm them.")
     res["notes"].append("Scores are from Strata 0.2.23 to 0.2.35 runs, so treat them as provisional.")
