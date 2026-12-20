@@ -164,6 +164,36 @@ class Router(unittest.TestCase):
         res = self.adv("chat", state={"server": None, "model_id": None})
         self.assertEqual(res["switch"]["to"], "lemonade-qwen25-coder-1.5b-Q8_0-nothink")  # 254 tok/s, 21 s
 
+    def test_advice_about_a_model_the_sender_wants_to_name(self):
+        """Before a job names a model (#262): can it run now, what is loaded and how the two score, what the lab
+        measured each strong and weak at. Never a claim about "now" where the loaded model isn't known (the hub)."""
+        want = "lemonade-gpt-oss-20b-Q4_K_M-nothink"
+        n = mr.advise("reasoning", lab=LAB, policy=POLICY, state=dict(IQ3S), want=want)["named"]
+        self.assertEqual((n["now"], n["server"], n["score"], n["loaded"]), (False, "lemonade", "5/12 GPQA", "iq3s"))
+        self.assertIn("Lemonade never runs beside Strata", n["say"][0])
+        self.assertIn("send the job without a model, or name iq3s", n["say"][1])
+        self.assertTrue(any(w.startswith("reasoning 5/12 GPQA (best here:") for w in n["profile"]["weak"]))
+        self.assertEqual(n["profile"]["speed"], 180)
+        self.assertEqual(n["loaded_profile"]["model"], "iq3s")
+        text = mr.render(mr.advise("reasoning", lab=LAB, policy=POLICY, state=dict(IQ3S), want=want))
+        self.assertIn("About naming " + want, text)
+        self.assertIn("Weak at", text)
+        off = mr.advise("reasoning", lab=LAB, policy=POLICY, state={"server": None, "model_id": None}, want=want)["named"]
+        self.assertTrue(off["now"])
+        self.assertIn("starts Lemonade and loads", off["say"][0])
+        same = mr.advise("chat", lab=LAB, policy=POLICY, state={"server": "lemonade", "model_id": "gpt-oss-20b-GGUF"}, want=want)["named"]
+        self.assertTrue(same["now"])
+        other = mr.advise("code", lab=LAB, policy=POLICY, state={"server": "lemonade", "model_id": "gpt-oss-20b-GGUF"}, want="iq3s")["named"]
+        self.assertEqual((other["now"], other["server"]), (False, "strata"))
+        self.assertIn("never switches Strata's model", other["say"][0])
+        hub = mr.advise("reasoning", lab=LAB, policy=POLICY, state={}, want=want, here=False)["named"]
+        self.assertIsNone(hub["now"])
+        self.assertIsNone(hub["loaded"])
+        odd = mr.advise("reasoning", lab=LAB, policy=POLICY, state=dict(IQ3S), want="no-such-model")["named"]
+        self.assertFalse(odd["known"])
+        self.assertNotIn("named", mr.advise("reasoning", lab=LAB, policy=POLICY, state=dict(IQ3S)))     # asked for nothing: as before
+        self.assertNotIn("named", mr.advise("review", lab=LAB, policy=POLICY, state=dict(IQ3S), want=want))
+
     def test_fixed_thinking_lemonade_keeps_its_score(self):
         gpt = {"server": "lemonade", "model_id": "gpt-oss-20b-GGUF"}
         res = mr.advise("reasoning", lab=LAB, policy=POLICY, state=gpt, thinking=True)

@@ -455,10 +455,95 @@ def switch_target(cands, task, policy, state):
                                    -kv[1][1][0]))
 
 
-def advise(task, context=None, lab=None, policy=None, state=None, thinking=None):
+def model_profile(key, lab, policy):
+    """What the lab measured for one model, for a sender choosing it: per kind of job its score and whether that is
+    among the best here ("strong") or clearly behind ("weak"), plus its writing speed and tested context. Only lab
+    numbers: nothing is said that wasn't measured."""
+    strong, weak, row = [], [], None
+    for t in TASKS:
+        if t in policy.get("refuse_tasks", {}):
+            continue
+        cands = candidates(lab, policy, t)
+        mine = dict(cands).get(key)
+        if not mine:
+            continue
+        row = row or mine[0]
+        ok = good_enough(t, cands[0][1][1][0], mine[1][0], policy)
+        (strong if ok else weak).append(
+            f"{t} {mine[1][2]}" + ("" if ok else f" (best here: {cands[0][1][1][2]})"))
+    out = {"model": key, "strong": strong, "weak": weak}
+    if row:
+        out["speed"] = row.get("write_short")
+        out["tested_context_k"] = tested_ctx_k(row, policy)
+        out["thinking"] = row.get("thinking")
+    return out
+
+
+def named_advice(want, task, context, lab, policy, state, here=True):
+    """For a sender about to name a model (#262): whether it can run now, what is loaded instead and how the two
+    score for this kind of job, each one's measured strengths and weaknesses, and the choices. Advice only.
+    here False: what is loaded is not known in this place (the hub), so nothing is claimed about "now"."""
+    pm = policy["models"].get(want)
+    if not pm or pm.get("skip"):
+        known = sorted(k for k, v in policy["models"].items() if not v.get("skip"))
+        return {"model": want, "known": False, "say": [f"{want} is not a model the lab has scored here. Known: " + ", ".join(known[:20]) + "."]}
+    server = pm.get("server") or ("lemonade" if want.startswith("lemonade-") else "strata")
+    lk = loaded_key(state.get("model_id"), policy) if here else None
+    live, loaded = (state.get("server") if here else None), (state.get("model_id") if here else None)
+    cands = dict(candidates(lab, policy, task, context))
+    ws, ls = (cands.get(want) or (None, None))[1], (cands.get(lk) or (None, None))[1]
+    res = {"model": want, "known": True, "server": server, "score": ws[2] if ws else None, "loaded": lk or loaded,
+           "loaded_score": ls[2] if ls else None, "profile": model_profile(want, lab, policy),
+           "loaded_profile": model_profile(lk, lab, policy) if lk and lk != want else None, "say": []}
+    say = res["say"]
+    if not ws:
+        say.append(f"{want} has no usable {task} score" + (f" at {context} tokens" if context else "") + ": the queue would refuse it for this job.")
+    better = bool(ws and ls and not good_enough(task, ws[0], ls[0], policy))     # the loaded one is clearly behind it
+    if not here:
+        res["now"] = None
+        say.append("What is loaded is known on the machine that runs the job, not here: named, the job waits for a machine that has it.")
+    elif lk == want:
+        res["now"] = True
+        say.append(f"{want} is loaded now: a job that names it runs as soon as it is free.")
+    elif server == "lemonade" and live == "strata":
+        res["now"] = False
+        say.append(f"Not now: Strata has {loaded} loaded, and Lemonade never runs beside Strata. Named, the job waits until "
+                   "Strata has no model, and nothing else answers it.")
+        say.append(f"Strata's {lk or loaded} scores {ls[2] if ls else 'no score'} for {task}; {want} scores {ws[2] if ws else 'no score'}. "
+                   + ("To use what is loaded, send the job without a model" + (f", or name {lk}." if lk else ".")))
+    elif server == "lemonade" and live == "lemonade":
+        res["now"] = False
+        say.append(f"Not now: Lemonade has {loaded} loaded, and the queue never swaps a model Lemonade already has. "
+                   + (f"A switch to {want} is worth it for {task} ({ws[2]} against {ls[2]}): load it yourself, then send the job."
+                      if better else f"A switch isn't needed for {task} ({ls[2]} loaded against {ws[2]}): send the job without a model."
+                      if ws and ls else "The lab has no score for the loaded one, so it can't say whether a switch is worth it."))
+    elif server == "lemonade":
+        res["now"] = True
+        say.append(f"Nothing is loaded on this PC: named, the queue starts Lemonade and loads {want} itself after about two quiet minutes.")
+    elif server == "strata":
+        res["now"] = False
+        say.append(f"Not now: Strata has {loaded or 'no model'}"
+                   + (" (Lemonade is running)" if live == "lemonade" else "") + f", and the queue never switches Strata's model. "
+                   f"Named, the job waits until someone loads {want} ({pm.get('switch') or 'strata-model'}).")
+        if lk and ls:
+            say.append(f"The loaded {lk} scores {ls[2]} for {task}; {want} scores {ws[2] if ws else 'no score'}. "
+                       + ("The switch is worth asking for." if better else "The loaded one is good enough: send the job without a model."))
+    else:
+        res["now"] = None
+        say.append(f"{want} is on the Ollama box: named, the job runs only while the box has that model loaded (the queue never loads one there).")
+    say.append("A named job stops waiting after 12 hours.")
+    return res
+
+
+def advise(task, context=None, lab=None, policy=None, state=None, thinking=None, want=None, here=True):
     lab = lab or load_lab()
     policy = policy or load_json(POLICY)
     state = state if state is not None else live_state()
+    if want:
+        res = advise(task, context, lab, policy, state, thinking)
+        if res["advice"] != "refuse":
+            res["named"] = named_advice(str(want), task, context, lab, policy, state, here)
+        return res
     res = {"task": task, "context": context, "loaded": state.get("model_id"), "loaded_server": state.get("server"),
            "busy": state.get("busy"), "advice": None, "best": None, "loaded_ok": None, "switch": None, "notes": []}
     if task in policy.get("refuse_tasks", {}):
@@ -563,7 +648,23 @@ def render(res):
     for n in res["notes"]:
         if n:
             out.append(f"Note: {n}")
-    return "\n".join(out)
+    return "\n".join(out + render_named(res.get("named")))
+
+
+def render_named(n):
+    """The lines about the model a sender wants to name: can it run now, the choices, and what the lab measured."""
+    if not n:
+        return []
+    out = [f"About naming {n['model']}:"] + ["  " + line for line in n["say"]]
+    for label, p in (("It", n.get("profile")), ("The loaded " + str(n.get("loaded")), n.get("loaded_profile"))):
+        if not p:
+            continue
+        facts = ([f"{p['speed']:.0f} tok/s writing"] if isinstance(p.get("speed"), (int, float)) else []) \
+            + ([f"tested to {p['tested_context_k']}K context"] if p.get("tested_context_k") else []) \
+            + ([f"thinking {p['thinking']}"] if p.get("thinking") else [])
+        out.append(f"  {label}: strong at " + ("; ".join(p["strong"]) or "nothing measured") + ". Weak at "
+                   + ("; ".join(p["weak"]) or "nothing measured") + "." + (" " + ", ".join(facts) + "." if facts else ""))
+    return out
 
 
 # ---------- automatic task guess (no model involved) ----------
@@ -1307,6 +1408,7 @@ def main(argv=None):
         p.add_argument("--think", dest="thinking", action="store_true", default=None,
                        help="the job runs with thinking on")
         p.add_argument("--no-think", dest="thinking", action="store_false", help="the job runs with thinking off")
+        p.add_argument("--model", default=None, help="a model you think of naming for the job: can it run now, and how it compares")
     sg = sub.add_parser("suggest", help="guess the task from a prompt on stdin; print one line or nothing")
     sg.add_argument("--images", type=int, default=0)
     sg.add_argument("--extra-chars", type=int, default=0, help="size of attached files, in characters")
@@ -1374,7 +1476,7 @@ def main(argv=None):
         if h:
             print(json.dumps({"hint": h}) if a.json else h)
         return 0
-    res = advise(a.task, a.context, thinking=a.thinking)
+    res = advise(a.task, a.context, thinking=a.thinking, want=getattr(a, "model", None))
     if not a.no_log:
         log_decision(res)
     print(json.dumps(res, indent=1) if a.json else render(res))

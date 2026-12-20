@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.5.0 (2026-12-19): a named model is the only one that answers, and you can ask about it first
+
+### Added
+- **Ask before you name a model.** `advise` takes the model you are thinking of naming. It says whether that model
+  can run now, what is loaded instead and how the two score for this kind of job, and what the lab measured each
+  one strong and weak at, with its speed and tested context. With Strata running it points to Strata's loaded
+  model; with Lemonade running it says whether a switch is worth it.
+
+### Changed
+- **A job that names a local model waits for that model.** Before, another server could answer it first (the
+  Ollama box within seconds, an added server after a minute, the cloud later), so the name looked ignored. Now
+  nothing else answers it, on the page or from a sender, and the job says what it waits for and that it stops
+  after 12 hours. Choosing "Automatic" on the page brings every lane back.
+- **A named Lemonade model never takes the PC from Strata.** It runs once Strata has no model. Jobs that name no
+  model are unchanged: they still share the queue's own short Lemonade turns.
+
 ## 0.4.6 (2026-12-19): waiting jobs survive a restart, and added servers say why they failed
 
 ### Fixed

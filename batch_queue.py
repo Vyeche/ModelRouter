@@ -1114,6 +1114,14 @@ def any_model(job):
     return bool(job.get("no_scores")) and not job.get("override")
 
 
+def named_local(job):
+    """Someone named a model on this PC or the Ollama box for it: only that model takes the job, and it waits for
+    it. No other loaded model, added server or cloud model answers it first; a named model that another server
+    answered looked like a choice that was ignored (#262). Read from the override where the job is used, never
+    by dropping its fallback: taking the name off on the dashboard brings every lane back."""
+    return (job.get("override") or {}).get("where") in ("strata", "lemonade", "ollama")
+
+
 def named_cloud(job):
     """Someone named a cloud model for it: nothing here takes it as a fallback."""
     return (job.get("override") or {}).get("where") == "cloud"
@@ -1138,7 +1146,7 @@ def runnable_here(job, state, policy, fallback=False):  # noqa: D401
     if fits is None or any_model(job):      # task unclear, or no scores to choose by: any loaded model
         return server, model_id, bool(job.get("think"))
     key = mr.loaded_key(model_id, policy)
-    fallback = fallback and not named_cloud(job)
+    fallback = fallback and not named_cloud(job) and not named_local(job)
     if key in fits:
         think = bool(job.get("think")) or (server == "strata" and bool(fits[key]))
         return server, model_id, think
@@ -1657,7 +1665,7 @@ def runnable_on_ollama(job, loaded, policy, fallback=False):
     if any_model(job):
         room = mr.ollama_ctx(loaded[0])         # no scores to choose by: the model it has loaded, if the job fits it
         return loaded[0] if not room or job_needs(job) <= room else None
-    fallback = fallback and not named_cloud(job)
+    fallback = fallback and not named_cloud(job) and not named_local(job)
     for name in loaded:
         key = mr.loaded_key(name, policy)
         if not key or policy["models"].get(key, {}).get("server") != "ollama" or key in (job.get("local_off") or ()):
@@ -1716,7 +1724,7 @@ def provider_for(job, provs, running, now, pc_busy, spare=True, skip=None):
     The model is the first in the provider's list (or the one named): never a load or a switch.
     The caller checks parent_hold. Local only doesn't block it: these are on this PC or the home network.
     spare: the Spare servers switch; off, no job goes to an added server (one that named it waits)."""
-    if not spare or job.get("status") != "waiting" or not provider_job_ok(job):
+    if not spare or job.get("status") != "waiting" or not provider_job_ok(job) or named_local(job):
         return None
     # prov_down: the added servers that didn't answer this job lately, each paused on its own, so one that is off
     # never keeps the job from the others. A job without it (from older code) pauses the whole lane, as it did.
@@ -1783,12 +1791,26 @@ def provider_gone(job, picked, now):
 
 def provider_could_take(job, provs, spare=True):
     """Whether some added server could take this job later (for submit and waiting_for)."""
-    if not spare or not provider_job_ok(job):
+    if not spare or not provider_job_ok(job) or named_local(job):
         return False
     picked = provider_pick(job, provs)
     if picked is not None:
         return bool(picked[0] and provider_ready(picked[0], picked[1]))
     return bool(provider_choices(job, provs))
+
+
+def named_wait_text(job, policy):
+    """What a job that named a local model waits for, said whole: the model, when it can run, that nothing else
+    answers it, and when the wait ends."""
+    ov = job.get("override") or {}
+    key, where = str(ov.get("model") or ""), ov.get("where")
+    name = (policy["models"].get(key, {}).get("health_ids") or [key])[0]
+    when = {"lemonade": "on Lemonade, which runs only while Strata has no model",
+            "strata": "on Strata, once Strata has it loaded (the queue never switches Strata's model)",
+            "ollama": "on the Ollama box, once the box has it loaded (the queue never loads a model there)"}[where]
+    maint = maint_text() if where != "ollama" else ""
+    return (f"{name}, the model {ov.get('by') or 'its sender'} named, {when}. No other model answers it. "
+            f"It stops waiting {MAX_WAIT_S // 3600} hours after it was sent" + ("; " + maint if maint else ""))
 
 
 def provider_wait_text(job, provs, spare=True):
@@ -2080,6 +2102,8 @@ def waiting_for(job, policy, qs=None, short=False, provs=None):
         return (f"{p['name']} (an added server) to be free, for {model}" if provider_ready(p, model) else
                 f"{p['name']} (an added server), which is switched off or no longer lists {model}") + \
             ("; " + maint if maint else "")
+    if named_local(job):
+        return named_wait_text(job, policy)
     fits = job.get("fits")
     on_pc = lambda keys: isinstance(keys, dict) and any(            # a model on this PC (Strata or Lemonade)
         (policy["models"].get(k) or {}).get("server", "lemonade" if k.startswith("lemonade-") else "strata")
@@ -2418,7 +2442,7 @@ def submit(prompt, who, think=False, yesno=False, files=(), images=(), max_token
     provs = _all_providers()
     qs = queue_settings()
     # The hub's cloud jobs run on the PC, with the PC's own cloud models: only the PC knows whether it has any.
-    cloud = bool(cloud_ok and not images and (job.get("cloud_first") or _cloud_possible(task, policy, qs) or _GIVEN is not None
+    cloud = bool(cloud_ok and not named_local(job) and not images and (job.get("cloud_first") or _cloud_possible(task, policy, qs) or _GIVEN is not None
                                               or os.environ.get("MODEL_ROUTER_HUB", "").strip().lower() == "on"))
     stuck = _nowhere_to_run(job, provs, qs, policy, cloud)
     if stuck:
@@ -3040,7 +3064,7 @@ def dispatch(pc=None):
                 continue
             if not past and to_provider():
                 continue
-            if job.get("cloud_ok") and not job.get("images") and not job.get("tools") and not job.get("cloud_given_up") \
+            if job.get("cloud_ok") and not named_local(job) and not job.get("images") and not job.get("tools") and not job.get("cloud_given_up") \
                     and cloud_busy < cloud_cap(qs) and (cloud_room is None or cloud_room > 0) \
                     and job.get("cloud_not_before", 0) <= now and (
                     (job.get("fits") == {} and not could_stay(job)) or job.get("local_all_off") or now - job.get("created", now) >= qs["cloud_after"]
@@ -4881,6 +4905,7 @@ def lemonade_plan(jobs, state, policy, now=None, idle_for=0, last=None, batch_mi
     held = lambda j: chain_pc(j, jobs) == "lemonade"
     lemon = [j for j in jobs if j.get("status") == "waiting" and j.get("fits") and not parent_hold(j) and not j.get("tools")
              and (not j.get("lemonade_skipped") or held(j)) and chain_pc(j, jobs) != "strata"
+             and not named_local(j)       # a named Lemonade model never takes the PC from Strata: it waits for Strata to be off
              and all(policy["models"].get(k, {}).get("server") == "lemonade" for k in j["fits"])]
     if not lemon:
         return None
