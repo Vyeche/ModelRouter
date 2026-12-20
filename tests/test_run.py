@@ -153,6 +153,7 @@ class RunOutcomes(unittest.TestCase):
         self.assertEqual(j["prov_fails"], {"lms": 3})
         self.assertAlmostEqual(j["prov_down"]["lms"], time.time() + self.bq.PROVIDER_REST_S, delta=60)
         self.assertIn("failed 3 times in this job chain, so it is tried again in 30 minutes", j["last_retry"])
+        self.assertEqual(j["prov_why"], {"lms": "down"})      # the reason is kept per server, not only the last one tried
         with mock.patch.object(self.bq, "provider_ready", lambda p, m=None: True), \
                 mock.patch.object(self.bq, "provider_fits", lambda *a: True):
             later = dict(j, created=now - 3600)

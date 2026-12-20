@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.4.6 (2026-12-19): waiting jobs survive a restart, and added servers say why they failed
+
+### Fixed
+- **Jobs left waiting are picked up after the PC restarts.** The part of the queue that hands out jobs was started
+  only when someone sent or asked for a job. After a restart nothing started it, so jobs that were already waiting
+  sat until they were too old. The dashboard, which starts with the PC, now starts it.
+- **An added server is asked for the model it has loaded.** The queue asked for the first model in the server's
+  list. A desktop server that keeps its loaded model refuses any other, so it failed every time another model was
+  loaded. Where the server says what is loaded, that one is asked for.
+- **A job shows why each added server didn't take it.** Only the last server's reason was kept. A waiting, failed
+  or expired job now lists each server tried, its latest reason and how many times.
+
 ## 0.4.5 (2026-12-19): a server address typed with /v1 no longer hides the server
 
 ### Fixed

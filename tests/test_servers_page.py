@@ -172,6 +172,28 @@ class LastHour(Clean):
         self.assertEqual(len(looks), 3)
 
 
+class WakeQueue(unittest.TestCase):
+    def test_the_dashboard_starts_the_dispatcher_for_jobs_left_waiting(self):
+        """After the PC restarts, nobody has submitted or asked for a job yet, so nothing started the dispatcher and
+        waiting jobs sat until they were too old (#258). The dashboard starts with the PC: its watcher does it."""
+        calls = []
+        with mock.patch.object(dashboard.bq, "ensure_dispatcher", lambda: calls.append(1)):
+            with mock.patch.object(dashboard, "hub_on", lambda: False):
+                dashboard.wake_queue()
+            self.assertEqual(calls, [1])
+            with mock.patch.object(dashboard, "hub_on", lambda: True):     # the hub runs its own
+                dashboard.wake_queue()
+            self.assertEqual(calls, [1])
+        self.assertIn("_safe(wake_queue, None)", open(dashboard.__file__).read())
+
+    def test_the_page_gets_each_servers_reason(self):
+        provs = [{"id": "lms", "name": "Desk"}, {"id": "ph", "name": "Phone"}]
+        job = {"prov_why": {"lms": "it would not open the model", "ph": "connection refused"}, "prov_fails": {"lms": 3, "ph": 1}}
+        with mock.patch.object(dashboard.bq, "_all_providers", lambda: provs):
+            self.assertEqual(dashboard._tried(job), ["Desk: it would not open the model (3 times)", "Phone: connection refused"])
+            self.assertEqual(dashboard._tried({}), [])
+
+
 class LoadedModels(unittest.TestCase):
     def said(self, items):
         with mock.patch.object(prov, "_own_models", return_value=items):

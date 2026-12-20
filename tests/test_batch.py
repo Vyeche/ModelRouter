@@ -999,6 +999,12 @@ class BatchUnits(unittest.TestCase):
         self.assertIsNone(bq.provider_for(big, [p], set(), time.time(), False))
         self.assertEqual(bq.provider_for(dict(big, context=3000), [p], set(), time.time(), False), (pid, "qwen-7b"))
         self.assertEqual(bq.job_needs({"context": 1000}), 1712)
+        # A server is asked for the model it is known to have loaded, not blindly for the first in its list: one
+        # that keeps its loaded model refuses any other, three times over, and the job goes nowhere (#258).
+        two = dict(p, models=["first-listed", "qwen-7b"])
+        self.assertEqual(bq.provider_first(two), "qwen-7b")
+        self.assertEqual(bq.provider_first(dict(two, ctx={})), "first-listed")          # it doesn't say: as before
+        self.assertEqual(bq.provider_for(dict(big, context=3000), [two], set(), time.time(), False), (pid, "qwen-7b"))
         room = bq.provider_room(big, [p], True)                  # what the sender is told: the limit, and this job
         self.assertIn("8,192 tokens of context loaded): jobs up to about 6,400 tokens", room)
         self.assertIn("too big for LM Studio", room)
