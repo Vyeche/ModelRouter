@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.6.1 (2026-12-19): the two-minute wait counts from when Strata goes off
+
+### Fixed
+- **Stopping Strata no longer hands the PC to Lemonade five seconds later.** With Strata off, the queue waits two
+  minutes before it starts Lemonade for a waiting job. That wait counted only the queue's own quiet time, so a
+  queue that had been quiet for a while took the PC at once when someone stopped Strata, perhaps to start another
+  model. The two minutes now also count from the moment nothing was loaded.
+
 ## 0.6.0 (2026-12-19): a way to support the project, on the page
 
 ### Added
