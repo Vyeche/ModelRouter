@@ -201,6 +201,26 @@ class DispatchRouting(unittest.TestCase):
         self.assertEqual(seen, [0, 0, 0, 1])
         self.assertEqual(turns, ["lemonade-gemma4-e4b-it-nothink"])
 
+    def test_a_look_only_copy_starts_nothing(self):
+        """A demo queue for pictures shares the one real PC. With MODEL_ROUTER_LOOK_ONLY set, a waiting job that
+        would start at once starts nothing: no dispatcher, no pass, no job, no Lemonade turn (#269)."""
+        bq = self.bq
+        self.waiting(1, fits={"iq3s": False})
+        self.assertEqual(self.lane(self.one_pass()[0], 1), "strata")               # normally it starts
+        bq.update(f"{1:012x}", status="waiting", ran_on=None)
+        popen = []
+        with mock.patch.dict(os.environ, {"MODEL_ROUTER_LOOK_ONLY": "1"}):
+            self.assertEqual(self.one_pass(), ([], []))
+            with mock.patch.object(bq.subprocess, "Popen", lambda *a, **k: popen.append(a)):
+                bq.ensure_dispatcher()
+                for hidden in (["_dispatch"], ["_run", f"{1:012x}", "strata", "m", "0"], ["_lemonade_turn", "k"]):
+                    with mock.patch.object(sys, "stderr", open(os.devnull, "w")):
+                        self.assertEqual(bq.main(hidden), 2)
+            with self.assertRaises(RuntimeError):
+                bq.lemonade_turn("lemonade-gemma4-e4b-it-nothink")
+        self.assertEqual(popen, [])
+        self.assertEqual(bq.load(f"{1:012x}")["status"], "waiting")
+
     def test_nothing_on_this_pc_while_its_lane_is_off(self):
         self.settings(pc=False)
         self.waiting(1)

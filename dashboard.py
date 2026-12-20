@@ -1442,6 +1442,8 @@ class Handler(BaseHTTPRequestHandler):
                              "/api/rules") or self.headers.get("X-Batch-Dashboard") != "1" \
                 or not self._authed():
             return self._send(403, '{"error": "refused"}')
+        if bq.look_only():             # a copy for pictures: its buttons do nothing (#269)
+            return self._send(403, json.dumps({"error": bq.LOOK_ONLY_WHY[0].upper() + bq.LOOK_ONLY_WHY[1:] + "."}))
         try:
             n = max(0, min(int(self.headers.get("Content-Length") or 0),
                            20000 if self.path in ("/api/settings", "/api/providers", "/api/rules") else 1000))
@@ -1595,7 +1597,11 @@ def main(argv=None):
                                  formatter_class=argparse.RawTextHelpFormatter)
     ap.add_argument("--port", type=int, default=int(os.environ.get("MODEL_ROUTER_DASHBOARD_PORT") or PORT))
     ap.add_argument("--local-only", action="store_true", help="don't listen on the Tailscale address")
+    ap.add_argument("--look-only", action="store_true", help="a copy for pictures of a demo queue: it shows its queue "
+                    "folder, starts nothing on this PC and its buttons change nothing")
     a = ap.parse_args(argv)
+    if a.look_only:
+        os.environ["MODEL_ROUTER_LOOK_ONLY"] = "1"       # also for every process this one could start
     return serve(a.port, a.local_only)
 
 

@@ -2804,9 +2804,21 @@ def _lock(name):
         return None
 
 
+def look_only():
+    """MODEL_ROUTER_LOOK_ONLY=1: this copy is for looking at (a demo queue for screenshots). A second queue folder
+    still shares the one real PC, its gate and its Lemonade, so a demo copy that woke its queue took a real
+    Lemonade turn (#269). With this set nothing is started: no dispatcher, no job, no turn."""
+    return (os.environ.get("MODEL_ROUTER_LOOK_ONLY") or "").strip().lower() in ("1", "on", "yes", "true")
+
+
+LOOK_ONLY_WHY = "this copy is for looking only (MODEL_ROUTER_LOOK_ONLY): it starts nothing and changes nothing"
+
+
 def ensure_dispatcher(running_too=False):
     """Start the dispatcher if jobs wait and none is running (it may have died with a logout). running_too: also
-    while jobs run (the hub: answers from a machine are taken in by the dispatcher)."""
+    while jobs run (the hub: answers from a machine are taken in by the dispatcher). Never on a look-only copy."""
+    if look_only():
+        return
     want = ("waiting", "running") if running_too else ("waiting",)
     if not any(j.get("status") in want for j in all_jobs()):
         return
@@ -2899,6 +2911,8 @@ def dispatch(pc=None):
       would otherwise wait (provider_for). One on this PC itself shares the PC lane.
     The dashboard's settings (queue_settings) can turn each lane off and set the cloud's number.
     Exits when nothing waits or runs."""
+    if look_only():
+        return 0                # a demo copy never takes the PC (#269)
     lock = _lock("dispatcher.lock")
     if lock is None:
         return 0
@@ -5170,6 +5184,8 @@ def lemonade_turn(key, wait=True):
     process dies the dispatcher finishes the restore (finish_dead_turn). Leftovers go back to Strata or NVIDIA.
     With no model on Strata or Lemonade (#255) there is nothing to stop or put back: it starts lemond if it isn't
     up, loads the model, runs the jobs, then leaves Lemonade as it found it (_lemonade_back)."""
+    if look_only():
+        raise RuntimeError(LOOK_ONLY_WHY)
     policy = _policy()
     t = turn_settings(policy)
     rec = {"model": key, "started": time.time(), "ran": [], "left": [], "outcome": None}
@@ -5473,6 +5489,9 @@ def main(argv=None):
     sub.add_parser("_turn_given")      # a Lemonade turn for the hub: its payload as the first line of stdin, then
     #                                    {"cancel": job id} lines; each change as {"attempt", "msg"} lines on stdout
     a = ap.parse_args(argv)
+    if look_only() and a.cmd in ("_dispatch", "_run", "_lemonade_turn", "_run_given"):
+        print(LOOK_ONLY_WHY, file=sys.stderr)        # the guard sits where the PC is taken, not only on the page
+        return 2
     try:
         if a.cmd == "_dispatch":
             return dispatch()

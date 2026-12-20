@@ -61,7 +61,8 @@ Make a new video when **any** of these is true, whatever the kind of release:
 - it is a major release.
 
 Otherwise a GIF is enough. A video replaces the old one: update the link in the README and the launch post in the
-same change. Keep it under a minute, on demo data only, never on a real queue.
+same change. Keep it under a minute, on demo data only, never on a real queue. Run the demo dashboard with
+`--look-only`, so it starts nothing on the PC.
 
 ## 5. How the announcement goes out
 
