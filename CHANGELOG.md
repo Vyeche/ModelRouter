@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.8.0 (2026-12-20): model switching, switched off
+
+### Added
+- **Model switching, third piece (#215): it is on the page, switched off.** A **Model switching** switch in the top
+  bar (off), a tick box "The queue may change the model here" in each added server's settings (off), and a strip
+  above the job list that says what a switch is waiting for or doing, in one sentence and five steps. A switch
+  that dies part-way is finished on the queue's next look; an unexpected error still puts the earlier model back;
+  no Lemonade turn starts while the queue's model is in a server on this PC. Lemonade's own turns, Strata's models
+  and machines behind the hub are not covered. Tested with stand-in servers only.
+
+### Fixed
+- **One test failed between 1 and 7 at night.** A built-in rule lets a single job take a Lemonade turn in those
+  hours, and the test from 0.6.1 ran at whatever hour it was. It now runs at a fixed noon, and the queue tells its
+  rules the time from its own clock.
+
 ## 0.7.0 (2026-12-20): a copy of the dashboard that only shows
 
 ### Added

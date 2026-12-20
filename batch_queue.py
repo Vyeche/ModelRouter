@@ -14,7 +14,8 @@ one after another, each taking a turn in strata-gate so it never overlaps a swit
     model-router batch cancel ID                             -> stop a job (only that job's worker)
 
 Rules:
-- It never switches models, except for its own batched Lemonade turn (lemonade_turn, 2026-12-08). Strata jobs
+- It never switches models, except for its own batched Lemonade turn (lemonade_turn, 2026-12-08) and, only when
+  the owner switched Model switching on and ticked the server, on an added server (switch_plan, #215). Strata jobs
   go to the model Strata has loaded; Lemonade jobs name
   the exact model Lemonade reports as loaded (any other name would make Lemonade load it) and go through the
   lemonade-strata-proxy port, which refuses while Strata has a model.
@@ -2882,7 +2883,7 @@ def switch_plan(jobs, provs, states, qs, now, busy=(), pc_free=True, pc_empty=Tr
     go: load it now. busy: servers with a queue job running; pc_free: this PC's lane is free; pc_empty: nothing is
     loaded on Strata or Lemonade (a server on this PC shares their graphics card, and two never run at once)."""
     t = dict(SWITCH_DEFAULTS, **(t or {}))
-    if not qs.get("switching") or look_only() or os.environ.get("MODEL_ROUTER_HUB", "").strip().lower() == "on":
+    if not qs.get("switching") or os.environ.get("MODEL_ROUTER_HUB", "").strip().lower() == "on":
         return []
     rec = switch_record() if rec is None else rec
     groups = {}
@@ -2927,6 +2928,15 @@ def switch_plan(jobs, provs, states, qs, now, busy=(), pc_free=True, pc_empty=Tr
     return out
 
 
+def _switch_lock(pid):
+    """Held by the process that is changing this server's model, for as long as it runs; None when one holds it."""
+    return _lock("model-switch-" + re.sub(r"[^A-Za-z0-9_.-]", "_", pid)[:60] + ".run")
+
+
+def _switch_plan_path():
+    return os.path.join(jobs_dir(), "model-switch-plan.json")
+
+
 def switch_to(pid, model, load=None, unload=None):
     """The switch itself, in its own process: take the loaded models out, load `model`, and note it. If the load
     fails, the earlier models go back, the page is told, and that model rests for an hour. Returns True when the
@@ -2937,35 +2947,42 @@ def switch_to(pid, model, load=None, unload=None):
     p = next((x for x in _providers() if x.get("id") == pid), None)
     if not p or not p.get("switch") or not queue_settings().get("switching") or strata_maintenance():
         return False
+    lock = _switch_lock(pid)
+    if lock is None:
+        return False                       # another switch on this server is still running
     try:
-        st = prov.model_states(p)
-    except prov.NotNow:
-        st = None
-    if not st or model not in st["models"]:
-        return False
-    earlier = [k for k, v in st["models"].items() if v["loaded"]]
-    began = time.time()
-    _switch_note(pid, state="loading", now=model, earlier=earlier, since=began, why="", ended=None, took_s=None)
-    try:
-        for k in earlier:
-            unload(p, k)
-        took = load(p, model)
-    except (prov.Refused, prov.NotNow) as e:
-        back = True
-        for k in earlier:                  # put back what was there, whatever went wrong
-            try:
-                load(p, k)
-            except (prov.Refused, prov.NotNow):
-                back = False
-        rec = switch_record().get(pid) or {}
-        why = str(e) + ("" if back else "; and the earlier model did not go back: load it by hand")
-        _switch_note(pid, state="failed", why=why, ended=time.time(),
-                     rest=dict(rec.get("rest") or {}, **{model: time.time() + t["failed_rest_s"]}))
-        notify("switch", model, f"{p['name']}: {model} didn't load ({why})."
-               + (f" {', '.join(earlier)} is back." if back and earlier else ""))
-        return False
-    _switch_note(pid, state="using", since=time.time(), took_s=took)
-    return True
+        try:
+            st = prov.model_states(p)
+        except (prov.NotNow, prov.Refused):
+            st = None
+        if not st or model not in st["models"]:
+            return False
+        earlier = [k for k, v in st["models"].items() if v["loaded"]]
+        _switch_note(pid, state="loading", now=model, earlier=earlier, since=time.time(), why="", ended=None,
+                     took_s=None, name=p["name"])
+        try:
+            for k in earlier:
+                unload(p, k)
+            took = load(p, model)
+        except Exception as e:             # a refusal, or anything unexpected: the earlier model must not stay out
+            back = True
+            for k in earlier:
+                try:
+                    load(p, k)
+                except Exception:
+                    back = False
+            rec = switch_record().get(pid) or {}
+            why = str(e) if isinstance(e, (prov.Refused, prov.NotNow)) else "an unexpected error"
+            why += "" if back else "; and the earlier model did not go back: load it by hand"
+            _switch_note(pid, state="failed", why=why, ended=time.time(),
+                         rest=dict(rec.get("rest") or {}, **{model: time.time() + t["failed_rest_s"]}))
+            notify("switch", model, f"{p['name']}: {model} didn't load ({why})."
+                   + (f" {', '.join(earlier)} is back." if back and earlier else ""))
+            return False
+        _switch_note(pid, state="using", since=time.time(), took_s=took)
+        return True
+    finally:
+        lock.close()
 
 
 def switch_back(pid, load=None, unload=None):
@@ -2973,22 +2990,127 @@ def switch_back(pid, load=None, unload=None):
     if look_only():
         raise RuntimeError(LOOK_ONLY_WHY)
     load, unload = load or prov.load_model, unload or prov.unload_model
-    r = switch_record().get(pid) or {}
-    p = next((x for x in _providers() if x.get("id") == pid), None)
-    if not p or r.get("state") != "using":
+    lock = _switch_lock(pid)
+    if lock is None:
         return False
-    _switch_note(pid, state="back")
-    ok = True
     try:
-        unload(p, r.get("now"))
-        for k in r.get("earlier") or []:
-            load(p, k)
-    except (prov.Refused, prov.NotNow) as e:
-        ok = False
-        notify("switch", r.get("now"), f"{p['name']}: the earlier model did not go back ({e}). Load it by hand.")
-    _switch_note(pid, state="done" if ok else "failed", ended=time.time(),
-                 why="" if ok else "the earlier model did not go back: load it by hand")
-    return ok
+        r = switch_record().get(pid) or {}
+        p = next((x for x in _providers() if x.get("id") == pid), None)
+        if not p or r.get("state") != "using":
+            return False
+        _switch_note(pid, state="back")
+        ok = True
+        try:
+            unload(p, r.get("now"))
+            for k in r.get("earlier") or []:
+                load(p, k)
+        except Exception as e:
+            ok = False
+            why = str(e) if isinstance(e, (prov.Refused, prov.NotNow)) else "an unexpected error"
+            notify("switch", r.get("now"), f"{p['name']}: the earlier model did not go back ({why}). Load it by hand.")
+        _switch_note(pid, state="done" if ok else "failed", ended=time.time(),
+                     why="" if ok else "the earlier model did not go back: load it by hand")
+        return ok
+    finally:
+        lock.close()
+
+
+def switch_stuck(rec=None):
+    """Servers whose switch died part-way: the record says loading or putting back, and no process holds the
+    server's lock."""
+    out = []
+    for pid, r in (switch_record() if rec is None else rec).items():
+        if r.get("state") in ("loading", "back"):
+            lock = _switch_lock(pid)
+            if lock is not None:
+                lock.close()
+                out.append(pid)
+    return out
+
+
+def switch_recover(pid, load=None, unload=None):
+    """Finish a switch whose process died part-way: whatever is loaded there that wasn't before comes out, the
+    earlier models go back, and Notices says so. Tried once: if it fails, the page asks for a hand."""
+    if look_only():
+        raise RuntimeError(LOOK_ONLY_WHY)
+    load, unload = load or prov.load_model, unload or prov.unload_model
+    lock = _switch_lock(pid)
+    if lock is None:
+        return False
+    try:
+        r = switch_record().get(pid) or {}
+        if r.get("state") not in ("loading", "back"):
+            return False
+        p = next((x for x in _providers() if x.get("id") == pid), None)
+        earlier, ok = r.get("earlier") or [], False
+        try:
+            st = prov.model_states(p) if p else None
+            if st:
+                for k, v in st["models"].items():
+                    if v["loaded"] and k not in earlier:
+                        unload(p, k)
+                for k in earlier:
+                    if not (st["models"].get(k) or {}).get("loaded"):
+                        load(p, k)
+                ok = True
+        except Exception:
+            ok = False
+        name = (p or {}).get("name") or r.get("name") or pid
+        _switch_note(pid, state="done" if ok else "failed", ended=time.time(),
+                     why="" if ok else "a switch stopped part-way and the earlier model did not go back: load it by hand")
+        notify("switch", r.get("now"), f"{name}: a model switch stopped part-way. "
+               + ((", ".join(earlier) + " is back.") if ok and earlier else "Nothing was loaded before it." if ok
+                  else "The earlier model did not go back: load it by hand."))
+        return ok
+    finally:
+        lock.close()
+
+
+def switch_view(now=None, qs=None):
+    """What the page's strip shows, or None while Model switching is off: {"steps": [...], "items": [{"provider",
+    "name", "model", "state": waiting | loading | using | back | failed, "step": 0-4, "text", "next", "jobs"}]}.
+    Switches under way come from the record; what is waiting comes from the plan the queue last wrote (a
+    look-only copy shows whatever plan file it was given, so the strip can be photographed with demo data)."""
+    now, qs = now or time.time(), qs or queue_settings()
+    if not qs.get("switching"):
+        return None
+    items, t = [], SWITCH_DEFAULTS
+    names = lambda ms: ", ".join(ms)
+    for pid, r in switch_record().items():
+        name, model, earlier, state = r.get("name") or pid, r.get("now") or "", r.get("earlier") or [], r.get("state")
+        e = {"provider": pid, "name": name, "model": model, "state": state, "jobs": []}
+        if state == "loading":
+            e.update(step=2, text=f"Loading {model} on {name}." + (f" {names(earlier)} goes back afterwards." if earlier else ""),
+                     next="Then its jobs run")
+        elif state == "using":
+            e.update(step=3, text=f"{model} is loaded on {name} for the jobs that asked for it.",
+                     next=f"{names(earlier)} goes back when they are done" if earlier else "It comes out when they are done")
+        elif state == "back":
+            e.update(step=4, text=f"Putting {names(earlier) or 'the earlier state'} back on {name}.", next="")
+        elif state == "failed" and now - (r.get("ended") or 0) < t["failed_rest_s"]:
+            rest = (r.get("rest") or {}).get(model, 0)
+            e.update(step=2, text=f"{model} didn't load on {name}: {r.get('why') or 'no reason given'}.",
+                     next=f"Tries again in {max(1, round((rest - now) / 60))} min" if rest > now else "")
+        else:
+            continue
+        items.append(e)
+    try:
+        with open(_switch_plan_path()) as f:
+            saved = json.load(f)
+    except (OSError, ValueError):
+        saved = {}
+    if isinstance(saved, dict) and isinstance(saved.get("plan"), list) and (look_only() or now - saved.get("at", 0) < 60):
+        under_way = {e["provider"] for e in items if e["state"] != "failed"}
+        for e in saved["plan"]:
+            if not isinstance(e, dict) or e.get("provider") in under_way:
+                continue
+            n = e.get("have", 0)
+            text = f"{n} {'job waits' if n == 1 else 'jobs wait'} for {e.get('model')} on {e.get('name')}"
+            text += f", but {e['why']}." if e.get("why") else "."
+            items.append({"provider": e.get("provider"), "name": e.get("name"), "model": e.get("model"), "state": "waiting",
+                          "step": 1 if e.get("step") else 0, "text": text, "next": e.get("next") or "",
+                          "jobs": e.get("jobs") or [], "have": n, "need": e.get("need")})
+    return {"steps": list(SWITCH_STEPS), "items": items}
 
 
 def switch_due_back(jobs, provs, states, now, rec=None, t=None):
@@ -3022,8 +3144,10 @@ def ensure_dispatcher(running_too=False):
     if look_only():
         return
     want = ("waiting", "running") if running_too else ("waiting",)
-    if not any(j.get("status") in want for j in all_jobs()):
-        return
+    if not any(j.get("status") in want for j in all_jobs()) and not (
+            queue_settings().get("switching")
+            and any(r.get("state") in ("loading", "using", "back") for r in switch_record().values())):
+        return                       # nothing waits, and no switched model still has to go back
     probe = _lock("dispatcher.lock")
     if probe is None:
         return                       # one is running
@@ -3158,7 +3282,7 @@ def dispatch(pc=None):
         pc_lane_runs = [w for w in pc_lane_runs if w.poll() is None]
         sw_runs = {k: w for k, w in sw_runs.items() if w.poll() is None}
         sw_open = bool(sw_runs) or (qs.get("switching") and any(
-            r.get("state") == "using" for r in switch_record().values()))     # a model still has to go back
+            r.get("state") in ("loading", "using", "back") for r in switch_record().values()))   # one still has to go back
         if not waiting and local is None and not cloud and nas is None and not provs_run and not sw_open \
                 and not (hasattr(pc, "pending") and pc.pending()) \
                 and not (fleet and fleet.pending()):            # a remote PC still has jobs out: collect them
@@ -3171,8 +3295,16 @@ def dispatch(pc=None):
                      if j.get("status") == "running" and (j.get("ran_on") or {}).get("server") == "provider"}
         rep = pc.report(bool(waiting))
         state, last = rep["state"], rep["last_turn"]
+        sw_wait, sw_pc_held = {}, False
         if qs.get("switching") and not fleet and not look_only():
             now_s = time.time()
+            sw_rec = switch_record()
+            for pid in switch_stuck(sw_rec):                   # its process died part-way: put the earlier model back
+                if pid not in sw_runs:
+                    sw_runs[pid] = _spawn_switch("recover", pid)
+            # A server on this PC shares its graphics card: no Lemonade turn while the queue's own model is in it.
+            sw_pc_held = any(r.get("state") in ("loading", "using", "back") and on_pc_lane(p)
+                             for p in provs for r in [sw_rec.get(p["id"]) or {}] if not p.get("machine"))
             if now_s - sw_read >= SWITCH_DEFAULTS["states_s"]:
                 sw_read, sw_states = now_s, {}
                 for p in provs:
@@ -3188,7 +3320,16 @@ def dispatch(pc=None):
                     prov_busy.add(pid)
             pc_free = bool(qs["pc"]) and not busy_local and not rep["gate_busy"]
             pc_empty = bool(state) and state.get("server") is None and state.get("lemonade") in ("down", "idle")
-            for e in switch_plan(jobs, provs, sw_states, qs, now_s, busy=prov_busy, pc_free=pc_free, pc_empty=pc_empty):
+            sw_plan = switch_plan(jobs, provs, sw_states, qs, now_s, busy=prov_busy, pc_free=pc_free, pc_empty=pc_empty)
+            with contextlib.suppress(OSError):                 # for the page's strip (switch_view)
+                tmp = _switch_plan_path() + ".tmp"
+                with open(tmp, "w") as f:
+                    json.dump({"at": now_s, "plan": sw_plan}, f)
+                os.replace(tmp, _switch_plan_path())
+            for e in sw_plan:
+                for jid in e["jobs"]:
+                    sw_wait[jid] = (f"{e['model']} to load on {e['name']}" + (f": {e['why']}" if e["why"] else "")
+                                    + (f" ({e['next'][0].lower() + e['next'][1:]})" if e["next"] else ""))
                 if e["go"] and e["provider"] not in prov_busy:
                     sw_runs[e["provider"]] = _spawn_switch("to", e["provider"], e["model"])
                     prov_busy.add(e["provider"])
@@ -3220,9 +3361,9 @@ def dispatch(pc=None):
         # once a turn of the loop from a copy kept in memory, so a changed file takes effect within a second.
         rs = rules.cached(jobs_dir())
         sit = rules.situation(strata_busy=busy_local, gate_held=bool(gate_busy), waiting=len(waiting),
-                              strata_idle_s=(now - idle_since) if idle_since else 0)
+                              strata_idle_s=(now - idle_since) if idle_since else 0, now=now)
         hold_until = {}                # a rule asked one of these jobs to wait: id -> not before this moment
-        if qs["pc"] and not busy_local and waiting and turns:
+        if qs["pc"] and not busy_local and waiting and turns and not sw_pc_held:
             tctx = dict(sit, server="lemonade", on_a_turn=True)
             if rules.blocked_turn(rs, tctx, now):
                 pass                   # a rule says no to the turn; the page shows which one, and how often
@@ -3356,7 +3497,7 @@ def dispatch(pc=None):
                 cloud_busy += 1
                 cloud_room = None if cloud_room is None else cloud_room - 1
                 continue
-            wf = waiting_for(job, policy, qs, short, provs)
+            wf = sw_wait.get(job["id"]) or waiting_for(job, policy, qs, short, provs)
             wf += chain_note(job, jobs, state, policy)
             if wf != job.get("waiting_for"):
                 update(job["id"], waiting_for=wf)
@@ -5719,7 +5860,7 @@ def main(argv=None):
         rr.add_argument(n)
     sub.add_parser("_lemonade_turn").add_argument("model")
     sw = sub.add_parser("_switch")
-    sw.add_argument("way", choices=("to", "back"))
+    sw.add_argument("way", choices=("to", "back", "recover"))
     sw.add_argument("provider")
     sw.add_argument("model", nargs="?", default="")
     sub.add_parser("_run_given")       # one job for the hub: its payload on stdin, its changes as JSON lines on stdout
@@ -5738,7 +5879,8 @@ def main(argv=None):
             lemonade_turn(a.model)
             return 0
         if a.cmd == "_switch":
-            return 0 if (switch_to(a.provider, a.model) if a.way == "to" else switch_back(a.provider)) else 1
+            return 0 if (switch_to(a.provider, a.model) if a.way == "to" else switch_back(a.provider) if a.way == "back"
+                         else switch_recover(a.provider)) else 1
         if a.cmd == "_run_given":
             global _IN_OWN_PROCESS
             _IN_OWN_PROCESS = True

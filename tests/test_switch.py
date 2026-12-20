@@ -245,7 +245,7 @@ class SwitchPlan(unittest.TestCase):
         self.assertEqual(self.plan(jobs, provs=(dict(DESK, switch=False),)), [])
         self.assertTrue(self.plan(jobs)[0]["go"])
         with mock.patch.dict(os.environ, {"MODEL_ROUTER_LOOK_ONLY": "1"}):
-            self.assertEqual(self.plan(jobs), [])
+            self.assertTrue(self.plan(jobs))            # a copy for pictures may read the plan; it can never act on it
         with mock.patch.dict(os.environ, {"MODEL_ROUTER_HUB": "on"}):
             self.assertEqual(self.plan(jobs), [])
 
@@ -322,6 +322,81 @@ class SwitchPlan(unittest.TestCase):
             with mock.patch.dict(os.environ, {"MODEL_ROUTER_LOOK_ONLY": "1"}), self.assertRaises(RuntimeError):
                 bq.switch_to("lms", "coder", load, unload)
 
+    def test_a_switch_that_died_is_finished_and_an_odd_error_still_puts_the_model_back(self):
+        bq, calls = self.bq, []
+        load = lambda p, m: calls.append(("load", m)) or 1.0
+        unload = lambda p, m: calls.append(("unload", m)) or True
+        coder_in = {"way": "lmstudio", "models": {"vision": {"loaded": False, "loading": False, "instances": []},
+                                                  "coder": {"loaded": True, "loading": False, "instances": ["coder"]}}}
+
+        def broken(p, m):
+            calls.append(("load", m))
+            if m == "coder":
+                raise KeyError("something nobody expected")
+            return 1.0
+        bq._change_settings({"switching": True})
+        with mock.patch.object(bq, "_providers", lambda: [dict(DESK)]), \
+                mock.patch.object(prov, "model_states", lambda p, timeout=6: coder_in):
+            bq._switch_note("lms", state="loading", now="coder", earlier=["vision"], name="Desk")
+            self.assertEqual(bq.switch_stuck(), ["lms"])
+            held = bq._switch_lock("lms")                           # while its process lives, it is not stuck
+            self.assertEqual(bq.switch_stuck(), [])
+            self.assertFalse(bq.switch_recover("lms", load, unload))
+            held.close()
+            self.assertTrue(bq.switch_recover("lms", load, unload))
+            self.assertEqual(calls, [("unload", "coder"), ("load", "vision")])
+            self.assertEqual((bq.switch_record()["lms"]["state"], bq.switch_stuck()), ("done", []))
+            self.assertIn("stopped part-way. vision is back", [n for n in bq.notices() if n["kind"] == "switch"][0]["detail"])
+            self.assertFalse(bq.switch_recover("lms", load, unload))     # once only
+        del calls[:]
+        with mock.patch.object(bq, "_providers", lambda: [dict(DESK)]), \
+                mock.patch.object(prov, "model_states", lambda p, timeout=6: VISION_LOADED["lms"]):
+            self.assertFalse(bq.switch_to("lms", "coder", broken, unload))
+            self.assertEqual(calls, [("unload", "vision"), ("load", "coder"), ("load", "vision")])
+            r = bq.switch_record()["lms"]
+            self.assertEqual((r["state"], r["why"]), ("failed", "an unexpected error"))   # never the error's own text
+
+    def test_what_the_page_shows(self):
+        bq, now = self.bq, time.time()
+        self.assertIsNone(bq.switch_view())                              # off: no strip at all
+        bq._change_settings({"switching": True})
+        self.assertEqual(bq.switch_view(), {"steps": ["Enough jobs", "Server free", "Load model", "Run jobs", "Put back"],
+                                            "items": []})
+        plan = self.plan([self.coding(1), self.coding(2)]) + self.plan([self.coding(n) for n in (3, 4, 5)], busy={"lms"})
+        with open(bq._switch_plan_path(), "w") as f:
+            json.dump({"at": now, "plan": plan}, f)
+        a, b = bq.switch_view()["items"]
+        self.assertEqual((a["text"], a["next"], a["step"], a["state"]),
+                         ("2 jobs wait for coder on Desk.", "Loads at 3 jobs, or in 4 min", 0, "waiting"))
+        self.assertEqual((b["text"], b["next"], b["step"]),
+                         ("3 jobs wait for coder on Desk, but Desk is busy with a job.", "Loads right after", 1))
+        for state, step, text in (("loading", 2, "Loading coder on Desk. vision goes back afterwards."),
+                                  ("using", 3, "coder is loaded on Desk for the jobs that asked for it."),
+                                  ("back", 4, "Putting vision back on Desk.")):
+            bq._switch_note("lms", state=state, now="coder", earlier=["vision"], name="Desk")
+            got = bq.switch_view()["items"]
+            self.assertEqual([(e["state"], e["step"], e["text"]) for e in got], [(state, step, text)])   # the plan gives way
+        bq._switch_note("lms", state="failed", why="the model did not load", ended=now, rest={"coder": now + 3000})
+        e = bq.switch_view()["items"][0]
+        self.assertEqual((e["text"], e["next"]), ("coder didn't load on Desk: the model did not load.", "Tries again in 50 min"))
+        with open(bq._switch_plan_path(), "w") as f:
+            json.dump({"at": now - 300, "plan": plan}, f)
+        self.assertEqual(len(bq.switch_view()["items"]), 1)              # an old plan is not shown as now
+        with mock.patch.dict(os.environ, {"MODEL_ROUTER_LOOK_ONLY": "1"}):
+            self.assertEqual(len(bq.switch_view()["items"]), 3)          # a copy for pictures shows the plan it was given
+
+    def test_the_tick_is_saved_only_for_a_server_at_home(self):
+        cfg = os.path.join(tempfile.mkdtemp(), "config.json")
+        with mock.patch.object(self.mr, "CONFIG_PATH", cfg):
+            got, _ = prov.save({"name": "Desk", "base_url": "http://192.168.1.50:1234/v1", "models": ["coder"], "switch": True})
+            self.assertIs(got["switch"], True)
+            got, _ = prov.save({"id": got["id"], "name": "Desk", "base_url": "http://192.168.1.50:1234/v1", "models": ["coder"]})
+            self.assertIs(got["switch"], False)                           # left out means off
+            with self.assertRaises(ValueError):
+                prov.save({"name": "Far", "base_url": "https://example.com/v1", "models": ["m"], "switch": True})
+            with self.assertRaises(ValueError):
+                prov.save({"name": "Odd", "base_url": "http://192.168.1.51:1234/v1", "models": ["m"], "switch": "yes"})
+
     def test_the_earlier_model_goes_back_when_its_jobs_are_done(self):
         bq, now = self.bq, time.time()
         rec = {"lms": {"state": "using", "now": "coder", "earlier": ["vision"], "since": now - 30}}
@@ -371,3 +446,9 @@ class SwitchPlan(unittest.TestCase):
         one_pass()
         self.assertEqual(spawned, [("to", "lms", "coder")])
         self.assertEqual(started, [])                          # nothing is sent to a model that isn't loaded
+        self.assertEqual(bq.load("000000000001")["waiting_for"], "coder to load on Desk")
+        self.assertEqual(bq.switch_view()["items"][0]["text"], "3 jobs wait for coder on Desk.")
+        del spawned[:]
+        bq._switch_note("lms", state="back", now="coder", earlier=["vision"], name="Desk")   # its process is gone
+        one_pass()
+        self.assertEqual(spawned, [("recover", "lms")])

@@ -164,8 +164,10 @@ class DispatchRouting(unittest.TestCase):
         """Someone who stops Strata may be about to start another model. A queue that had been quiet for a long time
         used to take the PC for Lemonade five seconds later; the two minutes now count from the stop as well."""
         bq, mr = self.bq, self.mr
-        self.waiting(1, task="chat", fits={"lemonade-gemma4-e4b-it-nothink": False})    # only Lemonade can run it
-        clock, turns, seen = {"t": time.time(), "n": 0}, [], []
+        # At noon, whatever the hour is now: from 1 to 7 at night a built-in rule lets one job take a turn at once.
+        noon = time.mktime(time.localtime()[:3] + (12, 0, 0, 0, 0, -1))
+        self.waiting(1, task="chat", created=noon - 5, fits={"lemonade-gemma4-e4b-it-nothink": False})    # only Lemonade can run it
+        clock, turns, seen = {"t": noon, "n": 0}, [], []
         state = {"server": "strata", "model_id": STRATA, "busy": False, "detail": "", "lemonade": "down"}
 
         def sleep(_s):
