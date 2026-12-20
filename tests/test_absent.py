@@ -213,6 +213,7 @@ class Absent(unittest.TestCase):
         runner = SimpleNamespace(running_on=lambda *a: 0, turn_running=lambda: False, running=lambda: [])
         with mock.patch.object(rw, "offered_servers", lambda: []), mock.patch.object(rw, "turn_refusal", lambda: None):
             self.assertEqual(rw.machine_report(runner)["state"], {})
+            self.assertEqual(rw.machine_report(runner)["rest"], "no gate")       # and says why (the hub's page shows it)
 
     # ---------------------------------------------------------- the page
 
