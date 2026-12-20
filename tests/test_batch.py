@@ -1034,6 +1034,26 @@ class BatchUnits(unittest.TestCase):
         small = dict(big, context=3000)                                           # a tag only: the job goes where it went
         self.assertEqual(bq.provider_for(small, [dict(p, small=True)], set(), time.time(), False), (pid, "qwen-7b"))
         self.assertEqual(bq.small_text({"ollama": {"enabled": True, "small": True}}), "")   # tests keep the box off
+        # A backup (#284) takes a job only while the server it backs up is off, gone, or didn't answer this job.
+        now = time.time()
+        old = dict(p, id="old", name="Old phone", backup_for=pid)
+        self.assertEqual(bq.provider_for(small, [old, p], set(), now, False), (pid, "qwen-7b"))   # never ahead of it
+        self.assertIsNone(bq.provider_for(small, [old, p], {pid}, now, False))        # only busy: the job waits for it
+        self.assertEqual(bq.provider_for(small, [old, dict(p, on=False)], set(), now, False), ("old", "qwen-7b"))
+        self.assertEqual(bq.provider_for(small, [old], set(), now, False), ("old", "qwen-7b"))     # gone
+        failed = dict(small, prov_down={pid: now + 60})
+        self.assertEqual(bq.provider_for(failed, [old, p], set(), now, False), ("old", "qwen-7b"))
+        self.assertEqual(bq.provider_for(failed, [old, p], set(), now, False, busy=lambda s: False), ("old", "qwen-7b"))
+        self.assertIsNone(bq.provider_for(failed, [old, p], set(), now, False, busy=lambda s: True))  # answering someone
+        self.assertEqual(bq.provider_for(dict(failed, prov_down={pid: now - 1}), [old, p], set(), now, False),
+                         (pid, "qwen-7b"))                                            # its pause is over: it is tried again
+        named = dict(small, override={"where": "provider", "provider": "old", "model": "old/qwen-7b"})
+        self.assertEqual(bq.provider_for(named, [old, p], set(), now, False), ("old", "qwen-7b"))  # asked for by name
+        self.assertTrue(bq.provider_could_take(small, [old, dict(p, on=False)]))
+        both = bq.provider_room(small, [p, old], True)
+        self.assertIn("Old phone (backup for LM Studio, qwen-7b,", both)
+        self.assertIn(bq.BACKUP_NOTE, both)
+        self.assertNotIn("backup", bq.provider_room(small, [p], True))
         with mock.patch.dict(os.environ, {"MODEL_ROUTER_OLLAMA": "on", "OLLAMA_URL": "http://192.168.1.50:11434"}):
             self.assertIn("marked small model", bq.small_text({"ollama": {"enabled": True, "small": True}}))
             self.assertEqual(bq.small_text({"ollama": {"enabled": True}}), "")

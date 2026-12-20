@@ -1759,7 +1759,26 @@ def on_pc_lane(p):
     return bool(p.get("pc_lane")) if p.get("machine") else prov.on_this_pc(p["base_url"])
 
 
-def provider_for(job, provs, running, now, pc_busy, spare=True, skip=None, not_loaded=None):
+def backup_open(p, provs, job, now, busy=None):
+    """Whether an added server may take this job as far as "Backup for" goes (#284). A server that is nobody's
+    backup: always. A backup: only while the server it backs up is switched off, gone or without a model, or didn't
+    answer this job lately (the job's prov_down pause for it is still running). Never because that server is only
+    busy: one that waits for it. busy(server) says True when the server reports it is answering someone right now,
+    which keeps the backup closed even after a failed try."""
+    first_id = p.get("backup_for")
+    if not first_id:
+        return True
+    first = next((x for x in provs if x.get("id") == first_id), None)
+    if first is None or not provider_ready(first):
+        return True
+    down = job.get("prov_down") if isinstance(job.get("prov_down"), dict) else {}
+    until = down.get(first_id)
+    if not (isinstance(until, (int, float)) and now < until < PROVIDER_GAVE_UP):
+        return False
+    return not (busy and busy(first) is True)
+
+
+def provider_for(job, provs, running, now, pc_busy, spare=True, skip=None, not_loaded=None, busy=None):
     """Which added server takes this waiting job now: (provider id, model) or None.
     provs: prov.providers(); running: ids of providers with a job running (one at a time each); pc_busy: this PC's
     lane is busy, off or held, so a provider on this PC itself waits too (it shares the PC's lane and GPU).
@@ -1767,7 +1786,8 @@ def provider_for(job, provs, running, now, pc_busy, spare=True, skip=None, not_l
     waited PROVIDER_AFTER_S without a local start. A job that named a provider model uses that one, at once.
     The model is the first in the provider's list (or the one named): never a load or a switch.
     The caller checks parent_hold. Local only doesn't block it: these are on this PC or the home network.
-    spare: the Spare servers switch; off, no job goes to an added server (one that named it waits)."""
+    spare: the Spare servers switch; off, no job goes to an added server (one that named it waits).
+    A backup server (backup_open) is left out unless the job named it; busy: see backup_open."""
     if not spare or job.get("status") != "waiting" or not provider_job_ok(job) or named_local(job):
         return None
     # prov_down: the added servers that didn't answer this job lately, each paused on its own, so one that is off
@@ -1785,7 +1805,7 @@ def provider_for(job, provs, running, now, pc_busy, spare=True, skip=None, not_l
         return (p["id"], model) if p and provider_ready(p, model) and free(p) and provider_fits(job, p, model) \
             and not (not_loaded and not_loaded(p, model)) else None
     soon = job.get("fits") == {} or job.get("local_all_off") or now - job.get("created", now) >= PROVIDER_AFTER_S
-    for p, model in provider_choices(job, provs):
+    for p, model in provider_choices(job, provs, now, busy):
         if (soon or f"{PROVIDER_PREFIX}{p['id']}/{model}" in (job.get("prov_first") or ())) and free(p) \
                 and provider_fits(job, p, model) and not (skip and skip(model)) \
                 and not (not_loaded and not_loaded(p, model)):   # too big, poorly marked, or not loaded where that counts
@@ -1801,9 +1821,12 @@ def provider_first(p):
     return next((m for m in p["models"] if m in loaded), p["models"][0])
 
 
-def provider_choices(job, provs):
+def provider_choices(job, provs, now=None, busy=None):
     """(provider, model) pairs that may take the job, in order: the local chain's (Settings page) when the job carries
-    it (prov_on, from local_view), else each ready server's first model."""
+    it (prov_on, from local_view), else each ready server's first model. With now: only those that may take it right
+    now as far as "Backup for" goes (backup_open); without it, a backup counts, since it may take the job later."""
+    if now is not None:
+        return [(p, m) for p, m in provider_choices(job, provs) if backup_open(p, provs, job, now, busy)]
     if "prov_on" not in job:
         return [(p, provider_first(p)) for p in provs if provider_ready(p)]
     by_id = {p.get("id"): p for p in provs}
@@ -1997,6 +2020,10 @@ def small_text(policy=None):
             "(and pictures, when that model was tested for them).")
 
 
+BACKUP_NOTE = ("A backup takes a job only while the server it backs up is off or not answering, unless the job "
+               "names it.")
+
+
 def provider_room(job=None, provs=None, spare=None):
     """One line for whoever sends jobs: how big a job each added server can take right now (from the context its
     model is loaded with), and, for a job, which of them it is too big for. "" when Spare servers is off or no
@@ -2005,11 +2032,13 @@ def provider_room(job=None, provs=None, spare=None):
     ready = [p for p in (_providers() if provs is None else provs) if provider_ready(p)]
     if not spare or not ready:
         return ""
-    parts, too_big = [], []
+    parts, too_big, backups = [], [], False
     for p in ready:
         model = p["models"][0]
         c = (p.get("ctx") or {}).get(model)
-        tag = "small model, " if p.get("small") else ""
+        first = next((x for x in ready if x.get("id") == p.get("backup_for")), None) if p.get("backup_for") else None
+        tag = ("small model, " if p.get("small") else "") + (f"backup for {first['name']}, " if first else "")
+        backups = backups or bool(first)
         if not c:
             parts.append(f"{p['name']} ({tag}{model}): its context size isn't known")
             continue
@@ -2021,6 +2050,8 @@ def provider_room(job=None, provs=None, spare=None):
     line = f"Added servers take {'any text' if no_scores() else 'chat and code'} jobs. " + "; ".join(parts) + "."
     if any(p.get("small") for p in ready):
         line += " " + SMALL_NOTE
+    if backups:
+        line += " " + BACKUP_NOTE
     if too_big:
         line += (f" This job is about {job_needs(job):,} tokens: too big for {', '.join(too_big)}, so it waits for "
                  "another model. Split it into smaller jobs if you want it there.")
@@ -2974,7 +3005,7 @@ def switch_wants(job, provs, states, now):
     if not (job.get("fits") == {} or job.get("local_all_off") or now - job.get("created", now) >= PROVIDER_AFTER_S):
         return None
     first = None
-    for p, model in provider_choices(job, provs):
+    for p, model in provider_choices(job, provs, now):
         st = states.get(p["id"])
         if not st:
             if not p.get("switch") and provider_ready(p, model):
@@ -3425,6 +3456,7 @@ def dispatch(pc=None):
             j.get("status") == "running" and ((j.get("ran_on") or {}).get("server") in ("strata", "lemonade")
                                               or (j.get("ran_on") or {}).get("pc_lane"))
             for j in jobs)
+        busy_read = {}                 # first_busy's answers, for this pass
         prov_busy = {(j.get("ran_on") or {}).get("provider") for j in jobs
                      if j.get("status") == "running" and (j.get("ran_on") or {}).get("server") == "provider"}
         rep = pc.report(bool(waiting))
@@ -3538,6 +3570,15 @@ def dispatch(pc=None):
                 known = sw_states.get(p["id"])
                 return bool(known) and not (known["models"].get(m) or {}).get("loaded")
 
+            def first_busy(p):
+                # Asked only for a server that has a backup and just failed this job: is it answering someone else?
+                # Then it is busy, not gone, and its backup stays closed. One short read per server per pass.
+                if p["id"] not in busy_read:
+                    busy_read[p["id"]] = None
+                    with contextlib.suppress(Exception):
+                        busy_read[p["id"]] = prov.answering_now(p)
+                return busy_read[p["id"]]
+
             def to_provider():
                 # An added server on the home network (or this PC): chat and code jobs that would otherwise wait.
                 nonlocal busy_local
@@ -3546,7 +3587,7 @@ def dispatch(pc=None):
                                                     or same_as_draft(job, "provider", m, now)
                                                     or rules.blocked_by(rs, rules.job_ctx(
                                                         job, dict(sit, server="provider", model=m)), now)),
-                                    not_loaded=sw_unloaded)
+                                    not_loaded=sw_unloaded, busy=first_busy)
                 if not pick:
                     return False
                 p = next(x for x in provs if x["id"] == pick[0])

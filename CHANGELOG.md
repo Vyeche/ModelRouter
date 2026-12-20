@@ -1,5 +1,35 @@
 # Changelog
 
+## 0.13.0 (2026-12-20): more hooks
+
+### Added
+- **Notices from the hook (all off by default).** The Hooks page has a new **Notices** box with three ticks. They
+  need no new program: the same `model-router nudge` command prints them.
+  - **A job has finished:** when a job sent from the chat's folder has finished and nobody collected it, the agent
+    is told once, before its next step, to collect it and rate it. Claude Code, Codex, oh-my-pi and OpenCode.
+  - **A chat starts:** one line at the start of a chat says what is loaded, whether the queue is busy, what the
+    added servers take, and whether Ollama loading is on. Claude Code and Codex.
+  - **A long chat was summarised:** right after the summary, one line lists the chat's jobs that are still open or
+    not collected, so their ids aren't lost. Claude Code and Codex.
+  The last two need one new entry, `SessionStart`, in the agent's hook file (`hooks/claude-code.json` and
+  `hooks/codex-hooks.json` show it). Jobs are matched by the folder a chat works in, so two chats in one folder
+  see each other's jobs.
+- **Small jobs reminders (off by default).** Three new triggers on the Hooks page, for work a small model does
+  well: a message that asks to sort or tag things, to pull fields out of text, or a yes/no question about a
+  picture. Each fires only while Spare servers is on and a server marked small model, or the Ollama box, is ready.
+- The queue now notes when a finished job's result was read (`result`), in `collected.jsonl` beside the jobs: the
+  job's id and the time, nothing else.
+
+## 0.12.0 (2026-12-20): a backup server
+
+### Added
+- **Backup for.** A server you added can be kept as another added server's backup: choose **Backup for** in its
+  settings on the Servers page. A backup takes queue jobs only while the server it backs up is switched off,
+  removed, or didn't answer the job. While that server is only busy (with a queue job, or answering another
+  program), jobs wait for it. A job that names the backup still runs on it. One step only: a backup can't have a
+  backup. The page shows "backup for …" on its row, and `queue` and `submit` say so to whoever sends jobs. Not
+  applied to servers that other machines offer the hub.
+
 ## 0.11.0 (2026-12-20): Ollama loading
 
 ### Added
