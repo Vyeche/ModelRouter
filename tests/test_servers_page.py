@@ -172,6 +172,34 @@ class LastHour(Clean):
         self.assertEqual(len(looks), 3)
 
 
+class SupportLinks(unittest.TestCase):
+    def test_the_page_offers_what_the_funding_file_names(self):
+        """One list for GitHub's Sponsor button and the page (#239): the repo's funding file. Odd names and
+        addresses are left out, and with no file the page shows nothing."""
+        import tempfile
+        d = tempfile.mkdtemp()
+        f = os.path.join(d, "FUNDING.yml")
+        with open(f, "w") as fh:
+            fh.write("# a comment\ngithub: [someone, bad name]\nbuy_me_a_coffee: 'coffee-fan'  # later\nko_fi:\n"
+                     "custom: [\"https://donate.example.com/mr\", \"http://plain.example.com\", \"javascript:alert(1)\"]\n"
+                     "  nested: ignored\nunknown_site: x\n")
+        self.assertEqual(dashboard.support_links(f), [
+            ("GitHub Sponsors", "https://github.com/sponsors/someone"),
+            ("Buy Me a Coffee", "https://buymeacoffee.com/coffee-fan"),
+            ("donate.example.com", "https://donate.example.com/mr")])
+        self.assertEqual(dashboard.support_links(os.path.join(d, "none.yml")), [])
+        with mock.patch.object(dashboard, "FUNDING", f):
+            line = dashboard._support()
+            self.assertIn('<p class="page-support">Support this project: <a href="https://github.com/sponsors/someone" '
+                          'target="_blank" rel="noopener noreferrer">GitHub Sponsors</a> · ', line)
+            self.assertIn(line, dashboard.page_html())
+        with mock.patch.object(dashboard, "FUNDING", os.path.join(d, "none.yml")):
+            self.assertEqual(dashboard._support(), "")
+            self.assertNotIn('<p class="page-support">', dashboard.page_html())
+        self.assertNotIn('<p class="page-support">', dashboard.LOGIN)           # nothing before signing in
+        self.assertTrue(dashboard.support_links())                             # the repo's own file names somewhere
+
+
 class WakeQueue(unittest.TestCase):
     def test_the_dashboard_starts_the_dispatcher_for_jobs_left_waiting(self):
         """After the PC restarts, nobody has submitted or asked for a job yet, so nothing started the dispatcher and

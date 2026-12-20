@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.6.0 (2026-12-19): a way to support the project, on the page
+
+### Added
+- **"Support this project" at the foot of the dashboard.** One quiet line above the version, with a link for each
+  place the repo's funding file names (today GitHub Sponsors). The page and GitHub's Sponsor button read the same
+  file, so a new way to give is added in one place. The sign-in page shows nothing, and with no funding file the
+  line is not there.
+
+### Fixed
+- **The Lemonade box no longer counts a job that named its model.** Such a job waits for Strata to be off and never
+  brings a turn on, so the box's promise of a turn was wrong for it.
+
 ## 0.5.2 (2026-12-19): one test no longer fails by chance
 
 ### Fixed

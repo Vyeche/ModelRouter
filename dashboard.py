@@ -26,6 +26,7 @@ import datetime
 import gzip
 import json
 import os
+import html
 import re
 import secrets
 import subprocess
@@ -794,6 +795,52 @@ def _badge():
     return f'<span class="where {cls}" title="{tip}">{label}</span>'
 
 
+FUNDING = os.path.join(HERE, ".github", "FUNDING.yml")
+_FUND_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,38}")
+# The platforms of GitHub's funding file this page knows how to link: its key, the label shown, the address.
+_FUND_SITES = {"github": ("GitHub Sponsors", "https://github.com/sponsors/{}"),
+               "buy_me_a_coffee": ("Buy Me a Coffee", "https://buymeacoffee.com/{}"),
+               "ko_fi": ("Ko-fi", "https://ko-fi.com/{}"), "liberapay": ("Liberapay", "https://liberapay.com/{}")}
+
+
+def support_links(path=None):
+    """Ways to support the project, as [(label, https address)]: read from the repo's own funding file, the one
+    GitHub's Sponsor button uses, so the page and the button always offer the same choices and a new one is added in
+    one place (#239). Only the simple forms are read (name, [name, name], and custom https addresses); a name or
+    address that looks odd is left out, and no file means no links."""
+    try:
+        with open(path or FUNDING, encoding="utf-8") as f:
+            lines = f.read(20000).splitlines()
+    except OSError:
+        return []
+    out = []
+    for line in lines:
+        key, sep, val = line.split("#", 1)[0].partition(":") if not line.lstrip().startswith("#") else ("", "", "")
+        key, val = key.strip(), val.strip()
+        if not sep or not val or line[:1].isspace():
+            continue
+        items = [v.strip().strip("'\"") for v in val.strip("[]").split(",") if v.strip().strip("'\"")]
+        if key in _FUND_SITES:
+            label, url = _FUND_SITES[key]
+            out += [(label, url.format(n)) for n in items if _FUND_NAME.fullmatch(n)]
+        elif key == "custom":
+            for u in items:
+                parts = urllib.parse.urlsplit(u)
+                if parts.scheme == "https" and parts.hostname and not parts.username and not re.search(r"[\s<>\"']", u):
+                    out.append((parts.hostname.removeprefix("www."), u))
+    return out[:6]
+
+
+def _support():
+    """One quiet line above the version: where to support the project, if the funding file names anywhere."""
+    links = support_links()
+    if not links:
+        return ""
+    return ('<p class="page-support">Support this project: ' + " · ".join(
+        f'<a href="{html.escape(u, quote=True)}" target="_blank" rel="noopener noreferrer">{html.escape(label)}</a>'
+        for label, u in links) + "</p>")
+
+
 def _foot():
     """The version, centered at the page's bottom: release, feature, bug and build, each a number (docs/RELEASING.md)."""
     return f'<footer class="page-foot" title="Release, feature, bug, and build">Build: {mr.VERSION_DOTTED}</footer>'
@@ -812,7 +859,7 @@ def page_html():
     return (PAGE.replace("<title>Model Router</title>", f"<title>Model Router · {label}</title>")
                 .replace('aria-label="Model Router: home"', f'aria-label="Model Router {label}: home"')     # starts with the words on show
                 .replace("<h1>Model Router</h1></a>", f"<h1>Model Router</h1> {_badge()}</a>")
-                .replace('<div id="tip" role="tooltip" hidden></div>', f'{_foot()}<div id="tip" role="tooltip" hidden></div>'))
+                .replace('<div id="tip" role="tooltip" hidden></div>', f'{_support()}{_foot()}<div id="tip" role="tooltip" hidden></div>'))
 
 
 def login_html(msg=""):
@@ -2179,6 +2226,11 @@ body.boot #servers, body.boot main { visibility: hidden; }
 .where.hub { border-color: var(--accent-line); background: var(--accent-soft); color: var(--accent-text); }
 .page-foot { margin: 26px 0 22px; text-align: center; color: var(--faint);
   font: .72rem ui-monospace, SFMono-Regular, Consolas, monospace; }
+.page-support { margin: 26px 0 0; text-align: center; color: var(--faint); font-size: .8rem; }
+.page-support a { display: inline-block; padding: 12px 6px; color: var(--accent-text); text-decoration: none; }
+.page-support a:hover { text-decoration: underline; }
+.page-support a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 3px; }
+.page-support + .page-foot { margin-top: 0; }
 .views { display: flex; gap: 2px; padding: 3px; border: 1px solid var(--line); border-radius: 9px; background: var(--panel);
   min-width: 0; max-width: 100%; overflow-x: auto; scrollbar-width: none; }
 .views::-webkit-scrollbar { display: none; }

@@ -2269,6 +2269,8 @@ class Dashboard(unittest.TestCase):
         with mock.patch.object(bq, "strata_maintenance", lambda: False), mock.patch.object(bq, "gate_installed", lambda: True, create=True):
             self.assertEqual(bq.lemonade_plan([lonely], strata, turn_pol, now, idle_for=999, last={})["jobs"], ["a" * 12])
             self.assertIsNone(bq.lemonade_plan([dict(lonely, override=named["override"])], strata, turn_pol, now, idle_for=999, last={}))
+        self.assertIsNone(bq.lemonade_ready([dict(lonely, override=named["override"])], pol))   # the page doesn't promise it a turn
+        self.assertEqual(bq.lemonade_ready([lonely], pol)["count"], 1)
         text = bq.named_wait_text(named, pol)
         self.assertIn("X-GGUF, the model its sender named, on Lemonade, which runs only while Strata has no model", text)
         self.assertIn("No other model answers it", text)
