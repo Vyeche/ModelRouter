@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.5.2 (2026-12-19): one test no longer fails by chance
+
+### Fixed
+- **A check that failed for no reason of the change.** One test of the remote front door sent a request the door
+  turns down on its headers alone. On the checks' machine the test was sometimes still sending when the door
+  closed, and saw a broken connection in place of the answer. The test now sends only the headers. The front door
+  itself is unchanged.
+
 ## 0.5.1 (2026-12-19): a follow-up that can never run is refused at once
 
 ### Fixed

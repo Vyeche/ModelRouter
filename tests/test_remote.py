@@ -10,6 +10,7 @@ import threading
 import time
 import unittest
 import urllib.error
+import urllib.parse
 import urllib.request
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -75,6 +76,24 @@ class FrontDoor(unittest.TestCase):
         except urllib.error.HTTPError as e:
             return e.code, e.headers.get("Content-Type") or "", e.read().decode()
 
+    def status_for_headers(self, headers, token=PC_TOKEN):
+        """The status the front door answers a POST's headers with, sent with no body at all. The door turns some
+        requests down on their headers alone and closes. A client still sending its body then sees a broken
+        connection, not the answer (seen on the checks' machine, #260), so nothing but the headers is sent."""
+        import socket
+        u = urllib.parse.urlsplit(self.base)
+        lines = ["POST /mcp HTTP/1.1", f"Host: {u.hostname}:{u.port}", "Content-Type: application/json",
+                 "Authorization: Bearer " + token, *(f"{k}: {v}" for k, v in headers.items()), "", ""]
+        with socket.create_connection((u.hostname, u.port), timeout=20) as c:
+            c.sendall("\r\n".join(lines).encode())
+            got = b""
+            while b"\r\n" not in got:
+                more = c.recv(4096)
+                if not more:
+                    break
+                got += more
+        return int(got.split(b" ", 2)[1])
+
     def call(self, name, args, token=PC_TOKEN):
         st, ctype, body = self.post({"jsonrpc": "2.0", "id": 7, "method": "tools/call",
                                      "params": {"name": name, "arguments": args}}, token)
@@ -138,8 +157,7 @@ class FrontDoor(unittest.TestCase):
         hub.reply(5, {"first": 1})
         hub.reply(5, {"second": 2})
         self.assertEqual(hub.answers, {5: {"first": 1}})
-        st, _, _ = self.post({"jsonrpc": "2.0", "id": 1, "method": "ping"}, headers={"Transfer-Encoding": "chunked"})
-        self.assertEqual(st, 400)
+        self.assertEqual(self.status_for_headers({"Transfer-Encoding": "chunked"}), 400)
 
     def test_log_names_are_cleaned(self):
         self.assertEqual(fd._safe("tools/call\nFAKE 200"), "tools/callFAKE200")
