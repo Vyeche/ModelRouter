@@ -343,8 +343,10 @@ So the next model can take the work on:
   can do it, and it can run on any server. It can be submitted while the earlier job is still waiting. It waits
   until that job is done and its note is written, then runs with the note, the earlier task and the earlier
   answer (trimmed to about 8,000 characters, start and end) put before its own prompt. It is matched to a model by
-  its own prompt, so a Strata job can be followed up on Lemonade or (with `cloud_ok`) NVIDIA. Each follow-up adds
-  a step to the chain. If the earlier job fails, expires or is cancelled, the follow-up fails and says why.
+  its own prompt, so a Strata job can be followed up on the Ollama box, an added server or (with `cloud_ok`)
+  NVIDIA. One limit: Strata and Lemonade share this PC's graphics card, so a chain keeps to whichever of the two
+  it used first. A follow-up that fits only the other one, with no other server that could take it, is refused
+  when it is sent, and the reply says to send it as a job of its own. Each follow-up adds a step to the chain. If the earlier job fails, expires or is cancelled, the follow-up fails and says why.
 - **Files carry over.** A follow-up that names no files gets the earlier job's files again (those that still
   exist); one that names its own gets only those. Either way the model is told which files it has, and told not
   to guess at ones it doesn't. Files are read when a job runs, not when it is submitted.
@@ -832,7 +834,7 @@ In the repo: [docs/REMOTE.md](docs/REMOTE.md) (using the queue from other machin
 and [docs/HUB-SETUP.md](docs/HUB-SETUP.md) (setting the hub up on a home server).
 
 ## Tests
-`python3 -W ignore -I -m unittest discover -s tests` (558 tests). They never touch real servers or files in the home
+`python3 -W ignore -I -m unittest discover -s tests` (559 tests). They never touch real servers or files in the home
 folder: `MODEL_ROUTER_CONFIG` points at an empty file, and the lab is a small test lab.
 - `test_router.py` (26): scoring, denylist, context limits, thinking variants, switch target, task guessing, and a check that the router itself never runs commands.
 - `test_batch.py` story (1 ordered end-to-end story with a fake Strata, a fake Lemonade and a fake omp): runs on Strata; refuses a review; waits for the right model while Lemonade is loaded and runs an unplaced job on Lemonade by exact name with thinking off; a guard 503 sends a job back to waiting; cancel; thinking on where the good score needs it; cloud only with `cloud_ok`, skipping a 410 model and remembering it; images never to the cloud; `@` neutralised for omp; bad ids; the per-caller limit; the MCP server.

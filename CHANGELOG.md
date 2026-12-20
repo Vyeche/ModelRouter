@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.5.1 (2026-12-19): a follow-up that can never run is refused at once
+
+### Fixed
+- **A follow-up no longer waits 12 hours for nothing.** A chain keeps to whichever of Strata and Lemonade it used
+  first. A follow-up that fits only the other one, with no other server that could take it, used to wait until it
+  expired. It is now refused when it is sent, and the reply says why and what to do: send it as a job of its own.
+  The rule itself is unchanged.
+
 ## 0.5.0 (2026-12-19): a named model is the only one that answers, and you can ask about it first
 
 ### Added

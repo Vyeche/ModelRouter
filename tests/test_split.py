@@ -327,6 +327,34 @@ class SplitJobs(unittest.TestCase):
         started, _ = self.one_pass()
         self.assertEqual(self.lane(started, 2), "nvidia")
 
+    def test_a_follow_up_that_can_never_run_is_refused_when_sent(self):
+        """A follow-up whose chain ran on Lemonade but which fits only Strata (or the reverse) waited 12 hours and
+        expired (#227). The rule stays; the sender hears at once, with what to do."""
+        bq, first = self.bq, f"{1:012x}"
+        pol = {"models": {"iq3s": {"server": "strata"}, "lem": {"server": "lemonade"}, "box": {"server": "ollama"}}}
+        self.waiting(1, status="done", finished=time.time(), chain=first, ran_on={"server": "lemonade", "model": "gemma"})
+        step = {"id": f"{2:012x}", "chain": first, "continue_from": first, "task": "reasoning", "fits": {"iq3s": False}}
+        why = bq.chain_crossed(step, pol, False)
+        self.assertIn("an earlier step of this chain ran on Lemonade, and this step fits only Strata", why)
+        self.assertIn("without continue_from", why)
+        ok = lambda **kw: bq.chain_crossed(dict(step, **kw), pol, kw.pop("_other", False))
+        self.assertEqual(bq.chain_crossed(step, pol, True), "")                       # the cloud or an added server could
+        self.assertEqual(ok(fits={"lem": False}), "")                                # it fits the same server
+        self.assertEqual(ok(fallback={"lem": False}), "")                            # ...or falls back to it
+        self.assertEqual(ok(fits={"iq3s": False, "box": False}), "")                 # the Ollama box could
+        self.assertEqual(ok(fits=None), "")                                          # whichever is loaded takes it
+        self.assertEqual(ok(fits={}, no_scores=True), "")
+        self.assertEqual(ok(chain=None), "")                                         # a job of its own
+        self.assertEqual(ok(split_of="x" * 12), "")                                  # a split job's part
+        self.assertIn("fits only Strata", ok(fits=None, tools="web"))                # a tools job runs on Strata only
+        named = {"model": "iq3s", "where": "strata", "by": "its sender"}
+        self.assertIn("fits only Strata", ok(fallback={"lem": False}, override=named))   # a named model has no fallback
+        bq.update(first, ran_on={"server": "strata", "model": "q"})
+        self.assertEqual(ok(), "")
+        self.assertIn("ran on Strata, and this step fits only Lemonade", ok(fits={"lem": False}))
+        bq.update(first, ran_on={"server": "ollama", "model": "g"})                  # the chain used neither: no rule yet
+        self.assertEqual(ok(), "")
+
     def test_a_step_held_by_that_rule_says_so(self):
         bq, first = self.bq, f"{1:012x}"
         self.waiting(1, status="done", finished=time.time(), chain=first, ran_on={"server": "lemonade", "model": "gemma"})

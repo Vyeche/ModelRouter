@@ -2452,6 +2452,11 @@ def submit(prompt, who, think=False, yesno=False, files=(), images=(), max_token
                    error=first + (f" ({ctx} tokens)" if ctx else "") + "; " + stuck)
         save(job)
         return job
+    crossed = chain_crossed(job, policy, cloud or provider_could_take(job, provs, qs["spare"]))
+    if crossed:
+        job.update(status="refused", finished=time.time(), error=crossed)
+        save(job)
+        return job
     if _check_of:
         job.update(combine="check", other_than=_check_of)
     if _parts:
@@ -2688,6 +2693,32 @@ def chain_pc(job, jobs=None):
             if server in PC_SERVERS:
                 return server
     return None
+
+
+def chain_crossed(job, policy, other_way, jobs=None):
+    """For a follow-up being sent: why it can never run, when an earlier step of its chain ran on one of Strata and
+    Lemonade and this step fits only the other, or "". Such a step used to wait its 12 hours and expire (#227); the
+    rule itself stays (chain_pc), so the sender is told at once what to do instead. other_way: the cloud or an
+    added server could take it, as could the Ollama box if it fits a model there: then it is not stuck.
+    Not for a split job's parts, nor a job with no scores to choose by (any loaded model takes that)."""
+    if not job.get("chain") or job.get("split_of") or other_way or any_model(job):
+        return ""
+    fits = job.get("fits")
+    if job.get("tools"):
+        can = {"strata"}                       # a tools job runs on Strata only
+    elif fits is None:
+        return ""                              # a kind of job it couldn't tell: whichever is loaded takes it
+    else:
+        keys = [*fits, *([] if named_local(job) else (job.get("fallback") or {}))]
+        can = {(policy["models"].get(k) or {}).get("server") for k in keys}
+    used = chain_pc(job, jobs)
+    if not used or used in can or "ollama" in can or not can & set(PC_SERVERS):
+        return ""
+    other = next(s for s in PC_SERVERS if s != used)
+    return (f"not run: an earlier step of this chain ran on {used.capitalize()}, and this step fits only "
+            f"{other.capitalize()}. A chain never uses both (they share this PC's graphics card), so it would wait "
+            "and never start. Send it again as a job of its own, without continue_from, with what it needs from "
+            "the earlier answer in its prompt.")
 
 
 def chain_note(job, jobs, state, policy):
