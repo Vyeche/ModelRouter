@@ -1,9 +1,9 @@
 """Version information for ModelRouter."""
 
 RELEASE = 0
-FEATURE = 12
+FEATURE = 13
 BUG = 0
-BUILD = 31
+BUILD = 32
 
 
 def _check_non_negative_int(name, value):
