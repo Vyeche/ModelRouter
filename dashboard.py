@@ -3056,7 +3056,7 @@ function button(label, id, action, opts) {
 // ---------------------------------------------------------------- per-job model override
 function localStatus(e) {      // [rank, tag] for the picker: can it run now?
   if (e.model === data.loaded_key || ((data.nas || {}).keys || []).includes(e.model)) return [0, "loaded now"];
-  return e.server === "lemonade" ? [1, "Lemonade turn"] : [2, "not loaded"];
+  return e.server === "lemonade" ? [1, "when Strata is off"] : [2, "not loaded"];
 }
 const modelPick = {};      // job id -> {model, cloud}: what's chosen in an open job, kept across the 4 s refresh
 const REASON_NAME = {correct: "correct", partly: "partly right", wrong: "wrong", made_things_up: "made things up",
@@ -3104,7 +3104,7 @@ function markBox(j) {
 function modelChoice(j) {
   const open = OPEN.has(j.status), cur = (j.override || {}).model || "";
   const p = modelPick[j.id] || (modelPick[j.id] = {model: cur, cloud: false});
-  // Loaded models first (they can run now), then Lemonade ones (a Lemonade turn loads them), then the rest.
+  // Loaded models first (they can run now), then Lemonade ones (the queue loads them once Strata has no model), then the rest.
   const locals = ((data.local_chains || {}).default || []).filter(e => e.server !== "provider" && !(j.task === "review") && (!j.tools_job || e.server === "strata"))
     .map((e, i) => ({e, i, s: localStatus(e)})).sort((a, b) => a.s[0] - b.s[0] || a.i - b.i).map(x => Object.assign({}, x.e, {tag: x.s[1]}));
   const clouds = (j.tools_job || j.has_images) ? [] : (data.cloud_known || []);
@@ -3125,8 +3125,8 @@ function modelChoice(j) {
       ...provs.map(o => el("option", {value: o.value, text: o.m + " · " + o.name, selected: p.model === o.value ? "" : null}))) : null);
   const needCloud = isCloud(p.model) && !j.cloud_ok, picked = locals.find(e => e.model === p.model);
   const waitNote = picked && picked.tag !== "loaded now" && p.model !== cur ? el("p", {class: "note",
-    text: picked.server === "lemonade" ? "Not loaded now: the job waits for a Lemonade turn to load it."
-      : "Not loaded now: the job waits until that model is loaded (the queue never swaps models)."}) : null;
+    text: picked.server === "lemonade" ? "Not loaded now: the job waits until Strata has no model, then the queue loads this one on Lemonade. No other model answers it meanwhile."
+      : "Not loaded now: the job waits until that model is loaded (the queue never swaps models). No other model answers it meanwhile."}) : null;
   const go = el("button", {class: "btn primary", type: "button", "data-k": "model-go:" + j.id,
       disabled: (p.model === cur && open) || (needCloud && !p.cloud) ? "" : null,
       text: open ? (j.status === "running" ? "Use for the next try" : "Use this model") : "Run again with it",

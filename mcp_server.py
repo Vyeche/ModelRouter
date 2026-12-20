@@ -97,7 +97,9 @@ def tool_advise(args):
     if task not in mr.TASKS:
         raise ValueError(f"task must be one of: {', '.join(mr.TASKS)}")
     think = args.get("think")
-    res = mr.advise(task, args.get("context_tokens"), thinking=None if think is None else bool(think))
+    want = str(args.get("model") or "").strip() or None
+    hub = os.environ.get("MODEL_ROUTER_HUB", "").strip().lower() == "on"     # the hub doesn't know what a machine has loaded
+    res = mr.advise(task, args.get("context_tokens"), thinking=None if think is None else bool(think), want=want, here=not hub)
     mr.log_decision(res, caller=who())
     maint = bq.maint_text()                 # advice about switching would be followed by hand: say it's resting
     return mr.render(res) + ("\n" + maint + ": don't switch or load a model on this PC now." if maint else "")
@@ -177,11 +179,16 @@ TOOLS = [
     {"name": "advise",
      "description": ("Which local model (Strata or Lemonade) suits a kind of task, from AI Model Lab's scores: the "
                      "best model, whether the loaded one is good enough, and what a switch would cost. Advice only: "
-                     "it never switches. Code review is always refused (local models are weak at it)."),
+                     "it never switches. Code review is always refused (local models are weak at it). Before "
+                     "you name a model on submit, pass it here as model: the reply says whether it can run now, "
+                     "what is loaded instead and how the two score, and what the lab measured each one strong and "
+                     "weak at."),
      "inputSchema": {"type": "object", "properties": {
          "task": {"type": "string", "enum": list(mr.TASKS), "description": "The kind of job."},
          "context_tokens": {"type": "integer", "minimum": 1, "description": "Prompt size in tokens, if large."},
-         "think": {"type": "boolean", "description": "Whether the job would run with thinking on."}},
+         "think": {"type": "boolean", "description": "Whether the job would run with thinking on."},
+         "model": {"type": "string", "maxLength": 200,
+                   "description": "A model you are thinking of naming on submit: get the facts about it first."}},
          "required": ["task"], "additionalProperties": False},
      "fn": tool_advise},
     {"name": "submit",
@@ -198,8 +205,10 @@ TOOLS = [
                      "any server, by any caller), submit a new job with continue_from set to that job's id. "
                      "With tools set, the model may call one group of read-only tools while it works (web: "
                      "search through SearXNG). Such jobs run on Strata only, and never "
-                     "change anything. To ask for one model, set model; the person at the dashboard can still "
-                     "change it, and result says so."),
+                     "change anything. To ask for one model, set model: only that model takes the job, and it "
+                     "waits for it (up to 12 hours; a Lemonade model runs only while Strata has no model). Ask "
+                     "advise with that model first. The person at the dashboard can still change it, and result "
+                     "says so."),
      "inputSchema": {"type": "object", "properties": {
          "prompt": {"type": "string", "description": "The job, fully self-contained (the model can't see your context)."},
          "description": {"type": "string", "maxLength": 140,

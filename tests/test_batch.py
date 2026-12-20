@@ -2237,6 +2237,45 @@ class Dashboard(unittest.TestCase):
             else:
                 os.environ["MODEL_ROUTER_BATCH_DIR"] = old_dir
 
+    def test_a_named_local_model_is_the_only_one_that_answers(self):
+        """A job that named a Lemonade model was answered by the Ollama box within seconds: the name read as a
+        choice that was ignored (#262). Named, it waits for that model on every lane; un-named, as before."""
+        import batch_queue as bq
+        pol = {"models": {"iq3s": {"server": "strata", "health_ids": ["strata-a"]},
+                          "lemonade-x": {"server": "lemonade", "health_ids": ["X-GGUF"]},
+                          "box": {"server": "ollama", "health_ids": ["gemma:4b"]}}}
+        now = time.time()
+        free = {"id": "a" * 12, "status": "waiting", "created": now - 3600, "who": "t", "task": "chat", "context": 10,
+                "fits": {"lemonade-x": False}, "fallback": {"iq3s": False, "box": False}, "guessed_chat": True, "cloud_ok": True}
+        named = dict(free, override={"model": "lemonade-x", "where": "lemonade", "by": "its sender"})
+        strata = {"server": "strata", "model_id": "strata-a"}
+        lemon = {"server": "lemonade", "model_id": "X-GGUF"}
+        p = {"id": "lm", "name": "Desk", "on": True, "kind": "local", "models": ["m"], "base_url": "http://192.168.1.60:1234/v1"}
+        self.assertFalse(bq.named_local(free))
+        self.assertTrue(bq.named_local(named))
+        self.assertEqual(bq.runnable_here(free, strata, pol, fallback=True)[:2], ("strata", "strata-a"))
+        self.assertIsNone(bq.runnable_here(named, strata, pol, fallback=True))             # Strata doesn't answer for it
+        self.assertEqual(bq.runnable_here(named, lemon, pol, fallback=True)[:2], ("lemonade", "X-GGUF"))   # its model does
+        self.assertEqual(bq.runnable_on_ollama(free, ["gemma:4b"], pol, fallback=True), "gemma:4b")
+        self.assertIsNone(bq.runnable_on_ollama(named, ["gemma:4b"], pol, fallback=True))  # nor the Ollama box
+        self.assertEqual(bq.provider_for(free, [p], set(), now, False), ("lm", "m"))
+        self.assertIsNone(bq.provider_for(named, [p], set(), now, False))                  # nor an added server
+        self.assertTrue(bq.provider_could_take(free, [p]))
+        self.assertFalse(bq.provider_could_take(named, [p]))
+        # It never takes the PC from Strata for itself: no Lemonade turn is planned for it while Strata has a model.
+        turn_pol = dict(pol, lemonade_turns={"lonely_wait_s": 1, "batch_min": 1})
+        pol["models"]["iq3s"]["switch"] = "strata-model qwen"
+        lonely = dict(free, fallback=None, guessed_chat=False)
+        with mock.patch.object(bq, "strata_maintenance", lambda: False), mock.patch.object(bq, "gate_installed", lambda: True, create=True):
+            self.assertEqual(bq.lemonade_plan([lonely], strata, turn_pol, now, idle_for=999, last={})["jobs"], ["a" * 12])
+            self.assertIsNone(bq.lemonade_plan([dict(lonely, override=named["override"])], strata, turn_pol, now, idle_for=999, last={}))
+        text = bq.named_wait_text(named, pol)
+        self.assertIn("X-GGUF, the model its sender named, on Lemonade, which runs only while Strata has no model", text)
+        self.assertIn("No other model answers it", text)
+        self.assertIn("12 hours", text)
+        self.assertIn("once Strata has it loaded", bq.named_wait_text(
+            dict(free, override={"model": "iq3s", "where": "strata", "by": "the dashboard"}), pol))
+
     def test_per_job_model_override(self):
         import batch_queue as bq
         old_dir, old_lm, old_kc = os.environ.get("MODEL_ROUTER_BATCH_DIR"), bq.local_models, bq.known_cloud_models

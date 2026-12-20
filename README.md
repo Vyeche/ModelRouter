@@ -511,7 +511,7 @@ The GIF and all three screenshots use demo data.
   a cloud one) helps the queue like the Ollama box: it takes chat and code jobs when
   nothing local fits them, or when they have waited 1 minute without a start here (at once if it comes before this
   PC's models in the Chat, Code or Default local order, below). One job at a time per server, with the first of its
-  models switched on in that order (else the first in its list): the queue never asks it to load or switch a model. It never gets code
+  models switched on in that order (else the one it has loaded, where it says which, else the first in its list): the queue never asks it to load or switch a model. It never gets code
   reviews, tools jobs (or a job in a chain that used tools) or images. A server on this PC itself (127.0.0.1 or
   localhost) shares this PC's lane, so it runs only while that lane is free. Local only doesn't block it: it is on
   your own network. If it doesn't answer, the job goes back to waiting and only that server pauses for the job:
@@ -591,11 +591,16 @@ The GIF and all three screenshots use demo data.
   "(3 · 1 failed) Model Router". On this PC (localhost) a box at the bottom turns on a browser notification for failed
   jobs; it shows the job's description only. Browsers don't allow notifications on the plain-http tailnet address.
 - **Model for one job:** open a job to choose the model its next try uses, local or cloud, or "Automatic". A local
-  model still runs only once it is loaded (never a swap). A cloud model goes first, then the rest of the chain. If
+  model still runs only once it is loaded (never a swap), and a named local model is the only one that answers:
+  no other loaded model, added server or cloud model takes the job first. A named Lemonade model runs only while
+  Strata has no model (then the queue starts Lemonade and loads it); it never takes the PC from Strata. The job
+  stops waiting after 12 hours. "Automatic" brings every lane back. A cloud model goes first, then the rest of the chain. If
   the sender didn't allow the cloud, you have to tick "Allow the cloud" first. Local models are marked "loaded now",
-  "Lemonade turn" or "not loaded", loaded ones first. A finished job runs again with the
+  "when Strata is off" or "not loaded", loaded ones first. A finished job runs again with the
   model you pick. Reviews never run locally; tools jobs stay on Strata; jobs with images never go to the cloud.
-  A sender can ask for a model too (`model` in `submit`, `--model` on the command line), with the same rules; a
+  A sender can ask for a model too (`model` in `submit`, `--model` on the command line), with the same rules, and
+  can ask first: `advise` with `model` (or `--model`) says whether that model can run now, what is loaded instead
+  and how the two score for the job, and what the lab measured each one strong and weak at. A
   cloud model also needs its own `cloud_ok`. A refused model is refused before anything is queued, and `result`
   says when the dashboard changed the model or allowed the cloud.
 - **Notices:** a history of problems, with what to do: cloud models that need signing in, hit a usage or rate
@@ -727,7 +732,7 @@ for OpenCode `~/.config/opencode/AGENTS.md`. Every agent also needs the `model-r
 
 ```
 model-router status                                    what is loaded now
-model-router advise --task reasoning [--context N] [--think|--no-think] [--json]
+model-router advise --task reasoning [--context N] [--think|--no-think] [--model KEY] [--json]
 model-router batch rate <id> <1-10> [--reason …]       mark a finished job's answer
 model-router batch field-stats                         how each model did on real jobs (JSON)
 model-router hint --task vision [--think|--no-think]   one line, or nothing
@@ -827,7 +832,7 @@ In the repo: [docs/REMOTE.md](docs/REMOTE.md) (using the queue from other machin
 and [docs/HUB-SETUP.md](docs/HUB-SETUP.md) (setting the hub up on a home server).
 
 ## Tests
-`python3 -W ignore -I -m unittest discover -s tests` (556 tests). They never touch real servers or files in the home
+`python3 -W ignore -I -m unittest discover -s tests` (558 tests). They never touch real servers or files in the home
 folder: `MODEL_ROUTER_CONFIG` points at an empty file, and the lab is a small test lab.
 - `test_router.py` (26): scoring, denylist, context limits, thinking variants, switch target, task guessing, and a check that the router itself never runs commands.
 - `test_batch.py` story (1 ordered end-to-end story with a fake Strata, a fake Lemonade and a fake omp): runs on Strata; refuses a review; waits for the right model while Lemonade is loaded and runs an unplaced job on Lemonade by exact name with thinking off; a guard 503 sends a job back to waiting; cancel; thinking on where the good score needs it; cloud only with `cloud_ok`, skipping a 410 model and remembering it; images never to the cloud; `@` neutralised for omp; bad ids; the per-caller limit; the MCP server.
