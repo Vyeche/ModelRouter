@@ -34,6 +34,15 @@ def tabs(jobs=(), have=NONE, provs=(), nas=None, st=None, spare=True, **kw):
 
 
 class LastHour(unittest.TestCase):
+    def test_an_added_server_in_use_by_another_program_says_so(self):
+        busy = dict(LM, busy=True)
+        self.assertEqual(tabs(provs=[busy])["prov:lm"]["state"], "In use by another program")
+        self.assertEqual(tabs(provs=[dict(LM, busy=False)])["prov:lm"]["state"], "Ready")
+        self.assertEqual(tabs(provs=[dict(LM, busy=None)])["prov:lm"]["state"], "Ready")           # it doesn't say
+        ours = job("provider", 30, ran_on={"server": "provider", "provider": "lm"})
+        self.assertNotEqual(tabs([ours], provs=[busy])["prov:lm"]["state"], "In use by another program")   # that is us
+        self.assertEqual(tabs(provs=[busy], spare=False)["prov:lm"]["state"], "Takes no jobs: Spare servers is off")
+
     def test_which_tab_a_job_belongs_to(self):
         for server, tab in (("strata", "strata"), ("lemonade", "lemonade"), ("ollama", "ollama"), ("nvidia", "cloud"), ("codex", "cloud")):
             self.assertEqual(dashboard._lane_of({"ran_on": {"server": server}}), tab)

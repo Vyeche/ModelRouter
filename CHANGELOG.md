@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.9.0 (2026-12-20): a server in use by another program says so
+
+### Added
+- **"In use by another program" for added servers that count their own requests.** The Activity box and the top
+  bar only knew this queue's jobs, so a phone being tested by another program read "Ready". A server on this PC or
+  your network that publishes a Prometheus page with a "requests processing" number (OlliteRT and llama.cpp's
+  server do) is now asked every 15 seconds, with one read of `/metrics`. Only that number is kept. A server
+  without such a page shows as before. Jobs are still sent to it as before: one sent there waits its turn.
+
 ## 0.8.1 (2026-12-20)
 
 ### Fixed

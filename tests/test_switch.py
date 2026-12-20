@@ -111,11 +111,26 @@ class Plain(_Base):
             else self._send(404, {})
 
 
+class Phone(_Base):
+    """A server with a Prometheus page, as OlliteRT and llama.cpp's server have: one number says it is answering."""
+    page = ""
+
+    def do_GET(self):
+        if self.path != "/metrics":
+            return self._send(404, {})
+        b = type(self).page.encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "text/plain; version=0.0.4")
+        self.send_header("Content-Length", str(len(b)))
+        self.end_headers()
+        self.wfile.write(b)
+
+
 class SwitchWays(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.srvs = {}
-        for name, h in (("lms", LMStudio), ("llama", LlamaCpp), ("plain", Plain)):
+        for name, h in (("lms", LMStudio), ("llama", LlamaCpp), ("plain", Plain), ("phone", Phone)):
             srv = ThreadingHTTPServer(("127.0.0.1", 0), h)
             threading.Thread(target=srv.serve_forever, daemon=True).start()
             cls.srvs[name] = srv
@@ -136,6 +151,19 @@ class SwitchWays(unittest.TestCase):
 
     def p(self, name, **kw):
         return dict({"id": name, "base_url": f"http://127.0.0.1:{self.srvs[name].server_port}/v1"}, **kw)
+
+    def test_a_server_that_counts_its_own_requests_says_when_it_is_answering(self):
+        p = self.p("phone")
+        Phone.page = "# HELP ollitert_requests_processing Currently inferring\nollitert_requests_total 41\nollitert_requests_processing 1\n"
+        self.assertIs(prov.answering_now(p), True)                    # whoever sent the request
+        Phone.page = "llamacpp:requests_processing 0\nllamacpp:requests_deferred 3\n"
+        self.assertIs(prov.answering_now(p), False)
+        Phone.page = 'x_requests_processing{slot="0"} 0\nx_requests_processing{slot="1"} 2\n'
+        self.assertIs(prov.answering_now(p), True)
+        Phone.page = "ollitert_requests_total 41\n"
+        self.assertIsNone(prov.answering_now(p))                      # a page without that number says nothing
+        self.assertIsNone(prov.answering_now(self.p("plain")))        # no such page
+        self.assertIsNone(prov.answering_now({"id": "far", "base_url": "https://example.com/v1"}))   # never a cloud server
 
     def test_lm_studio_says_what_is_loaded_and_loads_and_unloads(self):
         LMStudio.loaded, LMStudio.calls = {"vision-model": ["vision-model"]}, []

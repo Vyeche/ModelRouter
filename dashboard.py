@@ -107,6 +107,7 @@ _pstat = {}            # provider id -> {"ok", "why", "models", "when", "ok_when
 #                        that answered, for the Servers page), kept in memory
 _pstat_lock = threading.Lock()
 PROVIDER_CHECK_S = 60
+PROVIDER_BUSY_S = 15           # a server that says whether it is answering is asked this often, to show it in time
 ASK_LOADED_S = 3600            # a server that doesn't say what it has loaded is asked again this much later
 
 
@@ -124,11 +125,14 @@ def _check_provider(p):
         loaded = prov.loaded_models(p)
         silent = now if loaded is None else 0         # False: it couldn't be asked just now, so ask again next time
         loaded = None if loaded is False else loaded
+    # In use by another program? Asked only of a server that answers; one without such a page says None each time.
+    busy = prov.answering_now(p) if ok and prov.kind_of(p["base_url"]) == "local" else None
     with _pstat_lock:
         if not _same_address(p):
             return                                    # changed meanwhile: this says nothing about the new one
         now = time.time()
         _pstat[p["id"]] = {"ok": ok, "why": why, "models": ids, "when": now, "loaded": loaded, "silent": silent,
+                           "busy": busy,
                            "ok_when": now if ok else (_pstat.get(p["id"]) or {}).get("ok_when")}
 
 
@@ -231,7 +235,7 @@ def provider_list():
     for p in full:
         with _pstat_lock:
             st = _pstat.get(p["id"])
-            stale = not st or now - st["when"] > PROVIDER_CHECK_S
+            stale = not st or now - st["when"] > (PROVIDER_BUSY_S if st.get("busy") is not None else PROVIDER_CHECK_S)
             if stale:
                 _pstat[p["id"]] = dict(st or {"ok": None, "why": "checking", "models": []}, when=now)
         if stale:
@@ -241,7 +245,8 @@ def provider_list():
         st = _pstat.get(p["id"]) or {}
         ctx = {m: v["ctx"] for m, v in ((known.get(p["id"]) or {}).get("models") or {}).items()
                if isinstance(v, dict) and isinstance(v.get("ctx"), int)}
-        out.append(dict(p, status=st.get("ok"), why=st.get("why") or "", found=st.get("models") or [], ctx=ctx))
+        out.append(dict(p, status=st.get("ok"), why=st.get("why") or "", found=st.get("models") or [], ctx=ctx,
+                        busy=st.get("busy")))       # True: answering someone now (its own count), None: it doesn't say
     return out
 
 
@@ -1100,6 +1105,7 @@ def activity(jobs, st, have, providers, nas, settings, gate=None, maint=None, cl
     cloud_out: why no cloud model can take a job now, or None."""
     now = now or time.time()
     ran, spare = {}, bool(settings.get("spare"))
+    ours = {(j.get("ran_on") or {}).get("provider") for j in jobs if j.get("status") == "running"}   # busy with our job
     for j in jobs:
         lane = _lane_of(j)
         if lane and j.get("started") and not j.get("external"):      # a guided run's review: kept here, run elsewhere
@@ -1134,6 +1140,7 @@ def activity(jobs, st, have, providers, nas, settings, gate=None, maint=None, cl
                      ("off", "Takes no jobs: Spare servers is off") if not spare else
                      pc if pc_off and on_pc(p) else
                      ("off", "No model chosen") if not p.get("models") else
+                     ("work", "In use by another program") if p.get("busy") and p.get("status") and p["id"] not in ours else
                      ("ready", "Ready") if p.get("status") or p.get("machine") else ("off", "Checking")))
     if cloud:
         tabs.append(("cloud", "Cloud", ("off", "Off: Local only is on") if settings.get("local_only") else
@@ -3037,15 +3044,16 @@ function provState(p) {
   const job = data.jobs.find(j => j.status === "running" && j.ran_on && j.ran_on.server === "provider" && j.ran_on.provider === p.id) || null;
   const spare = !!(data.settings && data.settings.spare), takes = !!(p.on && spare && p.kind === "local" && (p.models || []).length);
   return [job ? "working" : !p.on ? "switched off" : p.status === false ? "not answering" :
-    p.kind !== "local" ? "cloud, not used" : !spare ? "spare: off" : !takes ? "no model chosen" : "idle", job, takes];
+    p.kind !== "local" ? "cloud, not used" : !spare ? "spare: off" : !takes ? "no model chosen" :
+    p.busy ? "in use elsewhere" : "idle", job, takes];
 }
 function providersChip(ps) {
   // Many added servers: one chip, "Added servers · 1 working · 2 idle", each listed in its tip; it opens Settings.
   const states = ps.map(p => [p, ...provState(p)]), count = {};
   for (const [, st] of states) count[st] = (count[st] || 0) + 1;
-  const order = ["working", "idle", "not answering", "spare: off", "no model chosen", "cloud, not used", "switched off"];
+  const order = ["working", "in use elsewhere", "idle", "not answering", "spare: off", "no model chosen", "cloud, not used", "switched off"];
   const summary = order.filter(st => count[st]).map(st => count[st] + " " + st).join(" · ");
-  const cls = count.working ? "busy" : count.idle ? "free" : "down";
+  const cls = count.working || count["in use elsewhere"] ? "busy" : count.idle ? "free" : "down";
   return el("a", {class: "srv " + cls, href: "#settings", "data-k": "prov-chips",
       title: "Added servers (Settings page, Providers): " + states.map(([p, st, job]) => p.name + ": " + st + (job ? " (" + job.description + ")" : "")).join("; ") + "."},
     el("span", {class: "dot"}), "Added servers", el("span", {class: "sep"}), el("span", {class: "state", text: summary}));
@@ -3059,8 +3067,9 @@ function providerChip(p) {
     !(p.models || []).length ? " Choose a model for it under Settings, Providers." :
     " It takes " + (data.scores ? "chat and code" : "text") + " jobs, one at a time: at once when it comes before this PC's models in a local order (Settings), " +
     "else when this PC is busy or no local model fits. It never gets code reviews, tools jobs or images.";
-  return el("div", {class: "srv " + (job ? "busy" : !takes || p.status === false ? "down" : "free"), "data-k": "prov-chip:" + p.id,
+  return el("div", {class: "srv " + (job || state === "in use elsewhere" ? "busy" : !takes || p.status === false ? "down" : "free"), "data-k": "prov-chip:" + p.id,
       title: "Now: " + state + ". " + p.name + ": an added server (Settings page)." + what +
+        (state === "in use elsewhere" ? " Another program is using it now (its own count says so); a job sent there waits its turn." : "") +
         (job ? " Running now: " + job.description + "." : "") + (p.status === false && p.why ? " Last check: " + p.why + "." : "")},
     el("span", {class: "dot"}), p.name, el("span", {class: "sep"}), el("span", {class: "state", text: state}));
 }
@@ -3736,7 +3745,7 @@ function renderLane(l) {
     l.name + ": " + l.jobs + (l.jobs === 1 ? " job" : " jobs") + " in the last 60 minutes, busy " + secs(l.busy) + ". Each bar is one minute.");
   const item = (k, label) => el("li", {}, el("span", {class: "kd " + k}), label);
   addLegend(el("ul", {class: "legend"}, l.jobs ? item("k-batch", "batch job") : null, l.failed.length ? item("k-fail", "failed") : null,
-    q ? item("k-batch holds", "striped: still running") : null, el("li", {text: "Only this queue's jobs; other programs' use isn't known."})));
+    q ? item("k-batch holds", "striped: still running") : null, el("li", {text: "The chart shows only this queue's jobs. A server that reports its own use says so in its state above."})));
   $("gate-more").hidden = !l.recent.length; $("gate-h").textContent = "Recent jobs";
   if (!l.recent.length) return;
   $("gate-sum").textContent = "Recent: " + [...new Set(l.recent.map(r => shortWho(r.who)))].slice(0, 3).join(", ") + " · last " + ago(l.recent[0].ended);
