@@ -190,6 +190,24 @@ class ThePage(unittest.TestCase):
             {"strata": False, "lemonade": False, "ollama": False, "gate": False}, {"loaded": ["m"]})}
         self.assertNotIn("status", rows["ollama"])                 # not set up: the row says that instead
 
+    def test_the_hub_says_why_the_gpu_pc_offers_no_model_instead_of_check_failed(self):
+        def rows(hub):
+            with mock.patch.dict(os.environ, {"MODEL_ROUTER_HUB": "on"}):
+                return {r["id"]: r for r in dashboard.builtin_servers(None, None, hub["state"], hub)}
+        on = rows({"state": {"server": "strata", "model_id": "m", "lemonade": "not checked"}, "connected": True, "rest": ""})
+        self.assertIs(on["strata"]["status"], True)
+        for rest, word in (("maintenance", "In maintenance"), ("lane off", "Lane off"), ("no gate", "Not offered"),
+                           ("", "Not offered")):
+            got = rows({"state": {}, "connected": True, "rest": rest})
+            for which in ("strata", "lemonade"):
+                self.assertIsNone(got[which]["status"], rest)          # never "Check failed": nothing was checked
+                self.assertEqual(got[which]["word"], word)
+                self.assertTrue(got[which]["why"])
+        away = rows({"state": {}, "connected": False, "rest": ""})
+        self.assertEqual((away["strata"]["status"], away["strata"]["word"]), (None, "PC away"))
+        with mock.patch.dict(os.environ, {"MODEL_ROUTER_HUB": "on"}):
+            self.assertNotIn("status", {r["id"]: r for r in dashboard.builtin_servers()}["strata"])   # no state read
+
     def test_servers_other_machines_offer_count_as_spares_on_the_page(self):
         offer = [{"id": "lm@box", "name": "LM on box", "kind": "local", "on": True, "models": ["m"]},
                  {"id": "off@box", "name": "Off", "kind": "local", "on": False, "models": ["m"]}]

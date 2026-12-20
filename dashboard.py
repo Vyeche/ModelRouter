@@ -290,7 +290,29 @@ def _mark_pc_rows(rows, st):
     return rows
 
 
-def builtin_servers(have=None, nas=None, st=None):
+PC_RESTS = {"maintenance": ("In maintenance", "Strata is in maintenance on the GPU PC, so it offers the hub no model until that ends"),
+            "lane off": ("Lane off", "This PC's lane is switched off on the GPU PC, so it offers the hub no model"),
+            "no gate": ("Not offered", "strata-gate isn't installed on the GPU PC, so it offers neither server"),
+            "away": ("PC away", "the GPU PC isn't connected to the hub right now"),
+            "": ("Not offered", "the GPU PC offers the hub no model right now")}
+
+
+def _mark_hub_rows(rows, hub):
+    """On the hub, Strata's and Lemonade's rows when the GPU PC offers no model: say why, in a word. Not "Check
+    failed": the hub checks nothing there, and a PC in maintenance or away is nobody's fault."""
+    if hub is None:
+        return rows                   # no state read: no label
+    st = hub.get("state") or {}
+    if st.get("server"):
+        return _mark_pc_rows(rows, st)
+    word, why = PC_RESTS["away" if not hub.get("connected") else hub.get("rest") or ""]
+    for row in rows:
+        if row["id"] in ("strata", "lemonade"):
+            row.update(status=None, word=word, why=why)
+    return rows
+
+
+def builtin_servers(have=None, nas=None, st=None, hub=None):
     """The built-in local servers and their addresses, for the Providers list. have: set_up_here(); one that isn't set
     up stays in the list, as the place to give its address. nas: the Ollama box's last probe (nas_state), to show
     what that machine is doing, as the added servers show theirs. st: the PC's live state, for Strata's and
@@ -299,11 +321,12 @@ def builtin_servers(have=None, nas=None, st=None):
         return urllib.parse.urlsplit(u).netloc
     if hub_on():      # the hub never reaches Strata or Lemonade itself: the GPU PC dials in and reports them
         pc = "Reached through the GPU PC, which dials in and reports its state. Change its address on the PC's own dashboard."
-        return _mark_ollama_row(_mark_pc_rows(
+        return _mark_ollama_row(_mark_hub_rows(
             [{"id": "strata", "name": "Strata", "address": "on the GPU PC", "url": "", "edit": False, "note": pc},
              {"id": "lemonade", "name": "Lemonade", "address": "on the GPU PC", "url": "", "edit": False, "note": pc},
              {"id": "ollama", "name": "Ollama box", "address": host(mr.OLLAMA), "url": mr.OLLAMA,
-              "note": "Keeps one model loaded; the hub uses only that one", "edit": True}], st), nas)
+              "note": "Keeps one model loaded; the hub uses only that one", "edit": True}],
+            hub if hub is not None else {"state": st, "connected": True} if isinstance(st, dict) else None), nas)
     base = mr.strata_base()
     rows = [{"id": "strata", "name": "Strata", "address": host(base) if base else "not answering",
              "url": mr.config_str("strata_url") or (base or ""), "edit": True,
@@ -958,7 +981,7 @@ def hub_machine():
             if got and time.time() - got[0] < bq.MACHINE_LEASE_S:
                 rep = hl._clean_report(got[1])
     return {"machine": name or None, "connected": rep is not None, "busy": bool(rep and rep["gate_busy"]),
-            "state": (rep or {}).get("state") or {}}
+            "state": (rep or {}).get("state") or {}, "rest": (rep or {}).get("rest") or ""}
 
 
 LEMON_WORDS = {"not checked": "off", "idle": "no model", "down": "not running"}
@@ -1341,7 +1364,7 @@ def state():
         "providers": (provs := provider_list()),
         "offered": [p.get("name") or p["id"] for p in _safe(lambda: _offered(hub), []) if p.get("kind") == "local"
                     and p.get("on") and p.get("models")],
-        "builtins": builtin_servers(have, nas, st),
+        "builtins": builtin_servers(have, nas, st, hub),
         "strata": strata_detail() if not hub and st.get("server") in (None, "strata") else None,
         "detail": st.get("detail"),
         "gate": (turns := None if hub else gate_state()),

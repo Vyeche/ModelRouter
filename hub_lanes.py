@@ -51,6 +51,7 @@ REFUSED_PAUSE_S = 120      # a job the machine turned down waits this long befor
 # ...on that lane only: the Ollama box and added servers may still take it at once
 PAUSE_FIELD = {"strata": "pc_not_before", "lemonade": "pc_not_before", "nvidia": "cloud_not_before",
                "provider": "provider_not_before"}
+RESTS = ("maintenance", "lane off", "no gate")     # why a machine offers no model, in its own words (machine_report)
 DOWN = {"state": {}, "gate_busy": True, "mem": None, "last_turn": {}, "turns": False, "cloud_free": 0}
 
 
@@ -162,7 +163,8 @@ def _clean_report(r):
     lt = r.get("last_turn") if isinstance(r.get("last_turn"), dict) else {}
     ended = lt.get("ended")
     cf = r.get("cloud_free")
-    return {"state": state, "gate_busy": r.get("gate_busy") is not False, "mem": mem,
+    return {"state": state, "rest": r.get("rest") if r.get("rest") in RESTS else "",
+            "gate_busy": r.get("gate_busy") is not False, "mem": mem,
             "last_turn": {"ended": ended} if _num(ended) else {},
             "turns": r.get("turns") is True,         # the machine takes a Lemonade turn now (#156)
             "cloud_free": min(max(0, cf), bq.CLOUD_MAX) if isinstance(cf, int) and not isinstance(cf, bool) else 0,

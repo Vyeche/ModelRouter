@@ -281,12 +281,15 @@ def machine_report(runner):
     running here."""
     rep = ms.bq.LocalPC().report(True)
     own = ms.bq.queue_settings()
+    rest = ""                        # why no model is offered, so the hub's page can say so instead of "failed"
     if not own.get("pc") or ms.bq.strata_maintenance():   # lane off here, or Strata in maintenance: offer no model
         rep["state"] = {}
+        rest = "lane off" if not own.get("pc") else "maintenance"
     if rep.get("no_gate"):           # Strata and Lemonade are asked through strata-gate: without it, offer neither
         rep["state"] = {}
+        rest = "no gate"
     busy = ms.bq.cloud_slots_used(ms.bq.all_jobs()) + runner.running_on("nvidia")
-    return {"state": rep.get("state") or {}, "gate_busy": bool(rep.get("gate_busy")),
+    return {"state": rep.get("state") or {}, "rest": rest, "gate_busy": bool(rep.get("gate_busy")),
             "mem": list(rep["mem"]) if rep.get("mem") else None,
             "last_turn": {"ended": (rep.get("last_turn") or {}).get("ended")},
             "turns": hub_lanes_on() and not runner.turn_running() and not runner.running_on("pc-provider")

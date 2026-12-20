@@ -172,6 +172,9 @@ class HubLanes(unittest.TestCase):
         self.assertEqual(pc.receive({"attempt": a, "msg": {"update": good}}), "applied")
 
     def test_a_report_of_the_wrong_kind_is_cleaned(self):
+        self.assertEqual(hl._clean_report({"rest": "maintenance"})["rest"], "maintenance")
+        self.assertEqual(hl._clean_report({"rest": "<b>anything</b>"})["rest"], "")       # only the known words
+        self.assertEqual(hl._clean_report({})["rest"], "")                                # an older machine says nothing
         r = hl._clean_report({"mem": [10 ** 400, 1], "running": 5, "cloud_free": 10 ** 9, "last_turn": {"ended": "x"}})
         self.assertEqual((r["mem"], r["running"], r["cloud_free"], r["last_turn"]), (None, [], self.bq.CLOUD_MAX, {}))
 
@@ -294,7 +297,7 @@ class HubLanes(unittest.TestCase):
         rep = {"state": {"server": "strata", "model_id": "m", "evil": object.__name__}, "gate_busy": "no",
                "mem": ["x", 1], "last_turn": {"ended": "soon"}, "turns": "yes", "cloud_free": -3, "running": ["abc", 5]}
         r = hl.RemotePC(MACHINE, Link(lambda: rep)).report(True)
-        self.assertEqual(r, {"state": {"server": "strata", "model_id": "m"}, "gate_busy": True, "mem": None,
+        self.assertEqual(r, {"state": {"server": "strata", "model_id": "m"}, "rest": "", "gate_busy": True, "mem": None,
                              "last_turn": {}, "turns": False, "cloud_free": 0})
         self.assertTrue(hl.RemotePC(MACHINE, Link(lambda: dict(rep, turns=True))).report(True)["turns"])
 

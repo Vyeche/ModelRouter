@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.13.1 (2026-12-20)
+
+### Fixed
+- **The hub no longer says "Check failed" for Strata when nothing failed.** While Strata is in maintenance on the
+  GPU PC, its lane is switched off there, or the PC is away, the PC offers the hub no model. The hub's Servers list
+  read that as a failed check. It now says "In maintenance", "Lane off", "PC away" or "Not offered", with the
+  reason beside it. The PC needs this version too, to say which it is; an older PC shows as "Not offered".
+
 ## 0.13.0 (2026-12-20): more hooks
 
 ### Added
