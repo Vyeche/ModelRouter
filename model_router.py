@@ -868,6 +868,12 @@ NUDGE_HINTS = {
                 "needs as file_paths; keep the parts that need your browser, your checks or design judgment.",
     "code_agent": "Before starting this coding subagent, see whether the queue can write the first draft: submit the "
                   "task with the files it needs as file_paths.",
+    "small_sort": "Sorting, tagging or labelling text is a job a small model does well: submit the items with the "
+                  "list of labels to choose from, a few at a time, and check the answers.",
+    "small_extract": "Pulling fields out of text is a job a small model does well: submit the text as a file_path, name "
+                     "each field you want, keep each job short, and check the answers.",
+    "small_image": "A yes/no check of a picture is a job a small model does well: submit the picture as an image_path "
+                   "with one plain question, and check the answer.",
 }
 NUDGE_TAIL = ("Handing it over saves your tokens, so do it wherever you can: gathering the input with your own tools "
               "is fine, hand the writing or reading over. Use advise, submit, then result; keep working meanwhile, "
@@ -882,6 +888,22 @@ ASK_TEXT = ("Model Router check-in (the user asked for this every few requests):
             "the user one short question: should any part of it go to the Model Router queue as a batch job? Name the "
             "part you would send (for example a first draft, tests, or a summary of long output), or say that nothing "
             "fits. Then wait for their answer and follow it.")
+
+
+# Notices: lines the same hook adds that aren't reminders to hand work over. Each has its own tick on the Hooks page
+# (queue setting "remind_notes"), all off by default: (key, name, one line).
+NOTE_CHOICES = (
+    ("done", "A job has finished", "When a job sent from the chat's folder has finished and nobody collected it, the "
+     "agent is told once, before its next step, to collect it and rate it. Claude Code, Codex, oh-my-pi and OpenCode."),
+    ("start", "A chat starts", "One line at the start of a chat: what is loaded, whether the queue is busy, and what "
+     "the added servers can take. Claude Code and Codex."),
+    ("compact", "A long chat was summarised", "Right after the summary, one line lists the chat's jobs that are still "
+     "open or not collected, so their ids aren't lost. Claude Code and Codex."),
+)
+NOTE_KEYS = tuple(k for k, _n, _a in NOTE_CHOICES)
+NOTE_AGENTS = {"done": ("claude", "codex", "omp", "opencode"), "start": ("claude", "codex"), "compact": ("claude", "codex")}
+NOTE_CHECK_S = 20                 # a chat's jobs are read at most this often: hooks run before every tool call
+NOTE_DONE_DAYS = 2                # a finished job older than this is never announced
 
 
 def nudge_text(kind, detail="", free=None):
@@ -937,12 +959,22 @@ REMIND_TRIGGERS = (
      "Code, Codex, oh-my-pi and OpenCode.", False),
     ("code_agent", "Starting a coding subagent", "A helper agent sent to write or fix code. Without this ticked, it "
      "counts as any subagent.", False),
+    # Small jobs: each fires only while a server marked small model (or the Ollama box) is ready (SMALL_KINDS)
+    ("small_sort", "A message that asks to sort or tag", "Your message asks to sort, classify, tag or label things. "
+     "Claude Code, Codex, oh-my-pi and OpenCode.", False),
+    ("small_extract", "A message that asks to pull fields out of text", "Your message asks to extract names, dates, "
+     "numbers and the like, or to turn text into a table or JSON. Claude Code, Codex, oh-my-pi and OpenCode.", False),
+    ("small_image", "A message that asks a yes/no question about a picture", "Your message asks whether a picture, "
+     "photo or screenshot shows something. Claude Code, Codex, oh-my-pi and OpenCode.", False),
 )
 # The kind of job a loaded model must be good enough at, by the lab's scores. A commit message and a coding subagent
 # are code work too: the code score decides (the chat and agent checks favour faster or thinking models).
 REMIND_NEEDS = {"code_ask": "code", "code_new": "code", "test_new": "code", "code_change": "code", "test_run": "long",
                 "commit_msg": "code", "code_agent": "code"}
-REMIND_GROUP = {k: "coding" for k in REMIND_NEEDS}
+# Small jobs: work a small model does well. Each fires only while a server marked small model, or the Ollama box, is
+# ready to take jobs (small_ready): no score is asked for, the owner's tag is the word.
+SMALL_KINDS = ("small_sort", "small_extract", "small_image")
+REMIND_GROUP = dict({k: "coding" for k in REMIND_NEEDS}, **{k: "small" for k in SMALL_KINDS})
 REMIND_KEYS = tuple(t[0] for t in REMIND_TRIGGERS)
 REMIND_DEFAULT = tuple(t[0] for t in REMIND_TRIGGERS if t[3])
 REMIND_EVERYS = (60, 300, 900, 1800, 3600)       # the Settings page's choices for the time between reminders
@@ -991,6 +1023,20 @@ _CODING_ASK = re.compile(r"\b(?:polish pass|refactor\w*|clean ?up|implement\w*|a
                          r"function|endpoint|page|component|module|class|command|option|tests?)\b|write (?:the |some |"
                          r"unit |more )?tests?\b|fix (?:the |failing |broken )*tests?\b|build (?:a|an|the)\b|"
                          r"port (?:this|it|the)\b|migrate\b|scaffold\w*)", re.I)
+
+
+# Messages asking for work a small model does well (SMALL_KINDS)
+_SORT_ASK = re.compile(r"\b(?:classif(?:y|ies|ied|ication)|categori[sz]e|triage|(?:tag|label|sort|group|bucket) "
+                       r"(?:these|those|them|each|every|all|the|my)\b|which (?:category|label|bucket|group)\b|"
+                       r"sort \w+(?: \w+)? into\b)", re.I)
+_EXTRACT_ASK = re.compile(r"\b(?:extract(?:ing)? (?!(?:a|an|the|this|that|it)? ?(?:function|method|class|component|module|"
+                          r"helper|variable|constant|interface|hook)\b)|pull(?:ing)? (?:out )?(?:all |the |every |each )*"
+                          r"(?:\w+ )?(?:fields?|names?|dates?|numbers?|e-?mails?|addresses|values?|amounts?|totals?|"
+                          r"prices?|links?|urls?|ids?)\b|(?:in|into|to|as) (?:a |an )?(?:json|csv|table)\b)", re.I)
+_PICTURE = r"(?:image|picture|photo|screen ?shot|scan)s?"
+_IMAGE_ASK = re.compile(r"\b(?:does|do|is|are|can you see|check (?:if|whether|that)|whether|confirm|verify)\b"
+                        r"[^.?!\n]{0,80}\b" + _PICTURE + r"\b|\b" + _PICTURE + r"\b[^.!\n]{0,80}\b(?:show|shows|"
+                        r"contain|contains|include|includes|have|has)\b[^.!\n]{0,80}\?", re.I)
 
 
 def _tool_call(event):
@@ -1096,12 +1142,13 @@ def nudge_detail(event):
 def nudge_kinds(event):
     """Every one of REMIND_TRIGGERS a hook event looks like, most specific first, so a trigger that is switched off
     never hides one that is on (`git add -A && pytest` is both getting ready to commit and a test run). Most are tool
-    calls; "prompt" and "code_ask" are a message the person sent (UserPromptSubmit)."""
+    calls; "prompt", "code_ask" and the small-job ones are a message the person sent (UserPromptSubmit)."""
     if isinstance(event, dict) and event.get("hook_event_name") == "UserPromptSubmit":
         p = event.get("prompt")
         if not _from_person(p):
             return []
-        return [k for k, rx in (("prompt", _SIDE_ASK), ("code_ask", _CODING_ASK)) if rx.search(p)]
+        return [k for k, rx in (("small_image", _IMAGE_ASK), ("small_extract", _EXTRACT_ASK), ("small_sort", _SORT_ASK),
+                                ("prompt", _SIDE_ASK), ("code_ask", _CODING_ASK)) if rx.search(p)]
     name, args = _tool_call(event)
     if not name:
         return []
@@ -1186,6 +1233,17 @@ def loaded_good(task, state=None):
         return False
 
 
+def small_ready(nas=None):
+    """True when a server marked small model, or the Ollama box, could take a job now (batch_queue.small_ready).
+    False when that can't be read."""
+    try:
+        sys.path.insert(0, HERE)
+        import batch_queue
+        return bool(batch_queue.small_ready(nas=nas))
+    except Exception:
+        return False
+
+
 def remind_settings():
     """(triggers on, agents reminded, seconds between reminders) as set on the Settings page. Read only once a
     tool call looks like a side job, so most hook calls never open the queue's settings. Defaults if unreadable."""
@@ -1234,7 +1292,7 @@ def _nudge_state(state_dir):
     except (OSError, ValueError):
         st = {}
     st = st if isinstance(st, dict) else {}
-    for k in ("seen", "pending", "asked"):
+    for k in ("seen", "pending", "asked", "notes"):
         st[k] = st[k] if isinstance(st.get(k), dict) else {}
     return st
 
@@ -1244,6 +1302,8 @@ def _save_nudge_state(state_dir, st, now):
     st["pending"] = {k: v for k, v in st["pending"].items() if isinstance(v, dict)
                      and isinstance(v.get("t"), (int, float)) and now - v["t"] < 3600}
     st["asked"] = {k: v for k, v in st.get("asked", {}).items() if isinstance(v, dict)
+                   and isinstance(v.get("t"), (int, float)) and now - v["t"] < 7 * 86400}
+    st["notes"] = {k: v for k, v in st.get("notes", {}).items() if isinstance(v, dict)
                    and isinstance(v.get("t"), (int, float)) and now - v["t"] < 7 * 86400}
     sp = os.path.join(state_dir, "nudge-state.json")
     with open(sp + ".tmp", "w") as f:
@@ -1306,8 +1366,12 @@ def nudge(event, now=None, every=None, state_dir=None, defer=False, agent=None):
     if isinstance(last, (int, float)) and now - last < every:
         return None                                 # reminded lately: no need to ask the model servers anything
     good = {}
-    kind = next((k for k in kinds if k not in REMIND_NEEDS
-                 or good.setdefault(REMIND_NEEDS[k], loaded_good(REMIND_NEEDS[k]))), None)
+
+    def ready(k):
+        if k in SMALL_KINDS:
+            return good.setdefault("small", small_ready())
+        return k not in REMIND_NEEDS or good.setdefault(REMIND_NEEDS[k], loaded_good(REMIND_NEEDS[k]))
+    kind = next((k for k in kinds if ready(k)), None)
     if kind is None:
         return None                                 # no loaded model is good at it now: stay quiet
     with _nudge_lock(state_dir):
@@ -1366,6 +1430,148 @@ def check_in(event, now=None, state_dir=None, agent="claude"):
     return ASK_TEXT
 
 
+def _quiet(f):
+    try:
+        return f()
+    except Exception:
+        return None
+
+
+def notes_on():
+    """The notices ticked on the Hooks page, in the page's order. Read straight from the queue's settings file: the
+    hook runs before every tool call, and while none is ticked (the default) it must not load the queue's code."""
+    try:
+        d = os.environ.get("MODEL_ROUTER_BATCH_DIR") or os.path.expanduser("~/.local/state/model-router/batch")
+        with open(os.path.join(d, "settings.json")) as f:
+            v = json.load(f).get("remind_notes")
+    except (OSError, ValueError, AttributeError):
+        return ()
+    return tuple(k for k in NOTE_KEYS if isinstance(v, list) and k in v)
+
+
+def _note_jobs(who):
+    """The jobs a chat in this folder sent: the queue ties a job to its sender only by `who` (the folder's name, or
+    MODEL_ROUTER_WHO), never to one chat. The queue's own helper jobs (a split's parts, a combined job's first draft)
+    are left out: their sender collects only the job that joins them."""
+    if not who or who == "?":
+        return []
+    sys.path.insert(0, HERE)
+    import batch_queue
+    return sorted((j for j in batch_queue.all_jobs() if j.get("who") == who and j.get("split") != "part"
+                   and j.get("combine") != "draft" and not j.get("external")),
+                  key=lambda j: (j.get("created") or 0, j["id"]))
+
+
+def _collected():
+    sys.path.insert(0, HERE)
+    import batch_queue
+    return batch_queue.collected_ids()
+
+
+def _uncollected(job, since, now, got=()):
+    """A finished job nobody has collected or marked: done, failed or expired (a cancelled one was stopped on
+    purpose), sent since `since`, and not older than NOTE_DONE_DAYS. got: the ids already collected."""
+    return (job.get("status") in ("done", "failed", "expired") and job.get("id") not in got and not job.get("rating")
+            and (job.get("created") or 0) >= since and now - (job.get("finished") or now) < NOTE_DONE_DAYS * 86400)
+
+
+def _note_session(st, session, now):
+    """A chat's own notes in the state: when the hook first saw it ("first": jobs sent before that belong to an
+    earlier chat), when its jobs were last read, and the jobs it has been told about."""
+    n = st["notes"].get(session)
+    if not isinstance(n, dict) or not isinstance(n.get("first"), (int, float)):
+        n = {"first": now, "checked": now, "told": []}
+    n["t"] = now
+    n["told"] = [x for x in n.get("told") or [] if isinstance(x, str)][-200:]
+    st["notes"][session] = n
+    return n
+
+
+def _ids(jobs):
+    return ", ".join(j["id"] for j in jobs)
+
+
+def done_note(event, agent="claude", now=None, state_dir=None):
+    """One line when jobs sent from this chat's folder have finished and nobody collected them, else None. Each chat
+    is told once per job, and only about jobs sent since the hook first saw the chat. Comes with a tool call or the
+    person's message; a chat's jobs are read at most every NOTE_CHECK_S seconds."""
+    if not isinstance(event, dict) or agent not in NOTE_AGENTS["done"] or "done" not in notes_on():
+        return None
+    if not (_tool_call(event)[0] or event.get("hook_event_name") == "UserPromptSubmit"):
+        return None
+    if agent not in remind_settings()[1]:
+        return None
+    now = time.time() if now is None else now
+    state_dir = state_dir or os.path.dirname(LOG)
+    os.makedirs(state_dir, exist_ok=True)
+    session, who = _session(event), _nudge_who(event)
+    with _nudge_lock(state_dir):
+        st = _nudge_state(state_dir)
+        new = session not in st["notes"]
+        n = _note_session(st, session, now)
+        if new or now - (n.get("checked") or 0) < NOTE_CHECK_S:
+            if new:
+                _save_nudge_state(state_dir, st, now)      # remember when the chat was first seen
+            return None
+        n["checked"] = now
+        got = _collected()
+        fresh = [j for j in _note_jobs(who) if _uncollected(j, n["first"], now, got) and j["id"] not in n["told"]][:10]
+        n["told"] += [j["id"] for j in fresh]
+        _save_nudge_state(state_dir, st, now)
+    if not fresh:
+        return None
+    _record_nudge(state_dir, now, who, "done", agent)
+    one = len(fresh) == 1
+    return (f"Model Router: {'job' if one else 'jobs'} {_ids(fresh)}, sent from this folder ({who}), "
+            f"{'has' if one else 'have'} finished. Collect {'it' if one else 'each'} with result, check the answer "
+            f"and rate it. If another chat in this folder sent {'it' if one else 'them'}, leave "
+            f"{'it' if one else 'them'} to that chat.")
+
+
+def start_note(event, agent="claude", now=None, state_dir=None):
+    """What a SessionStart hook adds, or None. After a summary (source "compact", the "compact" notice): the chat's
+    jobs that are still open or not collected, so their ids outlast the summary. At any other start (the "start"
+    notice): one line of what the queue can take now."""
+    if not isinstance(event, dict) or event.get("hook_event_name") != "SessionStart":
+        return None
+    on = notes_on()
+    compact = event.get("source") == "compact"
+    key = "compact" if compact else "start"
+    if key not in on or agent not in NOTE_AGENTS[key] or agent not in remind_settings()[1]:
+        return None
+    now = time.time() if now is None else now
+    state_dir = state_dir or os.path.dirname(LOG)
+    os.makedirs(state_dir, exist_ok=True)
+    session, who = _session(event), _nudge_who(event)
+    with _nudge_lock(state_dir):
+        st = _nudge_state(state_dir)
+        new = session not in st["notes"]
+        n = _note_session(st, session, now)
+        # A chat the hook never saw before its summary (the notice was ticked mid-chat): go by the last 12 hours.
+        first = now - 12 * 3600 if new and compact else n["first"]
+        _save_nudge_state(state_dir, st, now)
+    if not compact:
+        sys.path.insert(0, HERE)
+        import batch_queue
+        line = batch_queue.start_text(live_state(timeout=0.7))
+        if line:
+            _record_nudge(state_dir, now, who, "start", agent)
+        return line or None
+    mine = [j for j in _note_jobs(who) if (j.get("created") or 0) >= first]
+    open_ = [j for j in mine if j.get("status") in ("waiting", "running")][-15:]
+    got = _collected()
+    left = [j for j in mine if _uncollected(j, first, now, got)][-15:]
+    if not open_ and not left:
+        return None
+    _record_nudge(state_dir, now, who, "compact", agent)
+    return ("Model Router: this chat was just summarised. Queue jobs sent from this folder ("
+            + who + ") since the chat began: "
+            + "; ".join(x for x in (f"waiting or running: {_ids(open_)}" if open_ else "",
+                                    f"finished and not collected: {_ids(left)}" if left else "") if x)
+            + ". Collect each with result when it is done, check the answer and rate it. Jobs are matched by folder, "
+            "so leave any that another chat here sent.")
+
+
 def nudge_output(event, agent="claude", now=None, state_dir=None, every=None):
     """What the `nudge` command prints for each agent, or None to print nothing (the tool always goes ahead).
     claude, codex: PreToolUse JSON with additionalContext. omp, opencode: the plain line (our extension adds it to
@@ -1394,19 +1600,25 @@ def nudge_output(event, agent="claude", now=None, state_dir=None, every=None):
             return json.dumps({"injectSteps": [{"systemMessage": {"systemMessage": nudge_text(p.get("kind"))}}]})
         nudge(event, now=now, every=every, state_dir=state_dir, defer=True, agent="agy")
         return None
+    if isinstance(event, dict) and event.get("hook_event_name") == "SessionStart":
+        line = start_note(event, agent, now=now, state_dir=state_dir)
+        return json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": line}}) \
+            if line else None
+    done = _quiet(lambda: done_note(event, agent, now=now, state_dir=state_dir))    # never costs the reminder
+    hook = "UserPromptSubmit" if event.get("hook_event_name") == "UserPromptSubmit" else "PreToolUse"
+
+    def out(line):
+        line = "\n".join(x for x in (done, line) if x)
+        if not line:
+            return None
+        if agent in ("omp", "opencode"):
+            return line                               # plain line: their plugins add it where the agent reads it
+        return json.dumps({"hookSpecificOutput": {"hookEventName": hook, "additionalContext": line}})
     if agent in ("claude", "codex", "omp", "opencode"):  # the agents whose hooks see the person's messages
         ask = check_in(event, now=now, state_dir=state_dir, agent=agent)
-        if ask and agent in ("omp", "opencode"):
-            return ask                                # plain line: their plugins add it to the person's message
         if ask:
-            return json.dumps({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": ask}})
-    line = nudge(event, now=now, every=every, state_dir=state_dir, agent=agent)
-    if not line:
-        return None
-    if agent in ("omp", "opencode"):
-        return line
-    hook = "UserPromptSubmit" if event.get("hook_event_name") == "UserPromptSubmit" else "PreToolUse"
-    return json.dumps({"hookSpecificOutput": {"hookEventName": hook, "additionalContext": line}})
+            return out(ask)
+    return out(nudge(event, now=now, every=every, state_dir=state_dir, agent=agent))
 
 
 def main(argv=None):
@@ -1437,7 +1649,7 @@ def main(argv=None):
     sg.add_argument("--think", dest="thinking", action="store_true", default=None)
     sg.add_argument("--no-think", dest="thinking", action="store_false")
     sg.add_argument("--no-log", action="store_true")
-    nd = sub.add_parser("nudge", help="read an agent's hook JSON on stdin; remind it of the queue, or stay quiet")
+    nd = sub.add_parser("nudge", help="read an agent's hook JSON on stdin; remind it of the queue, add a notice, or stay quiet")
     nd.add_argument("--agent", choices=NUDGE_AGENTS, default="claude")
     t = sub.add_parser("table")
     t.add_argument("--context", type=int, default=None)

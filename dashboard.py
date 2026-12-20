@@ -564,7 +564,8 @@ def stats_for(recs, now, nudges=()):
     out = {"since": min((r.get("created") or now for r in recs), default=None)}
     for name, span in (("day", 86400), ("week", 7 * 86400), ("all", None)):
         rs = [r for r in recs if span is None or (r.get("finished") or r.get("created") or 0) > now - span]
-        ns = [n for n in nudges if span is None or n["t"] > now - span]
+        ns = [n for n in nudges if (span is None or n["t"] > now - span)
+              and n.get("kind") not in mr.NOTE_KEYS]        # notices aren't reminders to hand work over
         done = [r for r in rs if r.get("status") == "done"]
         bad = [r for r in rs if r.get("status") in ("failed", "expired")]
         ran = [r for r in rs if r.get("started")]
@@ -1368,9 +1369,11 @@ def state():
         "cloud_rounds_choices": list(bq.CLOUD_ROUNDS),
         "remind_choices": None if hub_on() else {"triggers": [{"key": k, "name": n, "about": a, "default": d,
                                                                 "group": mr.REMIND_GROUP.get(k, "general"),
-                                                                "needs": mr.REMIND_NEEDS.get(k)}
+                                                                "needs": mr.REMIND_NEEDS.get(k) or ("small" if k in mr.SMALL_KINDS else None)}
                                                                for k, n, a, d in mr.REMIND_TRIGGERS],
-                           "ready": {t: mr.loaded_good(t, state=st) for t in sorted(set(mr.REMIND_NEEDS.values()))},
+                           "ready": dict({t: mr.loaded_good(t, state=st) for t in sorted(set(mr.REMIND_NEEDS.values()))},
+                                         small=_safe(lambda: bq.small_ready(provs=provs, policy=policy, nas=(nas or {}).get("loaded")), False)),
+                           "notes": [{"key": k, "name": n, "about": a} for k, n, a in mr.NOTE_CHOICES],
                            "loaded": st.get("model_id") or "",
                            "agents": [[a, AGENT_NAMES.get(a, a)] for a in mr.NUDGE_AGENTS],
                            "every": list(mr.REMIND_EVERYS), "ask_every": list(mr.ASK_EVERYS)},
@@ -2088,6 +2091,7 @@ pre .nh.first { margin-top: 0; }
 .rm-list input, .rm-agents input { accent-color: var(--accent); width: 18px; height: 18px; flex: none; margin: 1px 0 0; }
 .rm-every { margin-top: 14px; }
 #set-ask { margin-bottom: 16px; }
+#set-notes { margin-top: 16px; }
 .single p.side, .single .lead, .set-sec p.side { max-width: 68ch; }   /* about 80 letters a line on wide screens */
 .nw { white-space: nowrap; }
 .set-foot { display: flex; gap: 12px; align-items: center; margin-top: 14px; flex-wrap: wrap; }
@@ -2644,7 +2648,8 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
 <main id="v-hooks" class="single" hidden>
   <div class="st-head"><div><h2 class="page">Hooks</h2>
     <p class="side">Each agent (Claude Code, Codex, Antigravity, oh-my-pi, OpenCode) runs a small hook that reminds it to
-      hand side jobs to the queue. Choose here what it fires on, which agents get it and how often. The hook files
+      hand side jobs to the queue, and can tell it about its own jobs. Choose here what it fires on, which agents get
+      it and how often. The hook files
       and where each goes are in the repo's <code>hooks/</code> folder and the README; the Stats page counts the
       reminders.</p></div></div>
   <p class="side" id="hooks-hub" hidden>Reminders follow each machine's own settings, so they are chosen on the GPU PC's own
@@ -2665,10 +2670,20 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
     <fieldset class="rm-set"><legend>Remind when an agent is</legend><div class="rm-list" id="rm-triggers"></div></fieldset>
     <fieldset class="rm-set"><legend>Coding</legend>
       <p class="side rm-now" id="rm-now"></p><div class="rm-list" id="rm-coding"></div></fieldset>
+    <fieldset class="rm-set"><legend>Small jobs</legend>
+      <p class="side rm-now" id="rm-small-now"></p><div class="rm-list" id="rm-small"></div></fieldset>
     <fieldset class="rm-set"><legend>Agents to remind</legend><div class="rm-agents" id="rm-agents"></div></fieldset>
     <div class="set-row rm-every"><label for="rm-every"><b>At most one reminder per chat every</b></label>
       <select id="rm-every" data-k="rm-every"></select></div>
     <p class="side" id="rm-note" role="status"></p>
+  </section>
+  <section class="box" id="set-notes" hidden>
+    <h3 class="h">Notices</h3>
+    <p class="side">Lines the same hook can add that aren't reminders: what the queue is doing with the chat's own
+      jobs, and what it can take. All off until you tick them. They go to the agents ticked above. A chat's jobs are
+      matched by its folder's name, so two chats in one folder see each other's.</p>
+    <div class="rm-list" id="rm-notes"></div>
+    <p class="side" id="notes-note" role="status"></p>
   </section>
 </main>
 <main id="v-notices" class="single" hidden>
@@ -4651,11 +4666,12 @@ function showCurrentTab() {
   else if (right > nav.scrollLeft + nav.clientWidth) nav.scrollLeft = right - nav.clientWidth + 8;
 }
 function renderRemind() {
-  const rc = data.remind_choices, sec = $("set-remind"), ask = $("set-ask");
-  sec.hidden = ask.hidden = !rc;
+  const rc = data.remind_choices, sec = $("set-remind"), ask = $("set-ask"), nts = $("set-notes");
+  sec.hidden = ask.hidden = nts.hidden = !rc;
   $("hooks-hub").hidden = !!rc;
   if (!rc) return;
-  if (!remindForce && (remindPending || sec.contains(document.activeElement) || ask.contains(document.activeElement))) return;
+  if (!remindForce && (remindPending || sec.contains(document.activeElement) || ask.contains(document.activeElement)
+      || nts.contains(document.activeElement))) return;
   remindForce = false;                                         // (focus: keep it where it is while someone is using it)
   const on = data.settings.remind_on || [], agents = data.settings.remind_agents || [];
   const ready = rc.ready || {}, JOB = {code: "code", long: "long logs", chat: "short drafts", agent: "agent work"};
@@ -4667,9 +4683,22 @@ function renderRemind() {
           t.name.toLowerCase() + " " + (ev.target.checked ? "on" : "off"))}),
       el("span", {}, el("b", {text: t.name}), t.default ? el("span", {class: "rm-tag", text: "default"}) : null,
         t.needs ? el("span", {class: "rm-tag" + (live ? " rm-live" : ""), text: live ? "ready now" : "quiet now"}) : null,
-        el("span", {class: "side", text: t.about + (t.needs ? " Needs a loaded model good at " + (JOB[t.needs] || t.needs) + "." : "")})));
+        el("span", {class: "side", text: t.about + (t.needs === "small" ? "" : t.needs ? " Needs a loaded model good at " + (JOB[t.needs] || t.needs) + "." : "")})));
   };
-  $("rm-triggers").replaceChildren(...rc.triggers.filter(t => t.group !== "coding").map(box));
+  $("rm-triggers").replaceChildren(...rc.triggers.filter(t => t.group !== "coding" && t.group !== "small").map(box));
+  $("rm-small").replaceChildren(...rc.triggers.filter(t => t.group === "small").map(box));
+  $("rm-small-now").textContent = "Work a small model does well. Each of these fires only while a server marked small model, or " +
+    "the Ollama box, is ready to take jobs. " + (ready.small ? "One is ready now." : "None is ready now, so they stay quiet" +
+    (data.settings.spare ? "." : ": Spare servers is off."));
+  const noted = data.settings.remind_notes || [];
+  $("rm-notes").replaceChildren(...(rc.notes || []).map(t => {
+    const id = "rm-n-" + t.key;
+    return el("label", {for: id},
+      el("input", {type: "checkbox", id, "data-k": id, checked: noted.includes(t.key) ? "" : null,
+        onchange: (ev) => remindSave(() => ({remind_notes: remindTicked("rm-n-", rc.notes.map(x => x.key))}),
+          t.name.toLowerCase() + " " + (ev.target.checked ? "on" : "off"), "notes-note")}),
+      el("span", {}, el("b", {text: t.name}), el("span", {class: "side", text: t.about})));
+  }));
   $("rm-coding").replaceChildren(...rc.triggers.filter(t => t.group === "coding").map(box));
   $("rm-now").textContent = "Each of these fires only while the loaded model is good enough at that kind of job, by AI Model " +
     "Lab's scores. " + (rc.loaded ? "Loaded now: " + rc.loaded + "." : data.scores ? "No model is loaded now, so they stay quiet." : "There are no scores here, so they stay quiet.");

@@ -124,6 +124,7 @@ class Nudge(unittest.TestCase):
             bq.set_queue_settings(remind_on=list(mr.REMIND_DEFAULT))
         self.assertFalse(mr.loaded_good("code", state={"model_id": None, "server": None, "busy": None}))
         self.assertEqual(set(mr.REMIND_NEEDS), {k for k, _n, _a, _d in mr.REMIND_TRIGGERS if mr.REMIND_GROUP.get(k) == "coding"})
+        self.assertEqual(set(mr.SMALL_KINDS), {k for k, _n, _a, _d in mr.REMIND_TRIGGERS if mr.REMIND_GROUP.get(k) == "small"})
         self.assertTrue(all(t in mr.TASKS for t in mr.REMIND_NEEDS.values()))
         self.assertEqual(mr.REMIND_NEEDS["commit_msg"], "code")
         self.assertEqual(mr.REMIND_NEEDS["code_agent"], "code")
@@ -147,7 +148,7 @@ class Nudge(unittest.TestCase):
                     bq.set_queue_settings(**bad)
             st = dashboard.state()
             self.assertEqual([t["key"] for t in st["remind_choices"]["triggers"]], list(mr.REMIND_KEYS))
-            self.assertEqual(set(st["remind_choices"]["ready"]), set(mr.REMIND_NEEDS.values()))
+            self.assertEqual(set(st["remind_choices"]["ready"]), set(mr.REMIND_NEEDS.values()) | {"small"})
             self.assertEqual(st["settings"]["remind_on"], ["agent", "prompt"])             # the page's order
         finally:
             bq.set_queue_settings(remind_on=list(mr.REMIND_DEFAULT), remind_agents=list(mr.NUDGE_AGENTS),
@@ -469,6 +470,279 @@ class Nudge(unittest.TestCase):
         self.assertNotIn("agents.includes(a))}", page)
 
 
+class SmallJobs(unittest.TestCase):
+    """Reminders for work a small model does well: only while a server marked small model, or the Ollama box, is
+    ready to take jobs."""
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.old_who = os.environ.pop("MODEL_ROUTER_WHO", None)
+
+    def tearDown(self):
+        if self.old_who is not None:
+            os.environ["MODEL_ROUTER_WHO"] = self.old_who
+
+    def ask(self, text):
+        return mr.nudge_kinds({"hook_event_name": "UserPromptSubmit", "prompt": text, "session_id": "s"})
+
+    def test_messages_that_ask_for_small_jobs(self):
+        for text in ("Classify these support tickets by topic", "tag each note as bug or idea",
+                     "sort the rows into three buckets", "Which category does each line belong to?"):
+            self.assertEqual(self.ask(text)[:1], ["small_sort"], text)
+        for text in ("Extract the invoice numbers from these emails", "pull out the dates and amounts",
+                     "Pull the names from this list", "turn these notes into a table"):
+            self.assertEqual(self.ask(text)[:1], ["small_extract"], text)
+        for text in ("Does this screenshot show an error?", "check whether the photo is blurry",
+                     "This picture: does it contain a cat?", "The image shows a login page, right?"):
+            self.assertEqual(self.ask(text)[:1], ["small_image"], text)
+        for text in ("extract a function for the retry loop", "fix the failing test", "what is the weather",
+                     "/sort these", "add an image to the readme", "update the json schema"):
+            self.assertFalse(set(self.ask(text)) & set(mr.SMALL_KINDS), text)
+        self.assertEqual(self.ask("summarise and classify these tickets"), ["small_sort", "prompt"])   # both kinds
+        for k in mr.SMALL_KINDS:
+            self.assertIn("check the answer", mr.NUDGE_HINTS[k])
+            self.assertNotIn(k, mr.REMIND_DEFAULT)                                  # off until ticked
+
+    def test_they_fire_only_while_a_small_server_is_ready(self):
+        import batch_queue as bq
+        ev = {"hook_event_name": "UserPromptSubmit", "prompt": "classify these tickets", "cwd": "/p/x"}
+        old, asked = mr.small_ready, []
+        try:
+            self.assertIsNone(mr.nudge(dict(ev, session_id="m0"), now=1, state_dir=self.dir))      # not ticked
+            bq.set_queue_settings(remind_on=["small_sort"])
+            mr.small_ready = lambda nas=None: asked.append(1) or False
+            self.assertIsNone(mr.nudge(dict(ev, session_id="m1"), now=1, state_dir=self.dir))      # none ready: quiet
+            mr.small_ready = lambda nas=None: True
+            self.assertEqual(mr.nudge(dict(ev, session_id="m2"), now=1, state_dir=self.dir), mr.nudge_text("small_sort"))
+            self.assertEqual(asked, [1])                                            # no model score is asked for
+        finally:
+            mr.small_ready = old
+            bq.set_queue_settings(remind_on=list(mr.REMIND_DEFAULT))
+
+    def test_ready_means_spare_servers_on_and_a_server_marked_small(self):
+        import batch_queue as bq
+        phone = {"id": "phone", "name": "Phone", "on": True, "kind": "local", "models": ["tiny"], "small": True}
+        plain = dict(phone, small=False)
+        box = {"ollama": {"enabled": True, "small": True}}
+        on, off = dict(bq.SETTINGS_DEFAULTS, spare=True), dict(bq.SETTINGS_DEFAULTS, spare=False)
+        old = bq.ollama_settings
+        try:
+            bq.ollama_settings = lambda policy, qs=None: dict(policy.get("ollama") or {})    # as a box that is set up
+            self.assertTrue(bq.small_ready(on, [phone], {}))
+            self.assertFalse(bq.small_ready(off, [phone], {}))                  # Spare servers off: nothing goes there
+            self.assertFalse(bq.small_ready(on, [plain], {}))                   # not marked small
+            self.assertFalse(bq.small_ready(on, [dict(phone, on=False)], {}))   # switched off
+            self.assertTrue(bq.small_ready(on, [], box))                        # the Ollama box, marked small
+            self.assertFalse(bq.small_ready(on, [], {"ollama": {"enabled": True}}))
+            self.assertTrue(bq.small_ready(on, [], box, nas=["tiny"]))          # the page knows what it has loaded
+            self.assertFalse(bq.small_ready(on, [], box, nas=[]))               # nothing loaded, and loading is off
+            self.assertTrue(bq.small_ready(dict(on, ollama_load=True), [], box, nas=[]))
+        finally:
+            bq.ollama_settings = old
+
+    def test_the_hooks_page_lists_them_in_their_own_group(self):
+        st = dashboard.state()["remind_choices"]
+        small = [t for t in st["triggers"] if t["group"] == "small"]
+        self.assertEqual([t["key"] for t in small], list(mr.SMALL_KINDS))
+        self.assertTrue(all(t["needs"] == "small" and not t["default"] for t in small))
+        self.assertIs(st["ready"]["small"], False)                              # nothing is set up in the tests
+        page = dashboard.page_html()
+        self.assertIn('id="rm-small"', page)
+        self.assertIn('t.group !== "coding" && t.group !== "small"', page)
+
+
+class Notices(unittest.TestCase):
+    """The lines the hook adds that aren't reminders: a finished job, a chat's start, and a chat's jobs after a
+    summary. Each is off until ticked on the Hooks page."""
+    def setUp(self):
+        import batch_queue as bq
+        self.bq = bq
+        self.dir = tempfile.mkdtemp()
+        self.old_who = os.environ.pop("MODEL_ROUTER_WHO", None)
+        self.made = []
+
+    def tearDown(self):
+        self.bq.set_queue_settings(remind_notes=[], remind_agents=list(mr.NUDGE_AGENTS))
+        for jid in self.made:
+            try:
+                os.remove(os.path.join(self.bq.jobs_dir(), jid + ".json"))
+            except OSError:
+                pass
+        try:
+            os.remove(os.path.join(self.bq.jobs_dir(), "collected.jsonl"))
+        except OSError:
+            pass
+        if self.old_who is not None:
+            os.environ["MODEL_ROUTER_WHO"] = self.old_who
+
+    def job(self, jid, status="done", who="proj", created=100, **more):
+        self.bq.save(dict({"id": jid, "status": status, "who": who, "created": created, "prompt": "PRIVATE WORDS",
+                           "finished": created + 5 if status not in self.bq.OPEN else None}, **more))
+        self.made.append(jid)
+
+    def tool(self, session="n1", cwd="/w/proj"):
+        return {"tool_name": "Bash", "tool_input": {"command": "ls"}, "session_id": session, "cwd": cwd}
+
+    def note(self, out):
+        return json.loads(out)["hookSpecificOutput"]["additionalContext"] if out else None
+
+    def test_they_are_off_by_default_and_saved_in_the_pages_order(self):
+        self.assertEqual(self.bq.queue_settings()["remind_notes"], [])
+        self.assertEqual(mr.notes_on(), ())
+        self.bq.set_queue_settings(remind_notes=["compact", "done"])
+        self.assertEqual(self.bq.queue_settings()["remind_notes"], ["done", "compact"])
+        self.assertEqual(mr.notes_on(), ("done", "compact"))
+        for bad in (["nope"], "done", [1]):
+            with self.assertRaises(ValueError):
+                self.bq.set_queue_settings(remind_notes=bad)
+        st = dashboard.state()
+        self.assertEqual([n["key"] for n in st["remind_choices"]["notes"]], list(mr.NOTE_KEYS))
+        page = dashboard.page_html()
+        self.assertIn('remindSave(() => ({remind_notes: remindTicked("rm-n-"', page)
+        self.assertIn('id="set-notes"', page)
+
+    def test_a_finished_job_is_told_once_to_the_chat_in_its_folder(self):
+        self.job("aaaaaaaaaaa1", created=50)                       # sent before this chat began: an earlier chat's
+        self.assertIsNone(mr.nudge_output(self.tool(), "claude", now=90, state_dir=self.dir))      # off by default
+        self.bq.set_queue_settings(remind_notes=["done"])
+        self.assertIsNone(mr.nudge_output(self.tool(), "claude", now=90, state_dir=self.dir))      # the chat is first seen
+        self.job("aaaaaaaaaaa2")
+        self.job("aaaaaaaaaaa3", status="running")
+        self.job("aaaaaaaaaaa4", who="other")                      # another folder's
+        self.job("aaaaaaaaaaa5", split="part")                     # the queue's own helper jobs
+        self.job("aaaaaaaaaaa6", combine="draft")
+        self.job("aaaaaaaaaaa7", status="cancelled")               # stopped on purpose
+        self.job("aaaaaaaaaaa8", rating={"score": 8})              # already marked
+        self.assertIsNone(mr.nudge_output(self.tool(), "claude", now=100, state_dir=self.dir))     # read 10 s ago
+        line = self.note(mr.nudge_output(self.tool(), "claude", now=200, state_dir=self.dir))
+        self.assertIn("job aaaaaaaaaaa2, sent from this folder (proj), has finished", line)
+        self.assertIn("result", line)
+        self.assertIn("rate", line)
+        for other in "134578":
+            self.assertNotIn("aaaaaaaaaaa" + other, line)
+        self.assertNotIn("PRIVATE", line)                           # ids only, never a prompt
+        self.assertIsNone(mr.nudge_output(self.tool(), "claude", now=300, state_dir=self.dir))     # told once
+        # another chat in the same folder is told too (jobs are tied to a folder, not a chat), but only about jobs
+        # sent since it began
+        self.assertIsNone(mr.nudge_output(self.tool("n2"), "claude", now=300, state_dir=self.dir))
+        self.job("aaaaaaaaaaa9", status="failed", created=310)
+        self.job("aaaaaaaaaaaa", created=311)
+        line = self.note(mr.nudge_output(dict(self.tool("n2")), "claude", now=400, state_dir=self.dir))
+        self.assertIn("jobs aaaaaaaaaaa9, aaaaaaaaaaaa, sent from this folder (proj), have finished", line)
+        with open(os.path.join(self.dir, "nudges.jsonl")) as f:
+            self.assertEqual([json.loads(x)["kind"] for x in f.read().splitlines()], ["done", "done"])
+        # not counted as a reminder to hand work over
+        self.assertEqual(dashboard.stats_for([], 1000, [{"t": 990, "who": "proj", "kind": "done"}])["day"]["nudged"], [])
+
+    def test_a_collected_job_is_left_alone(self):
+        self.bq.set_queue_settings(remind_notes=["done"])
+        mr.nudge_output(self.tool(), "codex", now=90, state_dir=self.dir)
+        self.job("bbbbbbbbbbb1")
+        self.job("bbbbbbbbbbb2", status="running")
+        self.assertEqual(self.bq.collected(self.bq.load("bbbbbbbbbbb1"))["id"], "bbbbbbbbbbb1")
+        self.bq.collected(self.bq.load("bbbbbbbbbbb1"))             # noted once
+        self.bq.collected(self.bq.load("bbbbbbbbbbb2"))             # still running: not collected
+        self.assertEqual(self.bq.collected_ids(), {"bbbbbbbbbbb1"})
+        self.assertNotIn("collected", self.bq.load("bbbbbbbbbbb1"))  # the job's own record is never rewritten
+        self.assertIsNone(mr.nudge_output(self.tool(), "codex", now=200, state_dir=self.dir))
+        import mcp_server
+        self.job("bbbbbbbbbbb3")
+        self.assertIn("bbbbbbbbbbb3", mcp_server.tool_result({"job_id": "bbbbbbbbbbb3"}))
+        self.assertIn("bbbbbbbbbbb3", self.bq.collected_ids())      # the result tool notes it
+
+    def test_the_finished_job_line_joins_a_reminder_and_reaches_each_agent(self):
+        self.bq.set_queue_settings(remind_notes=["done"])
+        sub = {"tool_name": "Agent", "tool_input": {}, "session_id": "j1", "cwd": "/w/proj"}
+        mr.nudge_output(self.tool("j1"), "claude", now=90, state_dir=self.dir)
+        mr.nudge_output(self.tool("j2"), "omp", now=90, state_dir=self.dir)
+        mr.nudge_output(self.tool("j3"), "agy", now=90, state_dir=self.dir)
+        self.job("ccccccccccc1")
+        line = self.note(mr.nudge_output(sub, "claude", now=200, state_dir=self.dir))
+        self.assertTrue(line.startswith("Model Router: job ccccccccccc1"))
+        self.assertTrue(line.endswith(mr.nudge_text("agent")))      # the reminder still comes, after it
+        plain = mr.nudge_output(self.tool("j2"), "omp", now=200, state_dir=self.dir)
+        self.assertTrue(plain.startswith("Model Router: job ccccccccccc1"))        # omp and OpenCode: a plain line
+        self.assertIsNone(mr.nudge_output(self.tool("j3"), "agy", now=200, state_dir=self.dir))   # agy can't add one here
+        self.bq.set_queue_settings(remind_agents=["codex"])
+        self.job("ccccccccccc2")
+        self.assertIsNone(mr.nudge_output(self.tool("j1"), "claude", now=400, state_dir=self.dir))  # agent not ticked
+
+    def test_a_chat_that_starts_gets_one_line_of_what_the_queue_can_take(self):
+        start = {"hook_event_name": "SessionStart", "source": "startup", "session_id": "s1", "cwd": "/w/proj"}
+        old = mr.live_state
+        try:
+            mr.live_state = lambda timeout=3: {"server": "strata", "model_id": "demo-model", "busy": False}
+            self.assertIsNone(mr.nudge_output(start, "claude", now=10, state_dir=self.dir))        # off by default
+            self.bq.set_queue_settings(remind_notes=["start"])
+            out = json.loads(mr.nudge_output(start, "claude", now=10, state_dir=self.dir))["hookSpecificOutput"]
+            self.assertEqual(out["hookEventName"], "SessionStart")
+            self.assertIn("Strata has demo-model loaded", out["additionalContext"])
+            self.assertIn("the queue is free", out["additionalContext"])
+            self.assertNotIn("\n", out["additionalContext"])                        # one line
+            self.assertIsNotNone(mr.nudge_output(start, "codex", now=10, state_dir=self.dir))
+            for agent in ("omp", "opencode", "agy"):                                # their hooks have no such moment
+                self.assertIsNone(mr.nudge_output(start, agent, now=10, state_dir=self.dir), agent)
+            self.assertIsNone(mr.nudge_output(dict(start, source="compact"), "claude", now=10, state_dir=self.dir))
+            self.job("ddddddddddd1", status="waiting")
+            self.job("ddddddddddd2", status="running")
+            self.assertIn("1 waiting and 1 running", self.bq.start_text({}))
+            self.assertIn("no model is loaded on this PC", self.bq.start_text({}))
+        finally:
+            mr.live_state = old
+        phone = {"id": "phone", "name": "Phone", "on": True, "kind": "local", "models": ["tiny"], "small": True,
+                 "ctx": {"tiny": 4512}}
+        olds = self.bq._providers, self.bq.ollama_settings
+        try:
+            self.bq._providers = lambda: [phone, dict(phone, name="Desk", small=False, ctx={})]
+            self.bq.ollama_settings = lambda policy, qs=None: {"enabled": True, "small": True}
+            self.assertNotIn("Phone", self.bq.start_text({}))                       # Spare servers is off
+            self.bq.set_queue_settings(spare=True)
+            line = self.bq.start_text({})
+            self.assertIn("Phone (small model, jobs up to about 3,333 tokens), Desk.", line)
+            self.assertIn("The Ollama box (small model)", line)
+            self.assertIn("Ollama loading is off", line)
+            self.bq.set_queue_settings(ollama_load=True)
+            self.assertIn("Ollama loading is on", self.bq.start_text({}))
+        finally:
+            self.bq._providers, self.bq.ollama_settings = olds
+            self.bq.set_queue_settings(spare=False, ollama_load=False)
+
+    def test_after_a_summary_the_chats_open_jobs_are_listed(self):
+        tool = self.tool("k1")
+        after = {"hook_event_name": "SessionStart", "source": "compact", "session_id": "k1", "cwd": "/w/proj"}
+        self.bq.set_queue_settings(remind_notes=["done", "compact"])
+        mr.nudge_output(tool, "claude", now=90, state_dir=self.dir)                 # the chat is first seen at 90
+        self.assertIsNone(mr.nudge_output(after, "claude", now=95, state_dir=self.dir))     # no jobs: nothing to say
+        self.job("eeeeeeeeeee0", status="waiting", created=50)                      # an earlier chat's
+        self.job("eeeeeeeeeee1", status="waiting")
+        self.job("eeeeeeeeeee2", status="running")
+        self.job("eeeeeeeeeee3")
+        self.job("eeeeeeeeeee4")
+        self.job("eeeeeeeeeee5", who="other", status="waiting")
+        self.bq.collected(self.bq.load("eeeeeeeeeee4"))
+        self.assertIn("eeeeeeeeeee3", self.note(mr.nudge_output(tool, "claude", now=200, state_dir=self.dir)))
+        line = self.note(mr.nudge_output(after, "claude", now=300, state_dir=self.dir))
+        self.assertIn("waiting or running: eeeeeeeeeee1, eeeeeeeeeee2", line)
+        self.assertIn("finished and not collected: eeeeeeeeeee3", line)             # told before the summary: said again
+        for other in "045":
+            self.assertNotIn("eeeeeeeeeee" + other, line)
+        self.assertNotIn("PRIVATE", line)
+        self.assertNotIn("\n", line)
+        self.assertIsNotNone(mr.nudge_output(after, "codex", now=300, state_dir=self.dir))
+        self.bq.set_queue_settings(remind_notes=["done"])
+        self.assertIsNone(mr.nudge_output(after, "claude", now=300, state_dir=self.dir))    # its own tick
+
+    def test_a_notice_that_fails_never_costs_the_reminder(self):
+        self.bq.set_queue_settings(remind_notes=["done"])
+        sub = {"tool_name": "Agent", "tool_input": {}, "session_id": "f1", "cwd": "/w/proj"}
+        old = mr._note_jobs
+        try:
+            mr._note_jobs = lambda who: 1 / 0
+            mr.nudge_output(self.tool("f1"), "claude", now=90, state_dir=self.dir)
+            self.assertEqual(self.note(mr.nudge_output(sub, "claude", now=200, state_dir=self.dir)), mr.nudge_text("agent"))
+        finally:
+            mr._note_jobs = old
+
+
 class HookFiles(unittest.TestCase):
     def test_the_example_hooks_call_the_command_for_their_agent(self):
         d = os.path.join(ROOT, "hooks")
@@ -480,6 +754,10 @@ class HookFiles(unittest.TestCase):
         with open(os.path.join(d, "claude-code.json")) as f:
             hooks = json.load(f)["hooks"]
         self.assertIn("UserPromptSubmit", hooks)                     # a message that asks for a side job
+        for name in ("claude-code.json", "codex-hooks.json"):        # the start of a chat, and after a summary
+            with open(os.path.join(d, name)) as f:
+                start = json.load(f)["hooks"]["SessionStart"]
+            self.assertTrue(all("matcher" not in g and "nudge --agent" in g["hooks"][0]["command"] for g in start), name)
         for tool in ("Bash", "Read", "WebSearch", "Write", "Agent"):   # every trigger's tools reach the command
             self.assertIn(tool, hooks["PreToolUse"][0]["matcher"].split("|"))
         # agy rejects the whole file if a PreInvocation entry isn't a command itself (it takes no matcher wrapper)

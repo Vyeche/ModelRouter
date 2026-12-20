@@ -23,6 +23,17 @@
           }
         ]
       }
+    ],
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "model-router nudge --agent codex",
+            "timeout": 5
+          }
+        ]
+      }
     ]
   }
 }

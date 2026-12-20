@@ -719,6 +719,12 @@ AI Model Lab's scores (code, or long logs for test and build output), the same c
 one "ready now" or "quiet now". A coding subagent counts as any subagent unless its own box is ticked. Code reviews
 are never suggested: they stay off local models.
 
+A **Small jobs** group adds three more, off by default, for work a small model does well: a message that asks to sort,
+classify or tag things, to pull fields out of text (names, dates, numbers; "turn this into a table"), or a yes/no
+question about a picture. Each fires only while a server marked **small model**, or the Ollama box, is ready to take
+jobs: Spare servers is on and such a server is on. No score is asked for; the tag is its owner's word. The reminder
+says to keep each job short and simple, and to check the answer.
+
 A reminder comes just before a tool runs, so it is most useful before the work is written. "Getting ready to commit"
 fires when the agent reads or stages its changes (`git diff`, `git add`), before it writes the message; a long `git commit -m` still counts, but by then the message is already written. For the same reason, "A
 message that asks for a side job" (Claude Code, Codex, oh-my-pi and OpenCode) is the earliest reminder of all: it comes before the agent starts.
@@ -734,6 +740,24 @@ this go to the queue as a batch job? It names the part it would send, or says no
 answer. Messages that start with `/` aren't counted, and each chat counts on its own. Claude Code, Codex, oh-my-pi
 and OpenCode: the harnesses whose hooks see your messages.
 
+**Notices** on the same page are lines the hook adds that aren't reminders. Each has its own tick, all off by default:
+
+- **A job has finished:** when a job sent from the chat's folder is done (or failed) and nobody has collected it, the
+  agent is told once, before its next tool call or with your next message: the job's id, and to collect it with
+  `result` and `rate` it. Claude Code, Codex, oh-my-pi and OpenCode.
+- **A chat starts:** one line of what the queue can take right now: the model loaded on this PC, whether the queue is
+  free, the added servers (which are small, and how big a job each takes), and whether Ollama loading is on. Claude
+  Code and Codex (`SessionStart`).
+- **A long chat was summarised:** right after the summary, one line lists the chat's jobs that are still waiting or
+  running, or finished and not collected, so their ids aren't lost with the old messages. Claude Code and Codex
+  (`SessionStart` with the source `compact`: a note added before the summary would be summarised away with the rest).
+
+What a notice can and can't know: the queue ties a job to the folder its sender started in (or `MODEL_ROUTER_WHO`),
+not to one chat. So two chats in one folder are told about each other's jobs, and the line says so. A chat hears
+only about jobs sent since the hook first saw it. "Collected" means the `result` tool or command returned the
+finished job; the ids are kept in `collected.jsonl` beside the jobs. A notice names job ids only, never a prompt or an
+answer, and a chat's jobs are read at most every 20 seconds.
+
 The same page picks which agents get reminders and how far apart they come (1 minute to an hour;
 `MODEL_ROUTER_NUDGE_EVERY`, in seconds, overrides it). Changes apply from the agents' next tool call and show under
 **Recent changes** on the Settings page, where they can be undone. The hub's dashboard has no Hooks page: reminders come from each
@@ -742,8 +766,8 @@ matcher only reminds on the tools it passes.
 
 | Agent | Where the hook goes | File in `hooks/` |
 |---|---|---|
-| Claude Code | merge into `~/.claude/settings.json` (`hooks.PreToolUse` and `hooks.UserPromptSubmit`) | `claude-code.json` |
-| Codex | `~/.codex/hooks.json`, then trust it with `/hooks` | `codex-hooks.json` |
+| Claude Code | merge into `~/.claude/settings.json` (`hooks.PreToolUse`, `hooks.UserPromptSubmit` and, for the two chat-start notices, `hooks.SessionStart`) | `claude-code.json` |
+| Codex | `~/.codex/hooks.json` (the same three events), then trust it with `/hooks` | `codex-hooks.json` |
 | Antigravity CLI (`agy`) | `~/.gemini/config/hooks.json` | `agy-hooks.json` |
 | oh-my-pi (`omp`) | `~/.omp/agent/extensions/` (or list it under `extensions:` in `~/.omp/agent/config.yml`) | `omp-model-router-nudge.ts` |
 | OpenCode | `~/.config/opencode/plugins/` | `opencode-model-router-nudge.ts` |
@@ -773,7 +797,7 @@ model-router advise --task reasoning [--context N] [--think|--no-think] [--model
 model-router batch rate <id> <1-10> [--reason …]       mark a finished job's answer
 model-router batch field-stats                         how each model did on real jobs (JSON)
 model-router hint --task vision [--think|--no-think]   one line, or nothing
-model-router nudge --agent claude|codex|agy|omp           read a hook's JSON on stdin; remind or stay quiet
+model-router nudge --agent claude|codex|agy|omp           read a hook's JSON on stdin; remind, add a notice, or stay quiet
 echo "prompt" | model-router suggest [--images N] [--extra-chars N] [--think|--no-think]
 model-router table [--context N]                       ranking per task
 model-router batch submit [--who NAME] [--desc "what it's for"] [--think] [--yesno] [--file F] [--image F] [--max-tokens N] [--cloud-ok] [--continue-from ID] "prompt"
@@ -880,7 +904,7 @@ In the repo: [docs/REMOTE.md](docs/REMOTE.md) (using the queue from other machin
 and [docs/HUB-SETUP.md](docs/HUB-SETUP.md) (setting the hub up on a home server).
 
 ## Tests
-`python3 -W ignore -I -m unittest discover -s tests` (592 tests). They never touch real servers or files in the home
+`python3 -W ignore -I -m unittest discover -s tests` (603 tests). They never touch real servers or files in the home
 folder: `MODEL_ROUTER_CONFIG` points at an empty file, and the lab is a small test lab.
 - `test_router.py` (27): scoring, denylist, context limits, thinking variants, switch target, task guessing, and a check that the router itself never runs commands.
 - `test_batch.py` story (1 ordered end-to-end story with a fake Strata, a fake Lemonade and a fake omp): runs on Strata; refuses a review; waits for the right model while Lemonade is loaded and runs an unplaced job on Lemonade by exact name with thinking off; a guard 503 sends a job back to waiting; cancel; thinking on where the good score needs it; cloud only with `cloud_ok`, skipping a 410 model and remembering it; images never to the cloud; `@` neutralised for omp; bad ids; the per-caller limit; the MCP server.
@@ -892,7 +916,7 @@ folder: `MODEL_ROUTER_CONFIG` points at an empty file, and the lab is a small te
 - `test_hub_lanes.py` (76): hub step 2b, a PC's lanes on another machine joined in-process: every step 1 routing test again through `RemotePC` (a Lemonade turn only when the machine says it takes one), a whole run whose answer lands on the hub, only the fields a run writes (checked against the code), changes for another job or attempt or after the end dropped, leases, cancel, refusals, the cleaned report and its cloud room, a restarted hub taking back running attempts, a turned-down job free for the Ollama box; the machine end off by default, each job in a process of its own, cancel, and its report; values of the wrong kind never taken and reports cleaned (#151), and the PC never running more hub jobs than its own limits allow, nor sending while it holds its lock; Lemonade turns for the hub (#156): a turn's jobs held at once and sent nowhere else, what a turn left going back to waiting without counting a try, one cancelled job sparing the turn, no turn while this PC's lane runs a hub job or a turn of its own, and the machine's own rules for each job; a turn runs only the jobs it vetted, and one turned down is not planned again. More machines (#155): a machine offers its added servers without their addresses, its offer cleaned, another machine's server takes a job and nothing else of that machine is used, a server counted busy by its machine, no machine touching another's jobs, a quiet machine's servers missing and its jobs back, machines known only from the reports the hub wrote, capped, where a job ran staying the hub's own record (only the model taken), a job only another machine's server can take taken in, a sender naming another machine's server (`prov-<server>@<machine>/<model>`) on the hub only, a server the machine doesn't have put off rather than a crash, a worker for the hub alone needing no front door; and the GPU PC's own servers (decision 7): taking jobs through it, one on the PC itself waiting for its lane and keeping it busy, the PC saying only which model ran, the PC counting such a job as its one lane job, turning it down while its lane is off or Strata is in use there and taking no Lemonade turn meanwhile, the hub keeping the lane busy until the run has ended, and the notes and cut-off marks of a machine's answer kept. `test_hub.py` runs it end to end: a second machine's server answers a job the real dispatcher sent. Two more, with strata-gate, in `test_batch.py`: a hub turn ends its jobs as a local turn does, and a stopped one puts them back and Strata too.
 - `test_absent.py` (21): someone without Strata, Lemonade, strata-gate, an Ollama box, the cloud or a scores file: what counts as set up, no job that waits for a server that isn't there, one added server taking every kind of text job, and a page that leaves out what is missing but shows what is only off.
 - `test_stack.py` (8): the home server stack file: the hub's services start only with the `hub` profile, every Model Router service runs read-only without privileges, ports only on the tailnet address, the hub's jobs and secrets kept apart from the front door's (and its lab scores and no tools), and the sync copying the whole code (its own marker, so the first pass copies everything), only changed files, never a cut or broken archive, and removing files main no longer has only after reading main's list; and the sync script itself run under busybox (or the plain sh) against a throwaway repo.
-- `test_nudge.py` (22): the reminder: side-job shapes in all five agents (OpenCode's tool names too), each suggested trigger, a written file named with the queue's state, the coding triggers and their loaded-model check, the Settings page's triggers, agents and spacing (bad values refused), code and notes left alone, Codex patches, once per session per 5 minutes, recorded without content and with the agent, the output for each agent (OpenCode's plain line before the work too), `agy`'s next-step delivery, the command never fails, the dashboard's count per caller and per agent (and jobs per agent), and the hook files and the standing rule.
+- `test_nudge.py` (33): the reminder: side-job shapes in all five agents (OpenCode's tool names too), each suggested trigger, a written file named with the queue's state, the coding triggers and their loaded-model check, the Settings page's triggers, agents and spacing (bad values refused), code and notes left alone, Codex patches, once per session per 5 minutes, recorded without content and with the agent, the output for each agent (OpenCode's plain line before the work too), `agy`'s next-step delivery, the command never fails, the dashboard's count per caller and per agent (and jobs per agent), and the hook files and the standing rule. The small-job triggers (the messages they match, quiet until a small server is ready, their own group on the page), and the notices: off by default, a finished job told once per chat and never once collected or marked, its line joined to a reminder, the start-of-chat line, a chat's open jobs after a summary, and a notice that fails never costing the reminder.
 - `test_remote.py` (13): the front door and worker end to end on 127.0.0.1: tokens (short, wrong and worker tokens never work as client tokens), Origin, the MCP basics (202, 400, 405, no batches), the caller name comes from the token, file paths and unapproved `cloud_ok` refused, no worker means a quick plain answer, only the MCP tools run, call limits, no chunked bodies, one answer per request, a follow-up of a job that has files on the GPU PC is refused (one with only copies is fine), and `file_copies` is offered.
 - `test_providers.py` (27): servers added on the Servers page and the This PC readings, against a stand-in server on 127.0.0.1.
 - `test_switch.py` (18): model switching on added servers (off unless switched on): asking LM Studio and llama.cpp's server what is loaded and to load or unload a model, against stand-ins that answer as their documentation says; when a load is due and every reason it waits; a failed load putting the earlier model back; a server's own busy count; finishing a switch that died part-way; the page's sentences; and a queue pass with it on and off.

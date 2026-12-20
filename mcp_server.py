@@ -144,7 +144,7 @@ def tool_submit(args):
 
 
 def tool_result(args):
-    return bq.describe(bq.result(str(args.get("job_id") or ""), args.get("wait_seconds", 0)))
+    return bq.describe(bq.collected(bq.result(str(args.get("job_id") or ""), args.get("wait_seconds", 0))))
 
 
 def tool_queue(args):
