@@ -5336,7 +5336,7 @@ def lemonade_ready(jobs, policy=None):
     """Waiting jobs that only a Lemonade model can run (none of Strata's models fits them), or None.
     Lemonade runs only while Strata has no model; the dashboard and queue show these, and lemonade_plan decides:
     {"count", "model", "load_name", "runs_on_it", "steps"} for the Lemonade model most of them want first."""
-    ready = [j for j in jobs if j.get("status") == "waiting" and j.get("fits")
+    ready = [j for j in jobs if j.get("status") == "waiting" and j.get("fits") and not named_local(j)   # a named one never brings a turn on: it says so itself
              and all(k.startswith("lemonade-") for k in j["fits"])]
     if not ready:
         return None
