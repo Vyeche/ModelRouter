@@ -480,6 +480,32 @@ def _native(p, method, path, body=None, timeout=6):
         return status, None
 
 
+BUSY_METRIC = re.compile(r"^[A-Za-z_:][A-Za-z0-9_:]*requests_processing(?:\{[^}]*\})?\s+([0-9.eE+-]+)\s*$", re.M)
+
+
+def answering_now(p, timeout=3):
+    """Whether this server is answering a request right now, whoever sent it: True or False from its own
+    Prometheus page (<address>/metrics, the "requests_processing" number that OlliteRT and llama.cpp's server
+    publish), or None when it has no such page or number. Local servers only; one GET, never a redirect, at most
+    1 MB read, and nothing of the answer is kept but that number."""
+    if kind_of(p["base_url"]) != "local":
+        return None
+    u = urllib.parse.urlsplit(p["base_url"])
+    req = urllib.request.Request(f"{u.scheme}://{u.netloc}/metrics", headers={"Accept": "text/plain"})
+    if p.get("api_key"):
+        req.add_header("Authorization", "Bearer " + p["api_key"])
+    try:
+        with _opener("local").open(req, timeout=timeout) as r:
+            text = r.read(1 << 20).decode("utf-8", "replace")
+    except (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException):
+        return None
+    try:
+        got = [float(v) for v in BUSY_METRIC.findall(text)]
+    except ValueError:
+        return None
+    return any(v > 0 for v in got) if got else None
+
+
 def model_states(p, timeout=6):
     """What this server says about its own models, for a server whose model can be changed:
     {"way": "lmstudio" | "llamacpp", "models": {id: {"loaded": bool, "loading": bool, "instances": [ids]}}}, or
