@@ -2079,16 +2079,20 @@ def start_text(state=None):
     state = state or {}
     qs = queue_settings()
     open_ = [j.get("status") for j in all_jobs() if j.get("status") in OPEN]
-    parts = [f"{'Strata' if state.get('server') == 'strata' else 'Lemonade'} has {state['model_id']} loaded"
+    resting = state.get("server") != "lemonade" and strata_maintenance()
+    parts = ["Strata is in maintenance, so the queue leaves it alone" if resting else
+             f"{'Strata' if state.get('server') == 'strata' else 'Lemonade'} has {state['model_id']} loaded"
              if state.get("server") and state.get("model_id") else "no model is loaded on this PC",
              "the queue is free" if not open_ else
              f"the queue has {open_.count('waiting')} waiting and {open_.count('running')} running"]
     line = "Model Router now: " + "; ".join(parts) + "."
     if qs.get("spare"):
-        srv = []
-        for p in (x for x in _providers() if provider_ready(x)):
+        srv, provs = [], _providers()
+        for p in (x for x in provs if provider_ready(x)):
             c = (p.get("ctx") or {}).get(provider_first(p))
+            first = next((x for x in provs if p.get("backup_for") and x.get("id") == p.get("backup_for")), None)
             notes = (["small model"] if p.get("small") else []) + (
+                [f"only a backup for {first['name']}"] if first else []) + (
                 [f"jobs up to about {max(0, int((c - 512) / 1.2)):,} tokens"] if c else [])
             srv.append(p["name"] + (f" ({', '.join(notes)})" if notes else ""))
         if srv:

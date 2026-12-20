@@ -702,6 +702,15 @@ class Notices(unittest.TestCase):
             self.assertIn("Ollama loading is off", line)
             self.bq.set_queue_settings(ollama_load=True)
             self.assertIn("Ollama loading is on", self.bq.start_text({}))
+            self.bq._providers = lambda: [phone, dict(phone, id="spare", name="Spare", backup_for="phone")]
+            self.assertIn("Spare (small model, only a backup for Phone, jobs", self.bq.start_text({}))
+            loaded = {"server": "strata", "model_id": "big"}
+            self.assertIn("Strata has big loaded", self.bq.start_text(loaded))
+            self.bq.set_strata_maintenance(True, "a test")
+            line = self.bq.start_text(loaded)                    # resting: never offered as loaded
+            self.assertIn("Strata is in maintenance", line)
+            self.assertNotIn("has big loaded", line)
+            self.bq.set_strata_maintenance(False, "a test")
         finally:
             self.bq._providers, self.bq.ollama_settings = olds
             self.bq.set_queue_settings(spare=False, ollama_load=False)

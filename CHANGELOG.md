@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.13.2 (2026-12-20)
+
+### Fixed
+- **The line a chat gets at its start no longer offers a resting Strata or a backup as an ordinary server.** While
+  Strata is in maintenance the line says so, where it used to name the model as loaded. A server that is only a
+  backup for another is listed as "only a backup for" that server.
+
 ## 0.13.1 (2026-12-20)
 
 ### Fixed
