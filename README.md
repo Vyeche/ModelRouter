@@ -20,7 +20,8 @@ model only for jobs that allow it.
 
 **It never switches models behind your back.** Switching stays with you. The advice part only reads files and sends
 GET requests. The queue runs jobs on the model that is loaded, with one built-in exception: a short, batched Lemonade
-turn that always puts your Strata model back (see below).
+turn that always puts your Strata model back (see below). **Model switching** on added servers is off unless you
+switch it on and tick the servers it may touch (see "Model switching" below).
 
 ## Version and build
 
@@ -621,7 +622,26 @@ shows its own queue folder, starts nothing on the PC (no job, no Lemonade turn) 
 - **Buttons per job:** waiting jobs have **Run next**, **Up**, **Down** and **Cancel** (the dispatcher takes waiting
   jobs in this order, among those the loaded model can run); running jobs have **Cancel**; finished jobs have
   **Run again** (submits a copy; for a split job, the parts that finished are used again and only the others rerun).
-  It never switches models.
+  The page itself never switches models.
+- **Model switching:** a switch in the top bar, under Jobs. **Off by default**, and it does nothing until you also
+  tick **The queue may change the model here** in a server's own box on the Settings page (a server on this PC or
+  your network; LM Studio and llama.cpp's server are the two it can ask).
+  - **When:** three jobs wait for a model that server has on disk but hasn't loaded, or one has waited five minutes.
+    If a model the job accepts is loaded, or its order goes on to a server that just serves what it has, nothing
+    changes. Which model a job wants comes from the order you set on the Settings page; with no order set there is
+    no switching.
+  - **What:** the queue takes the loaded model out, loads the other one, runs the jobs, and puts the earlier model
+    back. At most one switch every ten minutes on a server, never while it is answering a queue job (the hub's
+    included), never during maintenance. Switching it off while a model is out still puts the earlier model back.
+  - **If the load fails,** the earlier model goes back, Notices says so, and that model isn't tried for an hour. A
+    switch that stops part-way is finished the next time the queue looks.
+  - **On the page:** a strip above the job list, only while a switch is waiting, under way or just failed: one
+    sentence, what happens next, and five steps (Enough jobs, Server free, Load model, Run jobs, Put back). Each
+    waiting job's row says the same in short.
+  - **Not covered:** Lemonade's own turns (they work as before, whatever this switch says), Strata's models, the
+    Ollama box (it keeps its model), servers on other machines behind the hub. A server on this PC is switched
+    only while nothing is loaded on Strata or Lemonade, and no Lemonade turn starts while its model is in.
+  - This has been tested with stand-in servers only. Try it first on a server nobody else is using.
 - **Answers** are shown formatted (a safe Markdown subset: headings, lists, tables, code, quotes; HTML is never run).
   **Copy** puts the answer on the clipboard; **Show as plain text** gives the exact answer.
 - **Finding jobs:** finished jobs are grouped by day; each row shows its mark and, for a failed job, why it
@@ -849,7 +869,7 @@ In the repo: [docs/REMOTE.md](docs/REMOTE.md) (using the queue from other machin
 and [docs/HUB-SETUP.md](docs/HUB-SETUP.md) (setting the hub up on a home server).
 
 ## Tests
-`python3 -W ignore -I -m unittest discover -s tests` (576 tests). They never touch real servers or files in the home
+`python3 -W ignore -I -m unittest discover -s tests` (579 tests). They never touch real servers or files in the home
 folder: `MODEL_ROUTER_CONFIG` points at an empty file, and the lab is a small test lab.
 - `test_router.py` (26): scoring, denylist, context limits, thinking variants, switch target, task guessing, and a check that the router itself never runs commands.
 - `test_batch.py` story (1 ordered end-to-end story with a fake Strata, a fake Lemonade and a fake omp): runs on Strata; refuses a review; waits for the right model while Lemonade is loaded and runs an unplaced job on Lemonade by exact name with thinking off; a guard 503 sends a job back to waiting; cancel; thinking on where the good score needs it; cloud only with `cloud_ok`, skipping a 410 model and remembering it; images never to the cloud; `@` neutralised for omp; bad ids; the per-caller limit; the MCP server.
@@ -864,7 +884,7 @@ folder: `MODEL_ROUTER_CONFIG` points at an empty file, and the lab is a small te
 - `test_nudge.py` (22): the reminder: side-job shapes in all five agents (OpenCode's tool names too), each suggested trigger, a written file named with the queue's state, the coding triggers and their loaded-model check, the Settings page's triggers, agents and spacing (bad values refused), code and notes left alone, Codex patches, once per session per 5 minutes, recorded without content and with the agent, the output for each agent (OpenCode's plain line before the work too), `agy`'s next-step delivery, the command never fails, the dashboard's count per caller and per agent (and jobs per agent), and the hook files and the standing rule.
 - `test_remote.py` (13): the front door and worker end to end on 127.0.0.1: tokens (short, wrong and worker tokens never work as client tokens), Origin, the MCP basics (202, 400, 405, no batches), the caller name comes from the token, file paths and unapproved `cloud_ok` refused, no worker means a quick plain answer, only the MCP tools run, call limits, no chunked bodies, one answer per request, a follow-up of a job that has files on the GPU PC is refused (one with only copies is fine), and `file_copies` is offered.
 - `test_providers.py` (27): servers added on the Servers page and the This PC readings, against a stand-in server on 127.0.0.1.
-- `test_switch.py` (12): model switching on added servers (off, and not on the page yet): asking LM Studio and llama.cpp's server what is loaded and to load or unload a model, against stand-ins that answer as their documentation says; when a load is due and every reason it waits; a failed load putting the earlier model back; and a queue pass with it on and off.
+- `test_switch.py` (15): model switching on added servers (off unless switched on): asking LM Studio and llama.cpp's server what is loaded and to load or unload a model, against stand-ins that answer as their documentation says; when a load is due and every reason it waits; a failed load putting the earlier model back; finishing a switch that died part-way; the page's sentences; and a queue pass with it on and off.
 - `test_split.py` (20): split jobs: one long text cut into parts that run at the same time, then joined.
 - `test_rules.py` (23) and `test_rules_page.py` (7): the queue's rules (defaults, matching, blocking, holds) and what the Rules page may save.
 - `test_guided.py` (14): guided runs: the checks, the no-code rule, the levels and the reviewer order, with stand-in reviewers.

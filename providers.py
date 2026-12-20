@@ -206,6 +206,11 @@ def save(p):
         raise ValueError("'give it queue jobs' is true or false")
     if jobs and kind != "local":
         raise ValueError("only a server on this PC or the home network can take queue jobs")
+    switch = p.get("switch", False)
+    if not isinstance(switch, bool):
+        raise ValueError("'the queue may change the model here' is true or false")
+    if switch and kind != "local":
+        raise ValueError("the queue may change the model only on a server on this PC or the home network")
 
     def change(cfg):
         lst = cfg.get("providers") if isinstance(cfg.get("providers"), list) else []
@@ -222,7 +227,7 @@ def save(p):
                 raise ValueError(f"{x.get('name') or 'another provider'} already uses that base URL")
         new = old if old is not None else {"id": _slug(name, {x.get("id") for x in lst if isinstance(x, dict)})}
         moved = old is not None and old.get("base_url", "").rstrip("/") != url
-        new.update(name=name, base_url=url, models=list(models), on=on, jobs=jobs)
+        new.update(name=name, base_url=url, models=list(models), on=on, jobs=jobs, switch=switch)
         if key:
             new["api_key"] = key
         elif p.get("clear_key") or moved:

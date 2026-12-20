@@ -340,7 +340,7 @@ INSTRUCTIONS = (
     "side job over and returns a job id at once; collect the answer later with `result`; `queue` lists jobs; "
     "`cancel` stops one; `rate` marks a checked answer 1-10 (please do, for every job). A finished job carries a handoff note; pass its id as "
     "`continue_from` in a new `submit` to have another model carry the work on. For a chain, submit the first "
-    "job, wait for its id, then submit the follow-up: never both in one set of parallel calls. Jobs run on a suitable loaded local model; the only switch is the queue's own short, batched Lemonade turn. Set cloud_ok only when "
+    "job, wait for its id, then submit the follow-up: never both in one set of parallel calls. Jobs run on a suitable loaded local model; the queue switches a model only for its own short, batched Lemonade turn, or on an added server whose owner switched Model switching on. Set cloud_ok only when "
     "the prompt and files may leave this PC. Added servers have small context windows: `queue` and each `submit` "
     "reply say how big a job each can take; keep jobs under that, or split them, if you want them to run there.\n\n"
     "If your client presents MCP tools as xd:// devices instead of callable functions (OMP does), never emit a "

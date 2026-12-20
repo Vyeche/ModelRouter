@@ -14,7 +14,7 @@ Origin and a custom request header (no cross-site requests).
 
 Shows: Strata's and Lemonade's loaded model and state; waiting jobs per model (to judge whether a switch is
 worth it); every job with what it waits for or where it ran, its prompt and answer; the cloud skip list.
-Actions: cancel, move a waiting job (run next, up, down) and run a finished job again. It never switches models.
+Actions: cancel, move a waiting job (run next, up, down) and run a finished job again. It never switches models itself.
 Standard library only.
 """
 import argparse
@@ -291,7 +291,7 @@ def builtin_servers(have=None, nas=None):
 
 def _prov_summary(p):
     """A provider as the Settings history keeps it: never the key, only whether one is saved."""
-    return {k: p.get(k) for k in ("name", "base_url", "models", "on", "jobs", "key_set")} if p else None
+    return {k: p.get(k) for k in ("name", "base_url", "models", "on", "jobs", "switch", "key_set")} if p else None
 
 
 def _builtin_url(which):
@@ -1291,6 +1291,7 @@ def state():
         "server": st.get("server"), "model_id": st.get("model_id"), "lemonade": st.get("lemonade"),
         "lemonade_ready": bq.lemonade_ready(jobs, policy) if hasattr(bq, "lemonade_ready") else None,
         "lemonade_turn": bq.last_turn() if hasattr(bq, "last_turn") else {},
+        "switching": _safe(bq.switch_view, None),          # the Model switching strip; None while the switch is off
         "turn_rule": bq.turn_settings(policy) if hasattr(bq, "turn_settings") else None,
         "nas": nas, "have": have, "scores": not bq.no_scores(),
         "settings": bq.queue_settings(), "cloud_max": bq.CLOUD_MAX,
@@ -2279,6 +2280,23 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
 .maint-row .btn { flex: none; padding: 4px 16px; font-weight: 600 !important; border-color: var(--accent); color: var(--accent-text); } .maint-row .btn.primary { color: var(--on-accent); }
 @media (max-width: 860px) { .maint-set { grid-template-columns: minmax(0, 1fr); } }
 @media (max-width: 640px) { .maint-set { padding: 14px 16px; } .maint-row input[type=text], .maint-row select, .maint-row .btn { min-height: 44px; flex: 1 1 100%; } }
+.sw-strip { margin: 0 0 14px; padding: 12px 16px; }
+.sw-strip h2 { margin: 0 0 6px; font-size: .95rem; }
+.sw-item + .sw-item { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); }
+.sw-item p { margin: 0 0 8px; font-size: .9rem; max-width: 80ch; overflow-wrap: anywhere; }
+.sw-next { color: var(--muted); }
+.sw-steps { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px 0; font-size: .8rem; color: var(--muted); }
+.sw-steps li { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.sw-steps li + li::before { content: ""; width: 18px; height: 1px; background: var(--line-2); margin: 0 8px; }
+.sw-mark { width: 1.1em; text-align: center; }
+.sw-done { color: var(--text); } .sw-done .sw-mark { color: var(--ok); }
+.sw-now { color: var(--accent-text); font-weight: 600; }
+.sw-failed { color: var(--bad-text); font-weight: 600; }
+.pd-check { display: flex; gap: 10px; align-items: flex-start; margin: 0; font-size: .86rem; color: var(--muted); cursor: pointer; }
+.pd-check[hidden] { display: none; }
+.pd-check input { flex: none; width: 20px; height: 20px; margin: 2px 0 0; accent-color: var(--accent); }
+.pd-check b { color: var(--text); }
+@media (max-width: 640px) { .sw-steps { gap: 6px 18px; } .sw-steps li + li::before { content: none; } .pd-check { min-height: 44px; } }
 .lemon-ready h2 { margin: 0 0 4px; font-size: .95rem; }
 .lemon-ready p { margin: 0 0 8px; color: var(--muted); font-size: .86rem; max-width: 75ch; }
 .lemon-ready ol { margin: 0; padding-left: 1.3em; font-size: .84rem; color: var(--muted); }
@@ -2427,7 +2445,9 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
       <div class="sg-c" id="srv-cloud"></div></div>
     <div class="sgroup" id="sg-jobs" role="group" aria-labelledby="sg-jobs-l"><span class="sg-l" id="sg-jobs-l">Jobs</span>
     <button class="lonly" id="split" type="button" aria-pressed="false" hidden
-      data-tip="Split jobs. While it's on, a job that asks to be split (a long text to summarise, list or pull things out of) is cut into parts that run at the same time on different servers, then one model joins their answers. Off, such a job runs whole, as one job. Strata and Lemonade never take parts of one job together."><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 8h3.5M5.5 8 9 4.5h5M5.5 8H14M5.5 8 9 11.5h5"/></svg><span id="split-t">Split jobs</span></button></div>
+      data-tip="Split jobs. While it's on, a job that asks to be split (a long text to summarise, list or pull things out of) is cut into parts that run at the same time on different servers, then one model joins their answers. Off, such a job runs whole, as one job. Strata and Lemonade never take parts of one job together."><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 8h3.5M5.5 8 9 4.5h5M5.5 8H14M5.5 8 9 11.5h5"/></svg><span id="split-t">Split jobs</span></button>
+    <button class="lonly" id="switching" type="button" aria-pressed="false" hidden
+      data-tip="Model switching. While it's on, the queue may load another model on the servers where you ticked “The queue may change the model here” (Settings, in the server's own box). When 3 jobs wait for a model that server has but hasn't loaded, or one has waited 5 minutes, the queue loads it, runs them and puts the earlier model back. Off, the queue uses only what is already loaded. Lemonade's own turns don't depend on this switch."><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 5.5h10l-2.5-2.5M13 10.5H3l2.5 2.5"/></svg><span id="switching-t">Model switching</span></button></div>
   </div>
   <div id="sr" class="sr-only" aria-live="polite"></div>
 </div></header>
@@ -2516,6 +2536,7 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
         up in config.json; the README shows how.</p>
       <p><button class="btn primary" type="button" id="first-add">+ Add a server</button></p>
     </section>
+    <section class="box sw-strip" id="sw-strip" hidden aria-live="polite" aria-label="Model switching"></section>
     <section class="box lemon-ready" id="lemon-ready" hidden aria-live="polite"></section>
     <div class="tabs" role="tablist" id="tabs" aria-label="Job lists"></div>
     <div class="filters" id="filters"></div>
@@ -2649,7 +2670,11 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
           <ul class="mlist" id="pd-mlist"></ul></div>
         <p class="side" id="pd-jobs-f">On this PC or your network, it helps the queue while <b>Spare servers</b> (top bar) is on:
           one chat or code job at a time, with the first model you chose. Never code reviews, tools jobs or images, and the
-          queue never loads or switches a model on it.</p>
+          queue never loads or switches a model on it unless you tick the box below.</p>
+        <p class="side" id="pd-switch-f"><label class="pd-check"><input type="checkbox" id="pd-switch">
+          <span><b>The queue may change the model here.</b> While <b>Model switching</b> (top bar) is on, the queue loads the
+          model waiting jobs ask for, runs them, then puts the earlier model back. Works with LM Studio and llama.cpp's
+          server. Leave it off for a server other people use.</span></label></p>
         <p class="pd-msg" id="pd-msg" role="status"></p>
       </div>
       <div class="dlg-foot"><button class="btn danger" type="button" id="pd-rm" hidden>Remove provider</button>
@@ -2856,6 +2881,36 @@ $("split").addEventListener("click", () => {
   data.settings.split = on; renderSplit();
   saveSettings({split: on}, on ? "Split jobs on: long jobs that ask for it are cut into parts" : "Split jobs off: every job runs whole");
 });
+function renderSwitching() {
+  const b = $("switching"), on = !!(data.settings && data.settings.switching);
+  b.hidden = !data.settings || !!data.hub;       // the hub changes no machine's model
+  b.setAttribute("aria-pressed", on ? "true" : "false");
+  $("switching-t").textContent = on ? "Model switching: on" : "Model switching: off";
+}
+$("switching").addEventListener("click", () => {
+  const on = !(data.settings && data.settings.switching);
+  data.settings.switching = on; renderSwitching();
+  saveSettings({switching: on}, on ? "Model switching on: the queue may load another model on the servers you ticked" : "Model switching off: the queue uses only what is loaded");
+});
+// The strip above the job list: shown only while Model switching is on and a switch is waiting, under way or just
+// failed. One sentence, what happens next, and the five steps with a mark and a word each (never colour alone).
+let swShown = "";
+function renderSwStrip() {
+  const sw = data.switching, box = $("sw-strip"), items = sw ? sw.items : [];
+  const key = JSON.stringify(items);
+  box.hidden = !items.length;
+  if (key === swShown) return;                 // unchanged: leave it, so a screen reader isn't told again
+  swShown = key;
+  if (box.hidden) { box.replaceChildren(); return; }
+  const MARK = {done: "✓", now: "●", failed: "✕", todo: "○"}, WORD = {done: " (done)", now: " (now)", failed: " (failed)", todo: ""};
+  box.replaceChildren(el("h2", {text: "Model switching"}), ...items.map(it => el("div", {class: "sw-item"},
+    el("p", {}, it.text, it.next ? el("span", {class: "sw-next", text: " " + it.next + "."}) : ""),
+    el("ol", {class: "sw-steps"}, ...sw.steps.map((s, i) => {
+      const st = it.state === "failed" && i === it.step ? "failed" : i < it.step ? "done" : i === it.step ? "now" : "todo";
+      return el("li", {class: "sw-" + st}, el("span", {class: "sw-mark", "aria-hidden": "true", text: MARK[st]}), s,
+        el("span", {class: "sr-only", text: WORD[st]}));
+    })))));
+}
 // What is set up here. Nothing is required, so what isn't here is left out instead of shown as down.
 const have = (k) => !data || !data.have || !!data.have[k];
 const cloudSetUp = () => (data.cloud_known || []).length > 0 || !!data.hub;
@@ -2863,7 +2918,7 @@ const addServer = () => { location.hash = "#settings"; setTimeout(() => openProv
 $("first-add").addEventListener("click", addServer);
 $("srv-add").addEventListener("click", addServer);
 function renderServers() {
-  renderLocalOnly(); renderSpare(); renderSplit();
+  renderLocalOnly(); renderSpare(); renderSplit(); renderSwitching();
   // Grouped by what they do: this PC's own servers; the spares (the Ollama box, added servers on this PC or the
   // network) with their switch; the cloud (and cloud providers) with the Local only switch.
   const box = $("srv-pc"), spareBox = $("srv-spare"), cloudBox = $("srv-cloud");
@@ -3978,7 +4033,7 @@ function renderAll(force) {
   showCurrentTab();
   renderServers();
   if (tipFor && !tipFor.isConnected) hideTip();   // its element was redrawn
-  if (view === "queue") { renderMaintQueue(); renderLemonReady(); renderToday(); renderTabs(); renderJobs(force); renderSide(); }
+  if (view === "queue") { renderMaintQueue(); renderSwStrip(); renderLemonReady(); renderToday(); renderTabs(); renderJobs(force); renderSide(); }
   else if (view === "stats") renderStats();
   else if (view === "notices") renderNotices();
   else if (view === "server-list") renderServerList(force);
@@ -4308,6 +4363,8 @@ function pdKind() {
   // Queue jobs: only a server on this PC, the home network or Tailscale (the saver refuses it for a cloud one too).
   const jobsOk = k === "local";
   $("pd-jobs-f").hidden = !!(pd && pd.builtin) || !jobsOk;
+  $("pd-switch-f").hidden = $("pd-jobs-f").hidden;
+  if ($("pd-switch-f").hidden) $("pd-switch").checked = false;
 }
 let provOpener = null;      // what had focus when the dialog opened; it gets focus back on close
 function openProv(p, builtin) {
@@ -4323,6 +4380,7 @@ function openProv(p, builtin) {
         "(then sign out and in again), or in /etc/environment for everyone on this PC. Then restart model-router-dashboard."})[builtin.id];
   for (const id of ["pd-name-f", "pd-key-f", "pd-models-f"]) $(id).hidden = b;
   $("pd-name").value = p ? p.name : "";
+  $("pd-switch").checked = !!(p && p.switch);
   $("pd-url").value = b ? (builtin.url || "") : p ? p.base_url : "";
   $("pd-key").value = ""; $("pd-key").type = "password"; $("pd-eye").textContent = "Show"; $("pd-eye").setAttribute("aria-pressed", "false");
   $("pd-key").placeholder = pd.keySet ? "Key saved: leave empty to keep it" : "Paste your API key";
@@ -4375,7 +4433,8 @@ $("pd-form").addEventListener("submit", async (ev) => {
   try {
     if (pd.builtin) await postProv({action: pd.builtin.id, url: $("pd-url").value.trim()});
     else await postProv({action: "save", provider: {id: pd.id || undefined, name: $("pd-name").value.trim(), base_url: $("pd-url").value.trim(),
-      api_key: $("pd-key").value.trim() || undefined, clear_key: pd.clear || undefined, models: [...pd.models], on: true}});
+      api_key: $("pd-key").value.trim() || undefined, clear_key: pd.clear || undefined, models: [...pd.models], on: true,
+      switch: $("pd-switch").checked}});
     $("prov-dlg").close(); refresh();
   } catch (e) { pdMsg(e.message, true); }
 });
