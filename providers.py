@@ -128,7 +128,9 @@ def _clean(p):
            "models": models, "on": p.get("on") is not False, "kind": kind,
            "jobs": p.get("jobs") is True and kind == "local",     # queue jobs: local only, and only when ticked
            "switch": p.get("switch") is True and kind == "local",  # the queue may change its model (#215): ticked only
-           "small": p.get("small") is True and kind == "local"}    # its owner's word: a small model, for small jobs
+           "small": p.get("small") is True and kind == "local",    # its owner's word: a small model, for small jobs
+           # a backup: it takes queue jobs only while the server it names is off or not answering (#284)
+           "backup_for": p["backup_for"] if isinstance(p.get("backup_for"), str) and kind == "local" else ""}
     if isinstance(p.get("api_key"), str) and p["api_key"]:
         out["api_key"] = p["api_key"]
     return out
@@ -216,6 +218,11 @@ def save(p):
     if not isinstance(small, bool):
         raise ValueError("'small model' is true or false")
     small = small and kind == "local"          # a tag for the queue's own helpers: it says nothing about a cloud model
+    backup_for = p.get("backup_for") or ""
+    if not isinstance(backup_for, str):
+        raise ValueError("'backup for' names another server, or is empty")
+    if kind != "local":
+        backup_for = ""                         # only a server at home takes queue jobs at all
 
     def change(cfg):
         lst = cfg.get("providers") if isinstance(cfg.get("providers"), list) else []
@@ -231,8 +238,22 @@ def save(p):
                     and _host_port(x["base_url"]) == _host_port(url) and x.get("base_url", "").rstrip("/") == url:
                 raise ValueError(f"{x.get('name') or 'another provider'} already uses that base URL")
         new = old if old is not None else {"id": _slug(name, {x.get("id") for x in lst if isinstance(x, dict)})}
+        if backup_for:
+            # One step only: a backup backs up an ordinary server at home, never itself or another backup.
+            first = next((x for x in lst if isinstance(x, dict) and x.get("id") == backup_for), None)
+            if first is None or first is old or (_clean(first) or {}).get("kind") != "local":
+                raise ValueError("a backup needs another server on this PC or the home network to back up")
+            if first.get("backup_for"):
+                raise ValueError(f"{first.get('name') or 'that server'} is a backup itself: choose a server that isn't")
+            if old is not None and any(isinstance(x, dict) and x.get("backup_for") == old.get("id") for x in lst):
+                raise ValueError("another server is this one's backup, so this one can't be a backup too")
         moved = old is not None and old.get("base_url", "").rstrip("/") != url
-        new.update(name=name, base_url=url, models=list(models), on=on, jobs=jobs, switch=switch, small=small)
+        new.update(name=name, base_url=url, models=list(models), on=on, jobs=jobs, switch=switch, small=small,
+                   backup_for=backup_for)
+        if kind != "local" and old is not None:
+            for x in lst:                     # it moved to the cloud: nothing at home is its backup any more
+                if isinstance(x, dict) and x.get("backup_for") == old.get("id"):
+                    x["backup_for"] = ""
         if key:
             new["api_key"] = key
         elif p.get("clear_key") or moved:
@@ -252,6 +273,9 @@ def remove(pid):
         if len(keep) == len(lst):
             raise ValueError("that provider is gone: reload the page")
         name = next(x.get("name") for x in lst if isinstance(x, dict) and x.get("id") == pid)
+        for x in keep:                        # its backup has nothing to back up now: an ordinary server again
+            if isinstance(x, dict) and x.get("backup_for") == pid:
+                x["backup_for"] = ""
         cfg["providers"] = keep
         return name or pid
     return _write_config(change)

@@ -438,6 +438,28 @@ class SwitchPlan(unittest.TestCase):
             with self.assertRaises(ValueError):
                 prov.save({"name": "Odd", "base_url": "http://192.168.1.51:1234/v1", "models": ["m"], "small": "yes"})
 
+    def test_a_backup_names_one_ordinary_server_at_home(self):
+        cfg = os.path.join(tempfile.mkdtemp(), "config.json")
+        with mock.patch.object(self.mr, "CONFIG_PATH", cfg):
+            one, _ = prov.save({"name": "Phone", "base_url": "http://192.168.1.50:8000/v1", "models": ["g"]})
+            two = {"name": "Old phone", "base_url": "http://192.168.1.51:8000/v1", "models": ["g"]}
+            got, _ = prov.save(dict(two, backup_for=one["id"]))
+            self.assertEqual(got["backup_for"], one["id"])
+            self.assertEqual(prov.public([got])[0]["backup_for"], one["id"])        # the page gets it
+            for bad in (dict(two, id=got["id"], backup_for=got["id"]),              # itself
+                        dict(two, id=got["id"], backup_for="nobody"),               # a server that isn't there
+                        dict(two, id=got["id"], backup_for=7),
+                        {"id": one["id"], "name": "Phone", "base_url": "http://192.168.1.50:8000/v1", "models": ["g"],
+                         "backup_for": got["id"]},                                  # a backup's backup; and it has one
+                        {"name": "Third", "base_url": "http://192.168.1.52:8000/v1", "models": ["g"],
+                         "backup_for": got["id"]}):                                 # a backup can't be backed up
+                with self.assertRaises(ValueError):
+                    prov.save(bad)
+            far, _ = prov.save({"name": "Far", "base_url": "https://example.com/v1", "models": ["m"], "backup_for": one["id"]})
+            self.assertEqual(far["backup_for"], "")                                 # a cloud server takes no queue jobs
+            prov.remove(one["id"])                                                  # nothing to back up: ordinary again
+            self.assertEqual(next(p for p in prov.providers() if p["id"] == got["id"])["backup_for"], "")
+
     def test_the_earlier_model_goes_back_when_its_jobs_are_done(self):
         bq, now = self.bq, time.time()
         rec = {"lms": {"state": "using", "now": "coder", "earlier": ["vision"], "since": now - 30}}

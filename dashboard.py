@@ -329,7 +329,7 @@ def builtin_servers(have=None, nas=None, st=None):
 
 def _prov_summary(p):
     """A provider as the Settings history keeps it: never the key, only whether one is saved."""
-    return {k: p.get(k) for k in ("name", "base_url", "models", "on", "jobs", "switch", "small", "key_set")} if p else None
+    return {k: p.get(k) for k in ("name", "base_url", "models", "on", "jobs", "switch", "small", "backup_for", "key_set")} if p else None
 
 
 def _builtin_url(which):
@@ -2336,6 +2336,11 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
 .pd-check[hidden] { display: none; }
 .pd-check input { flex: none; width: 20px; height: 20px; margin: 2px 0 0; accent-color: var(--accent); }
 .pd-check b { color: var(--text); }
+#pd-backup-f { display: grid; gap: 6px; margin: 0; font-size: .86rem; } #pd-backup-f[hidden] { display: none; }
+#pd-backup-f b { color: var(--text); }
+#pd-backup { font: inherit; color: var(--text); background: var(--panel-2); border: 1px solid var(--line-2); border-radius: 8px;
+  padding: 8px 10px; min-height: 44px; width: 100%; max-width: 320px; }
+#pd-backup:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 @media (max-width: 640px) { .sw-steps { gap: 6px 18px; } .sw-steps li + li::before { content: none; } .pd-check { min-height: 44px; } }
 .lemon-ready h2 { margin: 0 0 4px; font-size: .95rem; }
 .lemon-ready p { margin: 0 0 8px; color: var(--muted); font-size: .86rem; max-width: 75ch; }
@@ -2720,6 +2725,10 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
         <p class="side" id="pd-small-f"><label class="pd-check"><input type="checkbox" id="pd-small">
           <span><b>Small model.</b> Tag this server as one that runs a small model (a phone, a small box). The page and
           whoever sends jobs see the tag, so they keep jobs for it short and simple. It doesn't change where jobs go.</span></label></p>
+        <p class="side" id="pd-backup-f"><label for="pd-backup"><b>Backup for</b></label>
+          <select id="pd-backup" aria-describedby="pd-backup-h"></select>
+          <span id="pd-backup-h">A backup takes queue jobs only while the server you choose is switched off or not
+          answering. While that server is only busy, jobs wait for it. A job that names this server still runs here.</span></p>
         <p class="pd-msg" id="pd-msg" role="status"></p>
       </div>
       <div class="dlg-foot"><button class="btn danger" type="button" id="pd-rm" hidden>Remove provider</button>
@@ -4381,6 +4390,10 @@ async function postProv(body) {
 function smallTag() {
   return el("span", {class: "tag small-tag", text: "small model", title: "A small model: for short, simple jobs. A tag only; it doesn't change where jobs go."});
 }
+function backupTag(p) {
+  const first = p.backup_for && (data.providers || []).find(x => x.id === p.backup_for);
+  return first ? el("span", {class: "tag small-tag", text: "backup for " + first.name, title: "Takes queue jobs only while " + first.name + " is switched off or not answering."}) : null;
+}
 function renderProviders() {
   if (pd) return;          // the dialog is open: keep the button that opened it; the list redraws when it closes
   const ul = $("plist"); ul.replaceChildren();
@@ -4398,7 +4411,7 @@ function renderProviders() {
     const models = p.models || [];
     const badge = p.status === true ? ["ok", "Working"] : p.status === false ? ["bad", "Check failed"] : ["", "Not checked"];
     ul.append(el("li", {class: "prow" + (p.on ? "" : " off")},
-      el("div", {class: "pmain"}, el("b", {text: p.name}), el("span", {class: "tag", text: p.kind === "cloud" ? "cloud" : "local"}), p.small ? smallTag() : null,
+      el("div", {class: "pmain"}, el("b", {text: p.name}), el("span", {class: "tag", text: p.kind === "cloud" ? "cloud" : "local"}), p.small ? smallTag() : null, backupTag(p),
         el("span", {class: "side", text: (models.length ? models.length + " model" + (models.length > 1 ? "s" : "") + ": " + models.slice(0, 3).join(", ") + (models.length > 3 ? " · +" + (models.length - 3) + " more" : "") : "no models chosen") +
           (models.length && p.ctx && p.ctx[models[0]] ? " · loaded with " + ctxK(p.ctx[models[0]]) + " of context (bigger jobs go elsewhere)" : "") +
           (p.on ? "" : " · switched off") + (p.kind === "local" && p.on && data.settings && data.settings.spare ? " · takes idle queue jobs" : "") + (p.status === false && p.why ? " · " + p.why : "")})),
@@ -4429,6 +4442,9 @@ function pdKind() {
   if ($("pd-switch-f").hidden) $("pd-switch").checked = false;
   $("pd-small-f").hidden = $("pd-jobs-f").hidden;
   if ($("pd-small-f").hidden) $("pd-small").checked = false;
+  // Backup for: only when another ordinary server at home could be backed up, and nothing is this one's backup.
+  $("pd-backup-f").hidden = $("pd-jobs-f").hidden || $("pd-backup").options.length < 2;
+  if ($("pd-backup-f").hidden) $("pd-backup").value = "";
 }
 let provOpener = null;      // what had focus when the dialog opened; it gets focus back on close
 function openProv(p, builtin) {
@@ -4446,6 +4462,10 @@ function openProv(p, builtin) {
   $("pd-name").value = p ? p.name : "";
   $("pd-switch").checked = !!(p && p.switch);
   $("pd-small").checked = !!(p && p.small);
+  const all = data.providers || [], mine = p ? p.id : null;
+  const firsts = all.some(x => x.backup_for === mine && mine) ? [] : all.filter(x => x.id !== mine && x.kind === "local" && !x.backup_for);
+  $("pd-backup").replaceChildren(el("option", {value: "", text: "No: an ordinary server"}), ...firsts.map(x => el("option", {value: x.id, text: x.name})));
+  $("pd-backup").value = p && firsts.some(x => x.id === p.backup_for) ? p.backup_for : "";
   $("pd-url").value = b ? (builtin.url || "") : p ? p.base_url : "";
   $("pd-key").value = ""; $("pd-key").type = "password"; $("pd-eye").textContent = "Show"; $("pd-eye").setAttribute("aria-pressed", "false");
   $("pd-key").placeholder = pd.keySet ? "Key saved: leave empty to keep it" : "Paste your API key";
@@ -4499,7 +4519,7 @@ $("pd-form").addEventListener("submit", async (ev) => {
     if (pd.builtin) await postProv({action: pd.builtin.id, url: $("pd-url").value.trim()});
     else await postProv({action: "save", provider: {id: pd.id || undefined, name: $("pd-name").value.trim(), base_url: $("pd-url").value.trim(),
       api_key: $("pd-key").value.trim() || undefined, clear_key: pd.clear || undefined, models: [...pd.models], on: true,
-      switch: $("pd-switch").checked, small: $("pd-small").checked}});
+      switch: $("pd-switch").checked, small: $("pd-small").checked, backup_for: $("pd-backup").value}});
     $("prov-dlg").close(); refresh();
   } catch (e) { pdMsg(e.message, true); }
 });
