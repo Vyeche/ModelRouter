@@ -126,7 +126,8 @@ def _clean(p):
     models = [m for m in p.get("models") or [] if isinstance(m, str) and MODEL.fullmatch(m)][:MAX_MODELS]
     out = {"id": p["id"], "name": str(p.get("name") or p["id"])[:40], "base_url": p["base_url"].rstrip("/"),
            "models": models, "on": p.get("on") is not False, "kind": kind,
-           "jobs": p.get("jobs") is True and kind == "local"}     # queue jobs: local only, and only when ticked
+           "jobs": p.get("jobs") is True and kind == "local",     # queue jobs: local only, and only when ticked
+           "switch": p.get("switch") is True and kind == "local"}  # the queue may change its model (#215): ticked only
     if isinstance(p.get("api_key"), str) and p["api_key"]:
         out["api_key"] = p["api_key"]
     return out
