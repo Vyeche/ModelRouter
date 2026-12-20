@@ -15,6 +15,10 @@
   six test files that were not listed, one answer on where the cloud order comes from (`config.json`), and plain
   words on using your own Ollama and on a cloud-only setup (#214).
 
+### Removed
+- **The automatic release draft on GitHub.** It worked out its own version number and called a sync "v0.2.1" and
+  later "v0.4.2", versions that were never built. Release notes are written by hand from this file.
+
 ## 0.6.1 (2026-12-19): the two-minute wait counts from when Strata goes off
 
 ### Fixed

@@ -71,8 +71,9 @@ the pieces do.
   the sync is a plain fast-forward push. If the patterns change, scrub only the new commits and add them on top of
   GitHub `main`. Never rewrite what is already public: ids are what links, forks and review tasks point at. If a
   push isn't a fast-forward, stop: never force-push GitHub `main` without the maintainer's yes.
-- **Every sync goes through a GitHub pull request**, so GitHub has a record of what arrived, the checks and the
-  review bot run before `main` moves, and the release notes drafter has something to list:
+- **Every sync goes through a GitHub pull request**, so GitHub has a record of what arrived, and the checks and the
+  review bot run before `main` moves. Release notes are written by hand from `CHANGELOG.md` (`docs/RELEASING.md`);
+  there is no automatic release draft, because it named versions that were never built:
   1. Push the scrubbed, scanned commits to a branch named `sync/YYYY-MM-DD` and open a pull request to `main` with
      the usual template. List the Gitea pull requests it carries.
   2. Wait for the checks and the review. Fix what the review finds on Gitea (branch and PR there as usual), scrub
