@@ -23,6 +23,11 @@
 - **Model switching, first piece (#215).** The program can now ask LM Studio (0.4 or newer) and llama.cpp's server
   which models they have and which are loaded, and can ask them to load or unload one. Nothing calls this yet: the
   queue still never loads or switches a model on an added server. It has only run against stand-in servers.
+- **Model switching, second piece (#215).** The queue can now decide when a load is due and carry it out: three
+  jobs wait for a model the server has on disk but not loaded (or one has waited five minutes), the server is free,
+  the last switch there is ten minutes old; then it loads the model, runs the jobs and puts the earlier model back.
+  A failed load puts the earlier model back, posts a notice and rests that model for an hour. It is off: the
+  setting has no switch on the page yet and no server can be ticked from the page, so nothing changes for anyone.
 
 ## 0.6.1 (2026-12-19): the two-minute wait counts from when Strata goes off
 

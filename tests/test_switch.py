@@ -210,3 +210,164 @@ class SwitchWays(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+import time  # noqa: E402
+from types import SimpleNamespace  # noqa: E402
+from unittest import mock  # noqa: E402
+
+import test_dispatch as td  # noqa: E402  (the dispatch tests' throwaway queue and stand-ins)
+
+DESK = {"id": "lms", "name": "Desk", "base_url": "http://192.168.1.50:1234/v1", "models": ["coder", "vision"],
+        "on": True, "kind": "local", "jobs": True, "switch": True, "ctx": {}}
+VISION_LOADED = {"lms": {"way": "lmstudio", "models": {
+    "vision": {"loaded": True, "loading": False, "instances": ["vision"]},
+    "coder": {"loaded": False, "loading": False, "instances": []}}}}
+ON = {"switching": True}
+
+
+class SwitchPlan(unittest.TestCase):
+    """When the queue loads another model on an added server, and every reason it waits (#215). Nothing is loaded."""
+    setUp = td.DispatchRouting.setUp
+    tearDown = td.DispatchRouting.tearDown
+    waiting = td.DispatchRouting.waiting
+
+    def coding(self, n, waited=70, **kw):
+        return self.waiting(n, task="code", fits={}, prov_on=["prov-lms/coder"], created=time.time() - waited, **kw)
+
+    def plan(self, jobs, states=VISION_LOADED, qs=ON, provs=(DESK,), **kw):
+        return self.bq.switch_plan(jobs, [dict(p) for p in provs], states, qs, time.time(), rec=kw.pop("rec", {}), **kw)
+
+    def test_off_by_default_and_only_for_a_ticked_server(self):
+        bq, jobs = self.bq, [self.coding(n) for n in (1, 2, 3)]
+        self.assertIs(bq.queue_settings()["switching"], False)
+        self.assertEqual(self.plan(jobs, qs={"switching": False}), [])
+        self.assertEqual(self.plan(jobs, provs=(dict(DESK, switch=False),)), [])
+        self.assertTrue(self.plan(jobs)[0]["go"])
+        with mock.patch.dict(os.environ, {"MODEL_ROUTER_LOOK_ONLY": "1"}):
+            self.assertEqual(self.plan(jobs), [])
+        with mock.patch.dict(os.environ, {"MODEL_ROUTER_HUB": "on"}):
+            self.assertEqual(self.plan(jobs), [])
+
+    def test_three_jobs_or_five_minutes(self):
+        two = [self.coding(1), self.coding(2)]
+        e = self.plan(two)[0]
+        self.assertEqual((e["go"], e["have"], e["need"], e["step"], e["model"], e["earlier"]),
+                         (False, 2, 3, 0, "coder", ["vision"]))
+        self.assertEqual(e["next"], "Loads at 3 jobs, or in 4 min")
+        self.assertTrue(self.plan(two + [self.coding(3)])[0]["go"])
+        self.assertTrue(self.plan([self.coding(4, waited=301)])[0]["go"])           # one that waited five minutes
+        fits_here = self.waiting(5, task="code", fits={"iq3s": False}, prov_on=["prov-lms/coder"], created=time.time() - 10)
+        self.assertEqual(self.plan([fits_here]), [])                                # a model here gets its first minute
+
+    def test_a_loaded_model_the_job_accepts_stays(self):
+        either = [self.waiting(n, task="code", fits={}, prov_on=["prov-lms/coder", "prov-lms/vision"],
+                               created=time.time() - 400) for n in (1, 2, 3)]
+        self.assertEqual(self.plan(either), [])                                     # good enough stays: no switch
+        no_order = [self.waiting(9, task="code", fits={}, created=time.time() - 400)]
+        self.assertEqual(self.plan(no_order), [])                                   # no order set: nothing to choose by
+        self.assertEqual(self.plan([self.coding(n) for n in (1, 2, 3)], states={}), [])   # the server can't be read
+
+    def test_every_reason_for_waiting_is_named(self):
+        jobs, now = [self.coding(n) for n in (1, 2, 3)], time.time()
+        why = lambda **kw: self.plan(jobs, **kw)[0]
+        self.assertIn("busy with a job", why(busy={"lms"})["why"])
+        e = why(rec={"lms": {"state": "done", "ended": now - 60}})
+        self.assertEqual((e["go"], e["why"], e["next"]),
+                         (False, "the last switch there was less than 10 minutes ago", "Loads in 9 min"))
+        e = why(rec={"lms": {"state": "failed", "ended": now - 3000, "rest": {"coder": now + 1800}}})
+        self.assertEqual((e["why"], e["next"]), ("coder didn't load last time", "Tries again in 30 min"))
+        self.assertIn("another switch", why(rec={"lms": {"state": "using", "now": "x"}})["why"])
+        with mock.patch.object(self.bq, "strata_maintenance", lambda *a: {"since": 1}):
+            self.assertEqual(why()["why"], "maintenance is on")
+        here = (dict(DESK, base_url="http://127.0.0.1:1234/v1"),)                   # a server on this PC itself
+        self.assertEqual(why(provs=here, pc_free=False)["why"], "this PC is answering someone")
+        self.assertIn("two never run at once", why(provs=here, pc_empty=False)["why"])
+        self.assertTrue(why(provs=here)["go"])
+        self.assertTrue(all(not why(**kw)["go"] for kw in ({"busy": {"lms"}}, {"provs": here, "pc_empty": False})))
+
+    def test_the_switch_loads_and_a_failed_one_puts_the_earlier_model_back(self):
+        bq, calls = self.bq, []
+        load = lambda p, m: calls.append(("load", m)) or 2.5
+        unload = lambda p, m: calls.append(("unload", m)) or True
+
+        def too_big(p, m):
+            calls.append(("load", m))
+            if m == "coder":
+                raise prov.Refused("the model did not load")
+            return 1.0
+        with mock.patch.object(bq, "_providers", lambda: [dict(DESK)]), \
+                mock.patch.object(prov, "model_states", lambda p, timeout=6: VISION_LOADED["lms"]):
+            self.assertFalse(bq.switch_to("lms", "coder", load, unload))            # the setting is off: nothing
+            self.assertEqual(calls, [])
+            bq._change_settings({"switching": True})
+            self.assertTrue(bq.switch_to("lms", "coder", load, unload))
+            self.assertEqual(calls, [("unload", "vision"), ("load", "coder")])
+            r = bq.switch_record()["lms"]
+            self.assertEqual((r["state"], r["now"], r["earlier"], r["took_s"]), ("using", "coder", ["vision"], 2.5))
+            self.assertTrue(bq.switch_back("lms", load, unload))
+            self.assertEqual(calls[2:], [("unload", "coder"), ("load", "vision")])
+            self.assertEqual(bq.switch_record()["lms"]["state"], "done")
+            self.assertFalse(bq.switch_back("lms", load, unload))                   # nothing to put back twice
+            del calls[:]
+            self.assertFalse(bq.switch_to("lms", "coder", too_big, unload))
+            self.assertEqual(calls, [("unload", "vision"), ("load", "coder"), ("load", "vision")])   # it went back
+            r = bq.switch_record()["lms"]
+            self.assertEqual(r["state"], "failed")
+            self.assertGreater(r["rest"]["coder"], time.time() + 3500)              # not tried again for an hour
+            note = [n for n in bq.notices() if n["kind"] == "switch"][0]
+            self.assertIn("coder didn't load", note["detail"])
+            self.assertIn("vision is back", note["detail"])
+            self.assertFalse(bq.switch_to("lms", "no-such", load, unload))
+            with mock.patch.dict(os.environ, {"MODEL_ROUTER_LOOK_ONLY": "1"}), self.assertRaises(RuntimeError):
+                bq.switch_to("lms", "coder", load, unload)
+
+    def test_the_earlier_model_goes_back_when_its_jobs_are_done(self):
+        bq, now = self.bq, time.time()
+        rec = {"lms": {"state": "using", "now": "coder", "earlier": ["vision"], "since": now - 30}}
+        due = lambda jobs, r=rec: bq.switch_due_back(jobs, [dict(DESK)], {}, now, rec=r)
+        self.assertEqual(due([]), ["lms"])
+        self.assertEqual(due([self.coding(1)]), [])                                 # one still wants it
+        running = self.waiting(2, status="running", ran_on={"server": "provider", "provider": "lms", "model": "coder"})
+        self.assertEqual(due([running]), [])
+        self.assertEqual(due([], {"lms": dict(rec["lms"], since=now - 5)}), [])      # just loaded: a moment's grace
+        self.assertEqual(due([self.coding(3)], {"lms": dict(rec["lms"], since=now - 1000)}), ["lms"])   # held too long
+
+    def test_the_dispatcher_starts_the_switch_and_sends_nothing_to_an_unloaded_model(self):
+        bq, mr = self.bq, self.mr
+        for n in (1, 2, 3):
+            self.coding(n)
+        spawned, started, asked = [], [], []
+
+        def stop(_s):
+            raise td._EndOfPass
+
+        def one_pass():
+            state = {"server": "strata", "model_id": td.STRATA, "busy": False, "detail": "", "lemonade": "not checked"}
+            gate = SimpleNamespace(status=lambda: {"gate": None})
+            with mock.patch.object(bq, "_spawn", lambda *a, **k: started.append(a) or td._Proc()), \
+                    mock.patch.object(bq, "_spawn_switch", lambda *a: spawned.append(a) or td._Proc()), \
+                    mock.patch.object(bq.time, "sleep", stop), \
+                    mock.patch.object(bq, "gate", lambda: gate), \
+                    mock.patch.object(bq, "mem_pressure", lambda: (0.0, 0.0)), \
+                    mock.patch.object(bq, "write_field_stats", lambda: None), \
+                    mock.patch.object(bq, "_providers", lambda: [dict(DESK)]), \
+                    mock.patch.object(bq, "cloud_models", lambda *a, **k: []), \
+                    mock.patch.object(prov, "model_states", lambda p, timeout=6: asked.append(p["id"]) or VISION_LOADED["lms"]), \
+                    mock.patch.object(mr, "live_state", lambda timeout=3: dict(state)), \
+                    mock.patch.object(mr, "ollama_loaded", lambda timeout=3: []):
+                try:
+                    bq.dispatch()
+                except td._EndOfPass:
+                    pass
+        bq._change_settings({"spare": True})
+        one_pass()                                             # switching off: the server's own list is never read
+        self.assertEqual((asked, spawned), ([], []))
+        self.assertEqual([a[1] for a in started], ["provider"])   # as before: it asks for the model and hopes
+        for n in (1, 2, 3):
+            bq.update(f"{n:012x}", status="waiting", ran_on=None)
+        del started[:]
+        bq._change_settings({"switching": True})
+        one_pass()
+        self.assertEqual(spawned, [("to", "lms", "coder")])
+        self.assertEqual(started, [])                          # nothing is sent to a model that isn't loaded
