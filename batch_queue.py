@@ -296,6 +296,11 @@ def run_given(payload, send, own_process=False):
     if bad:
         send({"refused": bad})
         return 0
+    in_use = None
+    if where == "provider":         # this PC's own queue must see the server answering: no model change mid-answer
+        pid = str(payload.get("model") or "").split("/", 1)[0]
+        if any(p.get("id") == pid and p.get("switch") for p in _providers()):   # only where the queue may change it:
+            in_use = _server_in_use(pid)                                        # elsewhere a hub job writes nothing here
     store = GivenJob(jobs, hub, send)
     _GIVEN, before = store, _GIVEN
     try:
@@ -306,6 +311,8 @@ def run_given(payload, send, own_process=False):
         return _run(jid, where, str(payload.get("model") or ""), bool(payload.get("think")))
     finally:
         _GIVEN = before
+        if in_use:
+            in_use.close()
         if here:
             shutil.rmtree(here, ignore_errors=True)
 
@@ -1716,7 +1723,7 @@ def on_pc_lane(p):
     return bool(p.get("pc_lane")) if p.get("machine") else prov.on_this_pc(p["base_url"])
 
 
-def provider_for(job, provs, running, now, pc_busy, spare=True, skip=None):
+def provider_for(job, provs, running, now, pc_busy, spare=True, skip=None, not_loaded=None):
     """Which added server takes this waiting job now: (provider id, model) or None.
     provs: prov.providers(); running: ids of providers with a job running (one at a time each); pc_busy: this PC's
     lane is busy, off or held, so a provider on this PC itself waits too (it shares the PC's lane and GPU).
@@ -1739,11 +1746,13 @@ def provider_for(job, provs, running, now, pc_busy, spare=True, skip=None):
     picked = provider_pick(job, provs)
     if picked is not None:
         p, model = picked
-        return (p["id"], model) if p and provider_ready(p, model) and free(p) and provider_fits(job, p, model) else None
+        return (p["id"], model) if p and provider_ready(p, model) and free(p) and provider_fits(job, p, model) \
+            and not (not_loaded and not_loaded(p, model)) else None
     soon = job.get("fits") == {} or job.get("local_all_off") or now - job.get("created", now) >= PROVIDER_AFTER_S
     for p, model in provider_choices(job, provs):
         if (soon or f"{PROVIDER_PREFIX}{p['id']}/{model}" in (job.get("prov_first") or ())) and free(p) \
-                and provider_fits(job, p, model) and not (skip and skip(model)):   # too big, or poorly marked
+                and provider_fits(job, p, model) and not (skip and skip(model)) \
+                and not (not_loaded and not_loaded(p, model)):   # too big, poorly marked, or not loaded where that counts
             return p["id"], model
     return None
 
@@ -2822,6 +2831,8 @@ LOOK_ONLY_WHY = "this copy is for looking only (MODEL_ROUTER_LOOK_ONLY): it star
 SWITCH_DEFAULTS = {"batch_min": 3, "lonely_wait_s": 300, "gap_s": 600, "failed_rest_s": 3600, "quiet_s": 20,
                    "hold_max_s": 900, "states_s": 20}
 SWITCH_STEPS = ("Enough jobs", "Server free", "Load model", "Run jobs", "Put back")
+SWITCH_OPEN = ("loading", "using", "back")      # a model is out: finished and shown whatever the setting says now
+ID_SAFE = re.compile(r"[A-Za-z0-9_.-]{1,60}")   # a server id that is safe in a file name
 
 
 def _switch_path():
@@ -2868,7 +2879,9 @@ def switch_wants(job, provs, states, now):
     for p, model in provider_choices(job, provs):
         st = states.get(p["id"])
         if not st:
-            return None                  # a server that can't be read, or one that serves its model as usual
+            if not p.get("switch") and provider_ready(p, model):
+                return None              # a server that serves what it has loaded takes it: no switch for this job
+            continue                     # a server that may be changed but can't be read right now: not a guess
         m = st["models"].get(model)
         if m and m["loaded"]:
             return None                  # something it accepts is loaded: no switch for this job
@@ -2930,7 +2943,22 @@ def switch_plan(jobs, provs, states, qs, now, busy=(), pc_free=True, pc_empty=Tr
 
 def _switch_lock(pid):
     """Held by the process that is changing this server's model, for as long as it runs; None when one holds it."""
-    return _lock("model-switch-" + re.sub(r"[^A-Za-z0-9_.-]", "_", pid)[:60] + ".run")
+    return _lock("model-switch-" + pid + ".run") if ID_SAFE.fullmatch(pid or "") else None
+
+
+def _server_in_use(pid):
+    """Mark an added server as answering a job this queue can't see (one the hub sent), for as long as the
+    returned file stays open: a shared hold on the server's switch lock, so no switch starts meanwhile. None if a
+    switch is running right now (the job goes on regardless, as it did before switching existed)."""
+    if not ID_SAFE.fullmatch(pid or ""):
+        return None
+    f = open(os.path.join(jobs_dir(), "model-switch-" + pid + ".run"), "a")
+    try:
+        fcntl.flock(f, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        return f
+    except OSError:
+        f.close()
+        return None
 
 
 def _switch_plan_path():
@@ -2996,7 +3024,13 @@ def switch_back(pid, load=None, unload=None):
     try:
         r = switch_record().get(pid) or {}
         p = next((x for x in _providers() if x.get("id") == pid), None)
-        if not p or r.get("state") != "using":
+        if r.get("state") != "using":
+            return False
+        if not p:                          # the server was removed while its model was out: nothing left to ask
+            _switch_note(pid, state="failed", ended=time.time(),
+                         why="the server was removed before the earlier model went back")
+            notify("switch", r.get("now"), f"{r.get('name') or pid} was removed while the queue's model was loaded on "
+                   "it; the earlier model was not put back.")
             return False
         _switch_note(pid, state="back")
         ok = True
@@ -3072,8 +3106,7 @@ def switch_view(now=None, qs=None):
     Switches under way come from the record; what is waiting comes from the plan the queue last wrote (a
     look-only copy shows whatever plan file it was given, so the strip can be photographed with demo data)."""
     now, qs = now or time.time(), qs or queue_settings()
-    if not qs.get("switching"):
-        return None
+    on = bool(qs.get("switching"))
     items, t = [], SWITCH_DEFAULTS
     names = lambda ms: ", ".join(ms)
     for pid, r in switch_record().items():
@@ -3087,13 +3120,15 @@ def switch_view(now=None, qs=None):
                      next=f"{names(earlier)} goes back when they are done" if earlier else "It comes out when they are done")
         elif state == "back":
             e.update(step=4, text=f"Putting {names(earlier) or 'the earlier state'} back on {name}.", next="")
-        elif state == "failed" and now - (r.get("ended") or 0) < t["failed_rest_s"]:
+        elif on and state == "failed" and now - (r.get("ended") or 0) < t["failed_rest_s"]:
             rest = (r.get("rest") or {}).get(model, 0)
             e.update(step=2, text=f"{model} didn't load on {name}: {r.get('why') or 'no reason given'}.",
                      next=f"Tries again in {max(1, round((rest - now) / 60))} min" if rest > now else "")
         else:
             continue
         items.append(e)
+    if not on:                              # switched off: only a model that is still out is shown, until it is back
+        return {"steps": list(SWITCH_STEPS), "items": items} if items else None
     try:
         with open(_switch_plan_path()) as f:
             saved = json.load(f)
@@ -3113,9 +3148,10 @@ def switch_view(now=None, qs=None):
     return {"steps": list(SWITCH_STEPS), "items": items}
 
 
-def switch_due_back(jobs, provs, states, now, rec=None, t=None):
+def switch_due_back(jobs, provs, states, now, rec=None, t=None, on=True):
     """Servers whose switched-to model can go back now: no waiting or running job wants it any more and it has
-    been quiet for quiet_s, or it has been held hold_max_s with nothing running there."""
+    been quiet for quiet_s, or it has been held hold_max_s with nothing running there. on False (Model switching
+    was switched off meanwhile): as soon as nothing runs there."""
     t = dict(SWITCH_DEFAULTS, **(t or {}))
     out = []
     for pid, r in (switch_record() if rec is None else rec).items():
@@ -3125,7 +3161,7 @@ def switch_due_back(jobs, provs, states, now, rec=None, t=None):
         wanted = any(j.get("status") == "waiting" and f"{PROVIDER_PREFIX}{pid}/{r.get('now')}" in (j.get("prov_on") or ())
                      and provider_job_ok(j) and not parent_hold(j) for j in jobs)
         held = now - (r.get("since") or now)
-        if not running and ((not wanted and held >= t["quiet_s"]) or held >= t["hold_max_s"]):
+        if not running and (not on or (not wanted and held >= t["quiet_s"]) or held >= t["hold_max_s"]):
             out.append(pid)
     return out
 
@@ -3144,9 +3180,8 @@ def ensure_dispatcher(running_too=False):
     if look_only():
         return
     want = ("waiting", "running") if running_too else ("waiting",)
-    if not any(j.get("status") in want for j in all_jobs()) and not (
-            queue_settings().get("switching")
-            and any(r.get("state") in ("loading", "using", "back") for r in switch_record().values())):
+    if not any(j.get("status") in want for j in all_jobs()) and not any(
+            r.get("state") in SWITCH_OPEN for r in switch_record().values()):
         return                       # nothing waits, and no switched model still has to go back
     probe = _lock("dispatcher.lock")
     if probe is None:
@@ -3281,8 +3316,9 @@ def dispatch(pc=None):
         provs_run = [w for w in provs_run if w.poll() is None]
         pc_lane_runs = [w for w in pc_lane_runs if w.poll() is None]
         sw_runs = {k: w for k, w in sw_runs.items() if w.poll() is None}
-        sw_open = bool(sw_runs) or (qs.get("switching") and any(
-            r.get("state") in ("loading", "using", "back") for r in switch_record().values()))   # one still has to go back
+        sw_rec = switch_record()
+        sw_live = any(r.get("state") in SWITCH_OPEN for r in sw_rec.values())      # a model still has to go back
+        sw_open = bool(sw_runs) or sw_live
         if not waiting and local is None and not cloud and nas is None and not provs_run and not sw_open \
                 and not (hasattr(pc, "pending") and pc.pending()) \
                 and not (fleet and fleet.pending()):            # a remote PC still has jobs out: collect them
@@ -3296,14 +3332,13 @@ def dispatch(pc=None):
         rep = pc.report(bool(waiting))
         state, last = rep["state"], rep["last_turn"]
         sw_wait, sw_pc_held = {}, False
-        if qs.get("switching") and not fleet and not look_only():
+        if (qs.get("switching") or sw_live) and not fleet and not look_only():
             now_s = time.time()
-            sw_rec = switch_record()
             for pid in switch_stuck(sw_rec):                   # its process died part-way: put the earlier model back
                 if pid not in sw_runs:
                     sw_runs[pid] = _spawn_switch("recover", pid)
             # A server on this PC shares its graphics card: no Lemonade turn while the queue's own model is in it.
-            sw_pc_held = any(r.get("state") in ("loading", "using", "back") and on_pc_lane(p)
+            sw_pc_held = any(r.get("state") in SWITCH_OPEN and on_pc_lane(p)
                              for p in provs for r in [sw_rec.get(p["id"]) or {}] if not p.get("machine"))
             if now_s - sw_read >= SWITCH_DEFAULTS["states_s"]:
                 sw_read, sw_states = now_s, {}
@@ -3314,7 +3349,14 @@ def dispatch(pc=None):
                             if st:
                                 sw_states[p["id"]] = st
             prov_busy |= set(sw_runs)                          # no job starts on a server whose model is changing
-            for pid in switch_due_back(jobs, provs, sw_states, now_s):
+            for p in provs:                                    # ...and no change while it answers a job the hub sent
+                if p.get("switch") and not p.get("machine") and p["id"] not in prov_busy:
+                    probe = _switch_lock(p["id"])
+                    if probe is None:
+                        prov_busy.add(p["id"])
+                    else:
+                        probe.close()
+            for pid in switch_due_back(jobs, provs, sw_states, now_s, rec=sw_rec, on=bool(qs.get("switching"))):
                 if pid not in prov_busy:
                     sw_runs[pid] = _spawn_switch("back", pid)
                     prov_busy.add(pid)
@@ -3392,6 +3434,12 @@ def dispatch(pc=None):
                     update(job["id"], waiting_for=hold)
                 continue
 
+            def sw_unloaded(p, m):
+                # A server the queue may change: only the model it has loaded, never a load by asking; the job's
+                # next choice gets its chance instead.
+                known = sw_states.get(p["id"])
+                return bool(known) and not (known["models"].get(m) or {}).get("loaded")
+
             def to_provider():
                 # An added server on the home network (or this PC): chat and code jobs that would otherwise wait.
                 nonlocal busy_local
@@ -3399,12 +3447,10 @@ def dispatch(pc=None):
                                     skip=lambda m: (held_back(weak, "provider", m, job, qs, policy)
                                                     or same_as_draft(job, "provider", m, now)
                                                     or rules.blocked_by(rs, rules.job_ctx(
-                                                        job, dict(sit, server="provider", model=m)), now)))
+                                                        job, dict(sit, server="provider", model=m)), now)),
+                                    not_loaded=sw_unloaded)
                 if not pick:
                     return False
-                known = sw_states.get(pick[0])
-                if known and not (known["models"].get(pick[1]) or {}).get("loaded"):
-                    return False        # a server the queue may change: only the model it has loaded, never a load by asking
                 p = next(x for x in provs if x["id"] == pick[0])
                 on_pc = on_pc_lane(p)
                 ran_on = {"server": "provider", "provider": pick[0], "name": p["name"], "model": pick[1],

@@ -7,7 +7,8 @@
   bar (off), a tick box "The queue may change the model here" in each added server's settings (off), and a strip
   above the job list that says what a switch is waiting for or doing, in one sentence and five steps. A switch
   that dies part-way is finished on the queue's next look; an unexpected error still puts the earlier model back;
-  no Lemonade turn starts while the queue's model is in a server on this PC. Lemonade's own turns, Strata's models
+  no Lemonade turn starts while the queue's model is in a server on this PC; switching it off, or removing the
+  server, while a model is out never leaves the record open; a job the hub sent counts as the server being busy. Lemonade's own turns, Strata's models
   and machines behind the hub are not covered. Tested with stand-in servers only.
 
 ### Fixed

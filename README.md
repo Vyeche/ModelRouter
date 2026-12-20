@@ -627,10 +627,12 @@ shows its own queue folder, starts nothing on the PC (no job, no Lemonade turn) 
   tick **The queue may change the model here** in a server's own box on the Settings page (a server on this PC or
   your network; LM Studio and llama.cpp's server are the two it can ask).
   - **When:** three jobs wait for a model that server has on disk but hasn't loaded, or one has waited five minutes.
-    If a model the job accepts is loaded, nothing changes. Which model a job wants comes from the order you set on
-    the Settings page; with no order set there is no switching.
+    If a model the job accepts is loaded, or its order goes on to a server that just serves what it has, nothing
+    changes. Which model a job wants comes from the order you set on the Settings page; with no order set there is
+    no switching.
   - **What:** the queue takes the loaded model out, loads the other one, runs the jobs, and puts the earlier model
-    back. At most one switch every ten minutes on a server, never while it is answering, never during maintenance.
+    back. At most one switch every ten minutes on a server, never while it is answering a queue job (the hub's
+    included), never during maintenance. Switching it off while a model is out still puts the earlier model back.
   - **If the load fails,** the earlier model goes back, Notices says so, and that model isn't tried for an hour. A
     switch that stops part-way is finished the next time the queue looks.
   - **On the page:** a strip above the job list, only while a switch is waiting, under way or just failed: one
