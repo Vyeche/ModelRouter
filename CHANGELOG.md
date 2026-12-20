@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.11.0 (2026-12-20): Ollama loading
+
+### Added
+- **Ollama loading (off by default).** A new switch in the top bar, shown where an Ollama box is set up. While it
+  is on, the queue may load a model on the box, so a job only that model fits no longer waits for someone to load
+  it by hand. The rules: only a model the box already has on its disk (never a download), only for a job that
+  model fits, and over a model that is already loaded only for a job that named the new one; any other job brings
+  a load only while the box has nothing loaded. Loading can push out a model another program on that box is using.
+  Off, the queue uses only what the box has loaded, as before. Not on the hub.
 ## 0.10.0 (2026-12-20): a "small model" tag
 
 ### Added

@@ -344,6 +344,26 @@ def ollama_loaded(timeout=3):
     return names
 
 
+_ollama_tags = {"at": 0.0, "url": None, "names": None}
+OLLAMA_TAGS_S = 60          # how long the list of models on the Ollama box's disk is kept
+
+
+def ollama_installed(timeout=3):
+    """Model names the Ollama box has on its disk (its /api/tags), or None if it isn't answering. One GET, kept
+    OLLAMA_TAGS_S. Used only while the queue's Ollama loading setting is on: a model not on the box is never asked
+    for (asking would make Ollama download it)."""
+    url = OLLAMA
+    if _ollama_tags["url"] == url and _ollama_tags["names"] is not None \
+            and time.monotonic() - _ollama_tags["at"] < OLLAMA_TAGS_S:
+        return list(_ollama_tags["names"])
+    try:
+        names = [m.get("name") or m.get("model") for m in (_get(url + "/api/tags", timeout).get("models") or [])]
+    except Exception:
+        return None
+    _ollama_tags.update(at=time.monotonic(), url=url, names=[n for n in names if isinstance(n, str)])
+    return list(_ollama_tags["names"])
+
+
 def ollama_ctx(name, timeout=3):
     """The context (tokens) the Ollama box loaded this model with, or None when it doesn't say."""
     try:

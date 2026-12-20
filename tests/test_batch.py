@@ -874,6 +874,23 @@ class BatchUnits(unittest.TestCase):
         with self.assertRaises(bq.Retry):
             bq.run_ollama(self.job(prompt="Say hi"), "gemma4:e4b")
         self.assertEqual(len(SEEN), n)
+        # Ollama loading on: the request goes out for an unloaded model (that is how Ollama loads one) only when the
+        # model is on the box's disk, and the job named it or the box has nothing loaded
+        bq._change_settings({"ollama_load": True})
+        both = mock.patch.object(mr, "ollama_installed", lambda timeout=3: ["qwen3:14b", "gemma4:e4b"])
+        named = self.job(prompt="Say hi", override={"model": nas_model, "where": "ollama", "by": "its sender"})
+        with mock.patch.object(mr, "ollama_installed", lambda timeout=3: ["qwen3:14b"]), self.assertRaises(bq.Retry):
+            bq.run_ollama(named, "gemma4:e4b")                          # not on its disk: never a download
+        with both, self.assertRaises(bq.Retry):
+            bq.run_ollama(self.job(prompt="Say hi"), "gemma4:e4b")      # someone's model is loaded: it stays
+        self.assertEqual(len(SEEN), n)
+        with both:
+            answer, used = bq.run_ollama(named, "gemma4:e4b")           # it named the model: loaded for it
+        self.assertEqual((used, len(SEEN)), ("gemma4:e4b", n + 1))
+        with both, mock.patch.object(mr, "_get", lambda url, timeout=3: {"models": []}):
+            answer, used = bq.run_ollama(self.job(prompt="Say hi"), "gemma4:e4b")   # an empty box: loaded
+        self.assertEqual((used, len(SEEN)), ("gemma4:e4b", n + 2))
+        bq._change_settings({"ollama_load": False})
         # a pause file keeps jobs off it
         open(os.path.join(os.path.dirname(bq.jobs_dir()), "ollama-paused"), "w").close()
         self.assertTrue(bq.ollama_settings(pol)["paused"])
@@ -2459,7 +2476,7 @@ class Dashboard(unittest.TestCase):
     def test_lane_limits_saved_checked_and_changed_from_the_page(self):
         import batch_queue as bq
         D = {"cloud_parallel": 2, "pc": True, "ollama": True, "codex": False, "opencode": False, "cloud_wait": 300, "chains": {}, "models": [], "local": {}, "cloud_after": bq.CLOUD_AFTER_S, "cloud_spread": True, "cloud_rounds": 3, "cloud_spill": 3, "cloud_ctx": {}, "local_only": False, "spare": False, "learn": True, "second_look": True, "redo": False, "learn_pc": False, "split": False, "switching": False,
-             "remind_on": ["agent", "doc", "doc_edit", "page"],
+             "ollama_load": False, "remind_on": ["agent", "doc", "doc_edit", "page"],
              "remind_agents": ["claude", "codex", "agy", "omp", "opencode"], "remind_every": 300, "remind_ask_every": 0}
         self.assertEqual(bq.queue_settings(), D)   # defaults
         with open(os.path.join(bq.jobs_dir(), "settings.json"), "w") as f:

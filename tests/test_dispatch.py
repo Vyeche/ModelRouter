@@ -15,6 +15,7 @@ import test_batch as tb  # noqa: E402  (sets the test environment: throwaway que
 
 STRATA = "qwen3.8-flash-next-iq3_s"
 OLLAMA = "gemma4:e4b"
+GEMMA = "ollama-gemma4-e4b-nothink"      # the lab's name for that model on the Ollama box
 
 
 class _EndOfPass(Exception):
@@ -256,6 +257,50 @@ class DispatchRouting(unittest.TestCase):
         self.waiting(2)
         started, _ = self.one_pass(ollama=OLLAMA)
         self.assertEqual([self.lane(started, 1), self.lane(started, 2)], ["strata", "ollama"])
+
+    def ollama_pass(self, ollama=None, installed=(OLLAMA,), **kw):
+        with mock.patch.dict(os.environ, {"MODEL_ROUTER_OLLAMA": "on"}), \
+                mock.patch.object(self.mr, "ollama_installed", lambda timeout=3: list(installed)):
+            return self.one_pass(strata=None, ollama=ollama, **kw)[0]
+
+    def test_ollama_loading_is_off_until_switched_on(self):
+        """Nothing loaded on the box: a job only its model fits waits, even one that named that model."""
+        gemma = GEMMA
+        self.settings(spare=True)
+        self.assertIs(self.bq.queue_settings()["ollama_load"], False)
+        self.waiting(1, task="vision", fits={gemma: False})
+        self.waiting(2, task="vision", fits={gemma: False}, override={"model": gemma, "where": "ollama", "by": "its sender"})
+        self.assertEqual(self.ollama_pass(), [])
+        self.assertIn("only while Ollama loading", self.waiting_for(2))
+
+    def test_ollama_loading_loads_a_model_the_box_has_on_its_disk(self):
+        gemma = GEMMA
+        self.settings(spare=True, ollama_load=True)
+        self.waiting(1, task="vision", fits={gemma: False})
+        self.assertEqual(self.ollama_pass(installed=()), [])                      # not on its disk: never a download
+        self.assertEqual(self.ollama_pass(installed=("nemotron-3-nano:4b",)), [])
+        self.assertEqual(self.ollama_pass(), [(f"{1:012x}", "ollama", OLLAMA)])   # an empty box: the queue loads it
+
+    def test_ollama_loading_pushes_out_a_loaded_model_only_for_a_job_that_named_one(self):
+        gemma, other = GEMMA, "nemotron-3-nano:4b"
+        self.settings(spare=True, ollama_load=True)
+        self.waiting(1, task="vision", fits={gemma: False})
+        self.assertEqual(self.ollama_pass(ollama=other), [])                      # someone's model is loaded: it waits
+        self.waiting(2, task="vision", fits={gemma: False}, override={"model": gemma, "where": "ollama", "by": "its sender"})
+        self.assertEqual(self.ollama_pass(ollama=other), [(f"{2:012x}", "ollama", OLLAMA)])
+
+    def test_ollama_loading_never_loads_for_a_job_the_model_does_not_fit(self):
+        pol, pick = self.bq._policy(), self.bq.ollama_load_pick
+        gemma = GEMMA
+        self.assertEqual(pick({"fits": {gemma: False}}, [], [OLLAMA], pol), OLLAMA)
+        self.assertIsNone(pick({"fits": {"iq3s": True}}, [], [OLLAMA], pol))                 # another model's job
+        self.assertIsNone(pick({"fits": None}, [], [OLLAMA], pol))                           # task unclear
+        self.assertIsNone(pick({"fits": {gemma: False}, "think": True}, [], [OLLAMA], pol))    # the box runs thinking off
+        self.assertIsNone(pick({"fits": {gemma: False}, "tools": ["x"]}, [], [OLLAMA], pol))   # tools run on Strata only
+        self.assertIsNone(pick({"fits": {gemma: False}}, None, [OLLAMA], pol))                 # the box isn't answering
+        self.assertIsNone(pick({"fits": {gemma: False}}, [OLLAMA], [OLLAMA], pol))             # loaded already: the usual path
+        with mock.patch.dict(os.environ, {"MODEL_ROUTER_HUB": "on"}):
+            self.assertIs(self.bq.ollama_load_on({"ollama_load": True}), False)              # never on the hub
 
     def test_spare_servers_off_keeps_jobs_off_the_ollama_box(self):
         self.settings(spare=False)
