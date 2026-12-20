@@ -23,7 +23,9 @@ the pieces do.
   sent. One tool group per chain; tools jobs never go to the cloud.
 - The cloud is used only for jobs with `cloud_ok`, and for guided mode only with `--cloud-approved`.
 - Code reviews never run on a local model (they are too weak at it); with `cloud_ok` they go to the cloud only.
-- Never load or swap a model on the Ollama box; use only the one already loaded.
+- The queue loads a model on the Ollama box only while **Ollama loading** is on (off by default): only a model the
+  box has on its disk, only for a job it fits, and over another loaded model only for a job that named it. Keep it
+  off by default, and never load or swap a model there yourself.
 - The queue changes a model on an added server only when **Model switching** is on (off by default) and that
   server is ticked "The queue may change the model here". Keep both off by default, keep the earlier model going
   back (also after a failed load or a switch that died), and never switch on the hub's other machines.

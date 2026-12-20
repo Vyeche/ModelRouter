@@ -1172,6 +1172,7 @@ SETTINGS_DEFAULTS = {"cloud_parallel": CLOUD_PARALLEL, "pc": True, "ollama": Tru
                      "cloud_spread": True, "cloud_rounds": 3, "cloud_spill": 3, "cloud_ctx": {},
                      "local_only": False, "spare": False, "learn": True,
                      "second_look": True, "redo": False, "learn_pc": False, "split": False, "switching": False,
+                     "ollama_load": False,
                      "remind_on": list(mr.REMIND_DEFAULT), "remind_agents": list(mr.NUDGE_AGENTS), "remind_every": 300, "remind_ask_every": 0}
 CLOUD_ROUNDS = (0, 1, 2, 3, 5, 10)    # times the whole cloud chain is tried for one job; 0 = no limit
 CLOUD_AFTERS = (0, 60, 120, 300, 600, 900)     # how long a job that allows the cloud waits for a local model first
@@ -1399,7 +1400,7 @@ def _settings_from(saved):
     if isinstance(c, int) and not isinstance(c, bool) and 0 <= c <= CLOUD_MAX:
         s["cloud_parallel"] = c
     for k in ("pc", "ollama", "codex", "opencode", "cloud_spread", "local_only", "spare", "learn", "second_look", "redo", "learn_pc",
-              "split", "switching"):
+              "split", "switching", "ollama_load"):
         if isinstance(saved.get(k), bool):
             s[k] = saved[k]
     r = saved.get("cloud_rounds")
@@ -1547,7 +1548,7 @@ def _change_settings(changes):
             if isinstance(v, bool) or not isinstance(v, int) or not 0 <= v <= CLOUD_MAX:
                 raise ValueError(f"cloud jobs at once must be a whole number from 0 to {CLOUD_MAX}")
         elif k in ("pc", "ollama", "codex", "opencode", "cloud_spread", "local_only", "spare", "learn", "second_look", "redo", "learn_pc",
-              "split", "switching"):
+              "split", "switching", "ollama_load"):
             if not isinstance(v, bool):
                 raise ValueError(f"{k} must be on or off")
         elif k == "chains":
@@ -1680,6 +1681,40 @@ def runnable_on_ollama(job, loaded, policy, fallback=False):
             continue
         if fits is None or key in fits or (fallback and (key in (job.get("fallback") or {}) or job.get("guessed_chat"))):
             return name
+    return None
+
+
+def ollama_load_on(qs=None):
+    """Whether the queue may load a model on the Ollama box: the Ollama loading switch (queue setting "ollama_load",
+    off by default). Never on the hub, which uses only what a box has loaded."""
+    return bool((qs or queue_settings()).get("ollama_load")) and os.environ.get("MODEL_ROUTER_HUB", "").strip().lower() != "on"
+
+
+def ollama_load_pick(job, loaded, installed, policy):
+    """(model name) the queue may load on the Ollama box for this job while Ollama loading is on, else None.
+    loaded: what the box has loaded now (a list, maybe empty); installed: what is on its disk (/api/tags).
+    Only a model policy.json places on the box, that is on its disk already (never a download), and that fits the
+    job. A job that named the model gets it loaded whatever is there. Any other job brings a load only while the box
+    has nothing loaded: the queue doesn't push out a model someone else may be using for a job that could wait."""
+    if loaded is None or not installed or job.get("think") or job.get("tools") or job.get("helpers_off"):
+        return None
+    fits = job.get("fits")
+    if not fits or any_model(job):
+        return None                       # no scores to choose by: nothing says which model to load
+    ov = job.get("override") or {}
+    named = ov.get("where") == "ollama"
+    if loaded and not named:
+        return None
+    for key in ([ov.get("model")] if named else list(fits)):
+        pm = policy["models"].get(key) or {}
+        if pm.get("server") != "ollama" or key not in fits or key in (job.get("local_off") or ()):
+            continue
+        for name in pm.get("health_ids") or []:
+            if name in installed and name not in loaded:
+                room = pm.get("max_ctx_k")
+                if room and job_needs(job) > room * 1000:
+                    continue
+                return name
     return None
 
 
@@ -1817,7 +1852,10 @@ def named_wait_text(job, policy):
     name = (policy["models"].get(key, {}).get("health_ids") or [key])[0]
     when = {"lemonade": "on Lemonade, which runs only while Strata has no model",
             "strata": "on Strata, once Strata has it loaded (the queue never switches Strata's model)",
-            "ollama": "on the Ollama box, once the box has it loaded (the queue never loads a model there)"}[where]
+            "ollama": ("on the Ollama box: the queue loads it there when the box is free (Ollama loading is on)"
+                       if ollama_load_on() else
+                       "on the Ollama box, once the box has it loaded (the queue loads a model there only while "
+                       "Ollama loading, top bar, is on)")}[where]
     maint = maint_text() if where != "ollama" else ""
     return (f"{name}, the model {ov.get('by') or 'its sender'} named, {when}. No other model answers it. "
             f"It stops waiting {MAX_WAIT_S // 3600} hours after it was sent" + ("; " + maint if maint else ""))
@@ -1954,7 +1992,7 @@ def small_text(policy=None):
     o = ollama_settings(policy or _policy())
     if not (o.get("enabled") and o.get("small")):
         return ""
-    return ("The Ollama box is marked small model: it only uses the model it has loaded, for short, simple jobs "
+    return ("The Ollama box is marked small model: it runs small models, for short, simple jobs "
             "(and pictures, when that model was tested for them).")
 
 
@@ -3498,12 +3536,17 @@ def dispatch(pc=None):
             def to_nas():
                 # The Ollama box runs beside Strata: a job Strata can't take right now goes there if its loaded model fits.
                 nonlocal nas, busy_nas
-                if busy_nas or not nas_loaded or job.get("not_before", 0) > now:
+                if busy_nas or nas_loaded is None or job.get("not_before", 0) > now:
+                    return False
+                loads = ollama_load_on(qs)
+                if not nas_loaded and not loads:
                     return False
                 waited = now - job.get("created", now)
                 hold = (turns and state.get("server") == "strata" and not job.get("lemonade_skipped") and waited < t["collect_s"]
                         and now - (last.get("ended") or 0) >= t["min_gap_s"])
                 name = runnable_on_ollama(job, nas_loaded, policy, fallback=not hold)
+                if not name and loads:       # Ollama loading is on: the box may load a model it has on its disk
+                    name = ollama_load_pick(job, nas_loaded, mr.ollama_installed(), policy)
                 if name and rules.blocked_by(rs, rules.job_ctx(job, dict(sit, server="ollama", model=name)), now):
                     return False             # a rule keeps this job off the Ollama box (the Rules page)
                 if not name or held_back(weak, "ollama", name, job, qs, policy) or same_as_draft(job, "ollama", name, now):
@@ -4057,7 +4100,15 @@ def run_ollama(job, model_id):
     except Exception as e:
         raise Retry(f"the Ollama box is not answering ({e})") from None
     if model_id not in loaded:
-        raise Retry(f"the Ollama box now has {', '.join(loaded) or 'nothing'} loaded, not {model_id}")
+        # Asking Ollama for a model makes it load it. Only with the Ollama loading switch on, and only a model that is
+        # on the box's disk already (asking for one that isn't would download it).
+        # And only as ollama_load_pick allows: the box has nothing loaded, or this job named the model. A job sent
+        # for the loaded model, which someone swapped before the send, never pushes their model out.
+        ov = job.get("override") or {}
+        named = ov.get("where") == "ollama" and model_id in (
+            (_policy()["models"].get(ov.get("model")) or {}).get("health_ids") or [])
+        if not ollama_load_on() or not (named or not loaded) or model_id not in (mr.ollama_installed() or []):
+            raise Retry(f"the Ollama box now has {', '.join(loaded) or 'nothing'} loaded, not {model_id}")
     # reasoning_effort "none" is how Ollama turns thinking off (enable_thinking is ignored; AI Model Lab, 2026-12-08)
     body = {"model": model_id, "temperature": 0.2, "reasoning_effort": "none",
             "max_tokens": job["max_tokens"] or (600 if job["yesno"] else 4000),

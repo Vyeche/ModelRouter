@@ -312,7 +312,8 @@ def builtin_servers(have=None, nas=None, st=None):
             {"id": "lemonade", "name": "Lemonade", "address": host(mr.LEMONADE), "url": mr.LEMONADE, "edit": True,
              "note": "The queue starts it on this PC for its own batched turns"},
             {"id": "ollama", "name": "Ollama box", "address": host(mr.OLLAMA), "url": mr.OLLAMA,
-             "note": "Keeps one model loaded; the queue only uses that one", "edit": True}]
+             "note": "Keeps one model loaded; the queue uses that one, and loads another only while Ollama loading (top bar) is on",
+             "edit": True}]
     for row in rows:
         if have is not None and not have[row["id"]]:
             row.update(address="not set up", note="Optional. If you run it, set its address here.")
@@ -2486,7 +2487,9 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
     <button class="lonly" id="split" type="button" aria-pressed="false" hidden
       data-tip="Split jobs. While it's on, a job that asks to be split (a long text to summarise, list or pull things out of) is cut into parts that run at the same time on different servers, then one model joins their answers. Off, such a job runs whole, as one job. Strata and Lemonade never take parts of one job together."><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 8h3.5M5.5 8 9 4.5h5M5.5 8H14M5.5 8 9 11.5h5"/></svg><span id="split-t">Split jobs</span></button>
     <button class="lonly" id="switching" type="button" aria-pressed="false" hidden
-      data-tip="Model switching. While it's on, the queue may load another model on the servers where you ticked “The queue may change the model here” (Settings, in the server's own box). When 3 jobs wait for a model that server has but hasn't loaded, or one has waited 5 minutes, the queue loads it, runs them and puts the earlier model back. Off, the queue uses only what is already loaded. Lemonade's own turns don't depend on this switch."><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 5.5h10l-2.5-2.5M13 10.5H3l2.5 2.5"/></svg><span id="switching-t">Model switching</span></button></div>
+      data-tip="Model switching. While it's on, the queue may load another model on the servers where you ticked “The queue may change the model here” (Settings, in the server's own box). When 3 jobs wait for a model that server has but hasn't loaded, or one has waited 5 minutes, the queue loads it, runs them and puts the earlier model back. Off, the queue uses only what is already loaded. Lemonade's own turns don't depend on this switch."><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 5.5h10l-2.5-2.5M13 10.5H3l2.5 2.5"/></svg><span id="switching-t">Model switching</span></button>
+    <button class="lonly" id="ollama-load" type="button" aria-pressed="false" hidden
+      data-tip="Ollama loading. While it's on, the queue may load a model on the Ollama box: one the box already has on its disk, for a job that model fits. A job that named the model gets it loaded whatever is there; any other job only while the box has nothing loaded. Loading can push out a model another program on that box is using. Off, the queue uses only what the box has loaded."><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.5v7M5 7l3 3 3-3M3 13h10"/></svg><span id="ollama-load-t">Ollama loading</span></button></div>
   </div>
   <div id="sr" class="sr-only" aria-live="polite"></div>
 </div></header>
@@ -2929,6 +2932,17 @@ function renderSwitching() {
   b.setAttribute("aria-pressed", on ? "true" : "false");
   $("switching-t").textContent = on ? "Model switching: on" : "Model switching: off";
 }
+function renderOllamaLoad() {
+  const b = $("ollama-load"), on = !!(data.settings && data.settings.ollama_load);
+  b.hidden = !data.settings || !!data.hub || !data.nas;       // only where an Ollama box is set up; never on the hub
+  b.setAttribute("aria-pressed", on ? "true" : "false");
+  $("ollama-load-t").textContent = on ? "Ollama loading: on" : "Ollama loading: off";
+}
+$("ollama-load").addEventListener("click", () => {
+  const on = !(data.settings && data.settings.ollama_load);
+  data.settings.ollama_load = on; renderOllamaLoad();
+  saveSettings({ollama_load: on}, on ? "Ollama loading on: the queue may load a model on the Ollama box" : "Ollama loading off: the queue uses only what the box has loaded");
+});
 $("switching").addEventListener("click", () => {
   const on = !(data.settings && data.settings.switching);
   data.settings.switching = on; renderSwitching();
@@ -2960,7 +2974,7 @@ const addServer = () => { location.hash = "#settings"; setTimeout(() => openProv
 $("first-add").addEventListener("click", addServer);
 $("srv-add").addEventListener("click", addServer);
 function renderServers() {
-  renderLocalOnly(); renderSpare(); renderSplit(); renderSwitching();
+  renderLocalOnly(); renderSpare(); renderSplit(); renderSwitching(); renderOllamaLoad();
   // Grouped by what they do: this PC's own servers; the spares (the Ollama box, added servers on this PC or the
   // network) with their switch; the cloud (and cloud providers) with the Local only switch.
   const box = $("srv-pc"), spareBox = $("srv-spare"), cloudBox = $("srv-cloud");
@@ -3013,7 +3027,7 @@ function renderServers() {
           "does well (AI Model Lab's scores), one at a time, and never asks it for another model." +
           (nas.paused ? " Paused: ollama-paused is set, so no jobs go there." : "") +
           (nas.off ? " Spare servers (top bar) is off, so no jobs go there." : "") +
-          (nas.loaded != null && !name ? " No model is loaded there now, and the queue will not load one: jobs go there again once a model is loaded on that box (Ollama loads one when another program asks it for it)." : "") +
+          (nas.loaded != null && !name ? (data.settings && data.settings.ollama_load ? " No model is loaded there now: with Ollama loading on, the queue loads one that is on the box's disk when a job it fits is waiting." : " No model is loaded there now, and the queue will not load one while Ollama loading (top bar) is off: jobs go there again once a model is loaded on that box (Ollama loads one when another program asks it for it).") : "") +
           (name && data.scores && !(nas.fits || []).length ? " The loaded model has no lab scores, so only jobs with an unclear task go there." : "")},
       el("span", {class: "dot"}), "Ollama",
       el("span", {class: "state", text:
@@ -4423,7 +4437,7 @@ function openProv(p, builtin) {
   const b = !!builtin;
   $("pd-title").textContent = b ? "Change " + (builtin.id === "ollama" ? "the Ollama box" : builtin.name) + "'s address" : p ? "Configure " + p.name : "Add a provider";
   $("pd-sub").textContent = !b ? "Enter its address and choose which models to use." :
-    "This PC, the home network or Tailscale. Leave it empty to go back to the default. " + ({ollama: "The queue only ever uses the model it already has loaded.",
+    "This PC, the home network or Tailscale. Leave it empty to go back to the default. " + ({ollama: "The queue uses the model it already has loaded, and loads another only while Ollama loading (top bar) is on.",
       lemonade: "The queue starts and stops Lemonade on this PC for its own turns, so it is usually 127.0.0.1.",
       strata: "This is where the queue reads Strata's state. Jobs reach Strata through strata-gate, which has its own address and isn't changed here. " +
         "To move that too, set STRATA_URL to the new address for the user that runs the queue: for example a line STRATA_URL=http://… in ~/.config/environment.d/strata.conf " +
