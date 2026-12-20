@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.8.1 (2026-12-20)
+
+### Fixed
+- **Strata and Lemonade show a status label on the Settings page.** Only the Ollama box had one. Strata now reads
+  Working or Check failed (or "Off for a turn" while Lemonade has the PC); Lemonade reads Working, Off (the queue
+  starts it when its jobs are due) or Not checked (while Strata has the PC). The label comes from the state the
+  page already reads, so nothing new is asked of either server.
+- **The Ollama pill's tip says what "no model" means.** The queue never loads a model on that box; jobs go there
+  again once one is loaded on it.
+
 ## 0.8.0 (2026-12-20): model switching, switched off
 
 ### Added

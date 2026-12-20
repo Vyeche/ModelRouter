@@ -258,19 +258,47 @@ def _mark_ollama_row(rows, nas):
     return rows
 
 
-def builtin_servers(have=None, nas=None):
+def _mark_pc_rows(rows, st):
+    """Strata's and Lemonade's rows get a label too, from the state the page already read (mr.live_state): no second
+    check. status True is Working and False is Check failed; None with a "word" is a state that is nobody's fault
+    (Lemonade off until its jobs are due, or not looked at while Strata has the PC)."""
+    if not isinstance(st, dict):
+        return rows
+    server, lem = st.get("server"), st.get("lemonade")
+    for row in rows:
+        if row["address"] == "not set up":
+            continue
+        if row["id"] == "strata":
+            if server == "strata":
+                row.update(status=True, why="", models=[st["model_id"]] if st.get("model_id") else [])
+            elif server == "lemonade":
+                row.update(status=None, word="Off for a turn", why="Lemonade has the PC for a batch; Strata comes back after it")
+            else:
+                row.update(status=False, why="it didn't answer the queue's check just now")
+        elif row["id"] == "lemonade":
+            if lem in ("loaded", "idle"):
+                row.update(status=True, why="", models=[st["model_id"]] if server == "lemonade" and st.get("model_id") else [])
+            elif lem == "down":
+                row.update(status=None, word="Off", why="not running now; the queue starts it when its jobs are due")
+            elif lem == "not checked":
+                row.update(status=None, word="Not checked", why="not looked at while Strata has the PC")
+    return rows
+
+
+def builtin_servers(have=None, nas=None, st=None):
     """The built-in local servers and their addresses, for the Providers list. have: set_up_here(); one that isn't set
     up stays in the list, as the place to give its address. nas: the Ollama box's last probe (nas_state), to show
-    what that machine is doing, as the added servers show theirs."""
+    what that machine is doing, as the added servers show theirs. st: the PC's live state, for Strata's and
+    Lemonade's labels."""
     def host(u):
         return urllib.parse.urlsplit(u).netloc
     if hub_on():      # the hub never reaches Strata or Lemonade itself: the GPU PC dials in and reports them
         pc = "Reached through the GPU PC, which dials in and reports its state. Change its address on the PC's own dashboard."
-        return _mark_ollama_row(
+        return _mark_ollama_row(_mark_pc_rows(
             [{"id": "strata", "name": "Strata", "address": "on the GPU PC", "url": "", "edit": False, "note": pc},
              {"id": "lemonade", "name": "Lemonade", "address": "on the GPU PC", "url": "", "edit": False, "note": pc},
              {"id": "ollama", "name": "Ollama box", "address": host(mr.OLLAMA), "url": mr.OLLAMA,
-              "note": "Keeps one model loaded; the hub uses only that one", "edit": True}], nas)
+              "note": "Keeps one model loaded; the hub uses only that one", "edit": True}], st), nas)
     base = mr.strata_base()
     rows = [{"id": "strata", "name": "Strata", "address": host(base) if base else "not answering",
              "url": mr.config_str("strata_url") or (base or ""), "edit": True,
@@ -286,7 +314,7 @@ def builtin_servers(have=None, nas=None):
         if have is not None and not have["gate"] and row["id"] != "ollama":
             row["note"] = "Optional, and needs strata-gate, which isn't installed here." + (
                 " Without it, use + Add a provider for Lemonade." if row["id"] == "lemonade" else "")
-    return _mark_ollama_row(rows, nas)
+    return _mark_ollama_row(_mark_pc_rows(rows, st), nas)
 
 
 def _prov_summary(p):
@@ -1300,7 +1328,7 @@ def state():
         "providers": (provs := provider_list()),
         "offered": [p.get("name") or p["id"] for p in _safe(lambda: _offered(hub), []) if p.get("kind") == "local"
                     and p.get("on") and p.get("models")],
-        "builtins": builtin_servers(have, nas),
+        "builtins": builtin_servers(have, nas, st),
         "strata": strata_detail() if not hub and st.get("server") in (None, "strata") else None,
         "detail": st.get("detail"),
         "gate": (turns := None if hub else gate_state()),
@@ -2971,6 +2999,7 @@ function renderServers() {
           "does well (AI Model Lab's scores), one at a time, and never asks it for another model." +
           (nas.paused ? " Paused: ollama-paused is set, so no jobs go there." : "") +
           (nas.off ? " Spare servers (top bar) is off, so no jobs go there." : "") +
+          (nas.loaded != null && !name ? " No model is loaded there now, and the queue will not load one: jobs go there again once a model is loaded on that box (Ollama loads one when another program asks it for it)." : "") +
           (name && data.scores && !(nas.fits || []).length ? " The loaded model has no lab scores, so only jobs with an unclear task go there." : "")},
       el("span", {class: "dot"}), "Ollama",
       el("span", {class: "state", text:
@@ -4324,10 +4353,10 @@ function renderProviders() {
   const ul = $("plist"); ul.replaceChildren();
   for (const b of data.builtins || []) {
     const models = b.models || [];
-    const badge = b.status === undefined ? null : b.status === true ? ["ok", "Working"] : b.status === false ? ["bad", "Check failed"] : ["", "Not checked"];
+    const badge = b.status === undefined ? null : b.status === true ? ["ok", "Working"] : b.status === false ? ["bad", "Check failed"] : ["", b.word || "Not checked"];
     ul.append(el("li", {class: "prow"},
       el("div", {class: "pmain"}, el("b", {text: b.name}), el("span", {class: "tag", text: "built in"}),
-        el("span", {class: "side", text: b.note + (models.length ? " · " + models.length + " model" + (models.length > 1 ? "s" : "") + ": " + models.slice(0, 2).join(", ") + (models.length > 2 ? " · +" + (models.length - 2) + " more" : "") : "") + (b.status === false && b.why ? " · " + b.why : "")})),
+        el("span", {class: "side", text: b.note + (models.length ? " · " + models.length + " model" + (models.length > 1 ? "s" : "") + ": " + models.slice(0, 2).join(", ") + (models.length > 2 ? " · +" + (models.length - 2) + " more" : "") : "") + (b.status !== true && b.why ? " · " + b.why : "")})),
       el("span", {class: "mono paddr", text: b.address}),
       el("span", {class: "pright"}, badge ? el("span", {class: "pbadge " + badge[0], text: badge[1]}) : null,
         b.edit ? el("button", {class: "btn", type: "button", "data-k": "pedit:" + b.id, text: "Change address", "aria-label": "Change " + b.name + "'s address", onclick: () => openProv(null, b)}) : null)));
