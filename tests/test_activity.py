@@ -154,6 +154,19 @@ class ThePage(unittest.TestCase):
 
     def test_the_builtin_row_shows_what_the_ollama_box_is_doing(self):
         have = {"strata": False, "lemonade": False, "ollama": True, "gate": False}
+        # Strata and Lemonade carry a label too, from the state the page already read
+        on = {"server": "strata", "model_id": "iq4xs", "lemonade": "not checked"}
+        self.assertNotIn("status", {r["id"]: r for r in dashboard.builtin_servers(have, None, on)}["strata"])   # not set up
+        have, ollama_only = {"strata": True, "lemonade": True, "ollama": True, "gate": True}, have
+        rows = {r["id"]: r for r in dashboard.builtin_servers(have, None, on)}
+        self.assertEqual((rows["strata"]["status"], rows["strata"]["models"]), (True, ["iq4xs"]))
+        self.assertEqual((rows["lemonade"]["status"], rows["lemonade"]["word"]), (None, "Not checked"))
+        rows = {r["id"]: r for r in dashboard.builtin_servers(have, None, {"server": None, "lemonade": "down"})}
+        self.assertEqual((rows["strata"]["status"], rows["lemonade"]["status"], rows["lemonade"]["word"]), (False, None, "Off"))
+        rows = {r["id"]: r for r in dashboard.builtin_servers(have, None, {"server": "lemonade", "model_id": "g", "lemonade": "loaded"})}
+        self.assertEqual((rows["strata"]["word"], rows["lemonade"]["status"], rows["lemonade"]["models"]), ("Off for a turn", True, ["g"]))
+        self.assertNotIn("status", {r["id"]: r for r in dashboard.builtin_servers(have)}["strata"])     # no state read: no label
+        have = ollama_only
         rows = {r["id"]: r for r in dashboard.builtin_servers(have, {"loaded": ["qwen2.5:7b"]})}
         self.assertEqual((rows["ollama"]["status"], rows["ollama"]["models"]), (True, ["qwen2.5:7b"]))
         self.assertEqual(rows["strata"].get("status"), None)       # only the box is probed this way
