@@ -49,7 +49,10 @@ Release when a set of changes has run on a real queue for at least a day with no
 | Short posts (X, Bluesky, Mastodon) | no | yes | yes |
 | LinkedIn post | no | yes | yes |
 | Blog post | no | if there is a story to tell | yes |
-| Video | only if the current one would mislead | see below | yes |
+| Instagram (Reel or carousel) | no | if there is a video or GIF | yes |
+| TikTok | no | if there is a video | yes |
+| YouTube Short | no | if there is a video | yes |
+| Video (and its full YouTube upload) | only if the current one would mislead | see below | yes |
 
 ## 4. When a video is needed
 
@@ -74,6 +77,51 @@ In this order, so every post has something finished to link to:
 4. **Short posts.** One idea each, under the platform's limit (280 characters on X, 300 on Bluesky, 500 on
    Mastodon), with the link. Draft two or three with different openings and let the maintainer pick.
 5. **LinkedIn post.** About 150 to 200 words: what the project is, what changed, one honest number, the link.
+6. **The video places**, when there is a video: YouTube first (the others can point at it), then Instagram and
+   TikTok.
+
+### 5b. Where each post goes
+
+What is posted in each place, how its description is written and which tags it carries, so a release's posts are
+quick to draft and look alike. The limits were noted in December 2026 and change: check them before posting.
+
+- **LinkedIn** (minor and major). Limit: 3,000 characters.
+  - About 150 to 200 words: what ModelRouter is, what changed, one honest number, then the links.
+  - The first line is the hook: what a user can now do. Links to GitHub, the video and the blog go at the end.
+  - Tags (3 to 5): #OpenSource #LocalAI #LLM #DeveloperTools #SelfHosted
+- **Instagram** (minor and major, when there is a video or GIF). Limit: 2,200 characters, 30 tags.
+  - A Reel cut from the release video (upright 9:16, under 60 seconds), or a carousel of 3 to 5 zoomed
+    screenshots.
+  - Caption: one or two short sentences, then "link in bio" (captions don't link), then the tags.
+  - Tags (8 to 15): #OpenSource #LocalAI #LLM #AI #Python #SelfHosted #HomeLab #DevTools #Coding
+    #MachineLearning #AIAgents #MCP
+- **Blog** (as section 3 says).
+  - The story and the numbers, screenshots, the video embedded.
+  - Meta description: 120 to 155 characters, with the focus keyphrase.
+  - Tags or categories: ModelRouter, Local AI, Open Source, Release notes. The SEO and readability checks are both
+    green before it goes out.
+- **TikTok** (minor and major, when there is a video). Limit: 4,000 characters.
+  - The same upright cut as Instagram, under 60 seconds, with the captions burned in (most people watch muted).
+    Cute, upbeat sound, in the style of the release video.
+  - Description: one sentence, under 150 characters before the tags; link in bio.
+  - Tags (3 to 6): #OpenSource #LocalAI #AI #Coding #HomeLab #TechTok
+- **YouTube** (when section 4 says a video is needed; a Short from the upright cut for any minor release with a
+  video). Limits: 100-character title, 5,000-character description, 500-character tags field.
+  - Title under 70 characters, saying what the viewer will see.
+  - Description: the first two lines say what ModelRouter is and what changed (they show before "more"). Then
+    chapters (00:00 ...), the links (GitHub, blog), and "made with the assistance of AI".
+  - Tags field: ModelRouter, local AI, LLM router, open source, self-hosted AI, MCP, Python, home lab. Plus three
+    tags in the description: #OpenSource #LocalAI #LLM
+
+The same rules hold everywhere:
+
+- the first sentence says what ModelRouter is;
+- numbers stay honest;
+- no names of people or private machines;
+- links go only to public pages;
+- "made with the assistance of AI" goes in each description;
+- section 7 holds: each post is drafted for the maintainer, approved one by one, and never posted by an agent on
+  its own.
 
 ## 6. How the messages are written
 
@@ -87,7 +135,8 @@ In this order, so every post has something finished to link to:
 
 ## 7. Approval
 
-- Drafts go to the maintainer in one file: each post under its own heading, with its character count.
+- Drafts go to the maintainer in one file: each post under its own heading, one heading per place, with its
+  character count and its tag count.
 - The maintainer approves, changes or drops **each post separately**. An approval for one post is not an approval
   for another, or for a later edit of the same post.
 - An AI agent never posts on its own: it drafts, the maintainer posts or says yes to that exact text.

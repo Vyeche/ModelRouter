@@ -8,6 +8,10 @@
   look-only copy starts nothing (no queue process, no job, no turn) and its buttons change nothing. The guard is in
   the queue itself (`MODEL_ROUTER_LOOK_ONLY=1`), so a process the page started cannot slip past it.
 
+### Docs
+- **The release plan says where each post goes.** `docs/RELEASING.md` gains rows for Instagram, TikTok and YouTube
+  and a section 5b: what is posted in each place, how its description is written, and its tags.
+
 ## 0.6.1 (2026-12-19): the two-minute wait counts from when Strata goes off
 
 ### Fixed
