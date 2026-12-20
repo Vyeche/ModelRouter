@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.13.3 (2026-12-20)
+
+### Fixed
+- **The hub no longer turns down the PC's whole score file over a test run that has no result yet.** A model whose
+  agent tests had started but had no verdict was written with a count of 0 tests. The hub refused every score in
+  the file for that, and kept routing with its old ones. It now reads such a row as "no score yet", as the PC does.
+
 ## 0.13.2 (2026-12-20)
 
 ### Fixed
