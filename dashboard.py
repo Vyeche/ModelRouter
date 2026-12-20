@@ -3570,7 +3570,7 @@ function dayName(t) {
   return days <= 0 ? "Today" : days === 1 ? "Yesterday" : d.toLocaleDateString(undefined, {weekday: "long", month: "short", day: "numeric"});
 }
 
-const shortWho = (w) => (w || "").replace(/ \(batch(, [^)]*)?\)$/, "").replace(/^AI Gitbot\b/i, "AI Git Bot");
+const shortWho = (w) => (w || "").replace(/ \(batch(, [^)]*)?\)$/, "");
 function kindOf(r) {
   if (r.kind === "switch" || r.kind === "hold") return "switch";
   return /\(batch(, [^)]*)?\)$/.test(r.who || "") ? "batch" : "relay";
