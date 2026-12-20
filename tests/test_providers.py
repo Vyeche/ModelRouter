@@ -49,6 +49,8 @@ class Fake(BaseHTTPRequestHandler):
                                              {"id": "c-model", "state": "loaded", "loaded_context_length": "big"}]})
         if self.path == "/odd/models":
             return self._send(200, {"data": 1})
+        if self.path == "/api/v1/models":                # Lemonade's own list
+            return self._send(200, {"data": [{"id": "Lem-GGUF"}]})
         if self.path == "/api/tags":                     # the Ollama box's own list
             return self._send(200, {"models": [{"name": "gemma4:e4b"}, {"model": "qwen3:4b"}, {"name": 7}, "odd"]})
         if self.path == "/moved/models":
@@ -267,6 +269,38 @@ class Providers(unittest.TestCase):
                 prov.save({"name": "Third", "base_url": "http://192.168.1.61:1234/v1", "models": odd})
         self.assertEqual(prov.remove(p["id"]), "LM Studio")
         self.assertEqual(prov.providers(), [])
+
+    def test_a_built_in_address_typed_with_v1_still_works(self):
+        """Test passed for Lemonade only with /v1 on the end, and with /v1 saved the queue asked
+        <address>/v1/api/v1/health: a running Lemonade read as down, so no job ever went to it (#255)."""
+        import model_router as mr
+        for typed in ("http://192.168.1.71:13305/v1", "http://192.168.1.71:13305/api/v1/", "http://192.168.1.71:13305/API/V1",
+                      "http://192.168.1.71:13305"):
+            self.assertEqual(mr.server_root(typed), "http://192.168.1.71:13305")
+        self.assertEqual(mr.server_root(""), "")
+        self.assertEqual(mr.server_root("http://192.168.1.50:11434/api"), "http://192.168.1.50:11434")
+        try:
+            self.assertEqual(prov.set_builtin_url("lemonade", "http://192.168.1.71:13305/v1"), "http://192.168.1.71:13305")
+            self.assertEqual(json.load(open(prov.mr.CONFIG_PATH))["lemonade_url"], "http://192.168.1.71:13305")
+            json.dump(dict(json.load(open(prov.mr.CONFIG_PATH)), lemonade_url="http://192.168.1.71:13305/v1",
+                           strata_url="http://192.168.1.72:8160/v1"), open(prov.mr.CONFIG_PATH, "w"))   # saved before the fix
+            mr.refresh_config()
+            self.assertEqual(mr.LEMONADE, "http://192.168.1.71:13305")
+            self.assertEqual(mr.strata_base(), "http://192.168.1.72:8160")
+        finally:
+            prov.set_builtin_url("lemonade", "")
+            prov.set_builtin_url("strata", "")
+            mr.refresh_config()
+        if self.no_loopback:
+            self.skipTest(self.no_loopback)
+        root = f"http://127.0.0.1:{self.srv.server_port}"
+        import dashboard
+        for typed in (root, root + "/v1", root + "/api/v1"):                # Test says the same for every form
+            self.assertEqual(prov.check_builtin("lemonade", typed), (True, ["Lem-GGUF"], ""))
+            self.assertEqual(prov.check_builtin("strata", typed)[:2], (True, ["qwen2.5-7b-instruct", "llama-3.2-3b"]))
+            self.assertEqual(prov.check_builtin("ollama", typed)[:2], (True, ["gemma4:e4b", "qwen3:4b"]))
+            got = dashboard.provider_action({"action": "test", "builtin": "lemonade", "base_url": typed})
+            self.assertEqual(got, {"ok": True, "models": ["Lem-GGUF"], "why": ""})
 
     def test_the_ollama_box_is_checked_by_its_own_list(self):
         """The Test button asked the box for /models, as for an added server; the box has none, so a working box

@@ -87,6 +87,17 @@ CONFIG = _load_config()
 _CONFIG_SEEN = _config_stat()        # as it was when CONFIG was read; refresh_config reloads only on a change
 
 
+def server_root(url):
+    """A built-in server's address without the API path people add from habit (/v1, /api/v1): the queue asks the
+    server's own pages (/health, /api/v1/health, /api/ps) and adds those paths itself. With /v1 left on, every
+    question went to an address that isn't there, and a running Lemonade read as down (#255)."""
+    url = str(url or "").strip().rstrip("/")
+    for tail in ("/api/v1", "/v1", "/api"):
+        if url.lower().endswith(tail):
+            return url[:-len(tail)].rstrip("/")
+    return url
+
+
 def refresh_config():
     """Re-read config.json when it changed since the last read (the dashboard's Settings page writes it), so a
     long-running process (dashboard, dispatcher, MCP server) picks up new providers and the Ollama box's address."""
@@ -95,18 +106,18 @@ def refresh_config():
     if seen == _CONFIG_SEEN:
         return CONFIG
     CONFIG = _load_config()
-    OLLAMA = os.environ.get("OLLAMA_URL") or config_str("ollama_url") or "http://127.0.0.1:11434"
-    LEMONADE = os.environ.get("LEMONADE_URL") or config_str("lemonade_url") or "http://127.0.0.1:13305"
+    OLLAMA = server_root(os.environ.get("OLLAMA_URL") or config_str("ollama_url")) or "http://127.0.0.1:11434"
+    LEMONADE = server_root(os.environ.get("LEMONADE_URL") or config_str("lemonade_url")) or "http://127.0.0.1:13305"
     _CONFIG_SEEN = seen
     return CONFIG
 LAB = os.path.expanduser(os.environ.get("MODEL_ROUTER_LAB") or config_str("lab_path")
                          or "~/.config/model-router/lab.json")
 POLICY = os.environ.get("MODEL_ROUTER_POLICY") or os.path.join(HERE, "policy.json")
 LOG = os.path.expanduser("~/.local/state/model-router/decisions.jsonl")
-LEMONADE = os.environ.get("LEMONADE_URL") or config_str("lemonade_url") or "http://127.0.0.1:13305"
+LEMONADE = server_root(os.environ.get("LEMONADE_URL") or config_str("lemonade_url")) or "http://127.0.0.1:13305"
 # A second Ollama box (here an RTX 3060 machine, so it runs beside Strata; AI Model Lab tested it 2026-12-08). It
 # keeps one model loaded for good; asking for another name would swap it, so callers only ever name the loaded one.
-OLLAMA = os.environ.get("OLLAMA_URL") or config_str("ollama_url") or "http://127.0.0.1:11434"
+OLLAMA = server_root(os.environ.get("OLLAMA_URL") or config_str("ollama_url")) or "http://127.0.0.1:11434"
 TASKS = ("code", "reasoning", "long", "vision", "chat", "agent", "review")
 
 
@@ -271,10 +282,10 @@ def _get(url, timeout=3):
 
 def strata_base():
     if os.environ.get("STRATA_URL"):
-        return os.environ["STRATA_URL"].rstrip("/")
+        return server_root(os.environ["STRATA_URL"])
     refresh_config()                          # cheap when config.json hasn't changed
     if config_str("strata_url"):              # set on the Settings page: where to read Strata's state
-        return config_str("strata_url").rstrip("/")
+        return server_root(config_str("strata_url"))
     for port in (8160, 8080):
         try:
             _get(f"http://127.0.0.1:{port}/health", 2)

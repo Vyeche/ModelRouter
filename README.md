@@ -784,7 +784,7 @@ home folder, and keys starting with `_` are notes.
 | `ollama_url` | Optional: an Ollama box that keeps one model loaded | none shown; `http://127.0.0.1:11434` is tried | `OLLAMA_URL` |
 | `mcp.web` | Command that starts the web tools' MCP server | `searxng-mcp` | |
 | `strata_url` | Optional: where Strata answers on this PC | `http://127.0.0.1:8160` (else 8080) | `STRATA_URL` |
-| `lemonade_url` | Optional: where Lemonade answers on this PC | `http://127.0.0.1:13305` | `LEMONADE_URL` |
+| `lemonade_url` | Optional: where Lemonade answers on this PC (with or without `/v1` on the end) | `http://127.0.0.1:13305` | `LEMONADE_URL` |
 | `docs_url` | Where the dashboard footer's documentation link goes | none: the footer is hidden | |
 | `evalkit_path` | Strata's eval kit (guided runs load models with its configs) | `~/Strata/tests/evalkit` | |
 | `strata_terminal_path` | Strata's terminal checkout (guided runs start its server) | `~/Strata/terminal` | |
