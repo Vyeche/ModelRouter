@@ -181,6 +181,8 @@ class ThePage(unittest.TestCase):
         self.assertEqual(rows["strata"].get("status"), None)       # only the box is probed this way
         self.assertIs(rows["ollama"].get("small"), True)           # policy.json tags the box as a small-model server
         self.assertNotIn("small", rows["strata"])
+        none = dict(have, ollama=False)
+        self.assertNotIn("small", {r["id"]: r for r in dashboard.builtin_servers(none)}["ollama"])   # no box: no tag
         rows = {r["id"]: r for r in dashboard.builtin_servers(have, {"loaded": None})}
         self.assertFalse(rows["ollama"]["status"])
         self.assertIn("didn't answer", rows["ollama"]["why"])

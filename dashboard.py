@@ -321,7 +321,7 @@ def builtin_servers(have=None, nas=None, st=None):
                 " Without it, use + Add a provider for Lemonade." if row["id"] == "lemonade" else "")
     if (bq._policy().get("ollama") or {}).get("small"):
         for row in rows:
-            if row["id"] == "ollama":
+            if row["id"] == "ollama" and row["address"] != "not set up":
                 row["small"] = True            # policy.json's word: a tag on the page, nothing more
     return _mark_ollama_row(_mark_pc_rows(rows, st), nas)
 
