@@ -157,7 +157,7 @@ def model_key(row):
 
 
 def is_denied(row, policy):
-    """Denied Strata models (Qwen4, Swift, Coder, SC117). Matched on Strata rows only, by key or model-name start,
+    """Denied Strata models (Swift, Coder, SC117). Matched on Strata rows only, by key or model-name start,
     so Lemonade's unrelated qwen2.5-coder is not caught by 'coder'."""
     if not str(row.get("runtime", "")).lower().startswith("strata"):
         return False

@@ -33,7 +33,9 @@ LAB = {"rows": [
         vision=16, write_short=82),
     row("q4kxl-think", "q4kxl", humaneval=162, reasoning_expert=10, memory=14, memory_of=14, memory_ctx_k=80,
         write_short=46, agent_kanban="ran", agent_dungeon="ran"),
-    row("qwen4-think", "qwen4", model="Qwen4-35B-A3B", humaneval=164, reasoning_expert=12),
+    row("sc117-think", "sc117", model="SC117", humaneval=164, reasoning_expert=12),
+    row("q4compact-think", "q4compact", model="Qwen4-35B-A3B", humaneval=156, reasoning_expert=8, memory=14,
+        memory_of=14, memory_ctx_k=92, write_short=70),
     row("lemonade-qwen25-coder-1.5b-Q8_0-nothink", runtime="Lemonade (llama.cpp vulkan)", thinking="off",
         humaneval=150, memory=15, memory_of=15, memory_ctx_k=22, write_short=254),
     row("lemonade-gpt-oss-20b-Q4_K_M-nothink", runtime="Lemonade (llama.cpp vulkan)", thinking="low",
@@ -60,8 +62,18 @@ class Router(unittest.TestCase):
         self.assertEqual(out.getvalue().strip(), mr.VERSION_TEXT)
 
     def test_denied_strata_model_never_listed(self):
-        self.assertNotIn("qwen4", self.keys("code"))
-        self.assertNotIn("qwen4", self.keys("reasoning"))
+        self.assertNotIn("sc117", self.keys("code"))
+        self.assertNotIn("sc117", self.keys("reasoning"))
+
+    def test_qwen4_is_off_the_deny_list_and_known_by_its_loaded_name(self):
+        self.assertIn("q4compact", self.keys("code"))
+        self.assertIn("q4compact", self.keys("reasoning"))
+        self.assertNotIn("q4compact", self.keys("vision"))                      # it takes no pictures
+        self.assertEqual(mr.loaded_key("qwen4-35b-a3b-compact", POLICY), "q4compact")
+        self.assertEqual(mr.loaded_key("qwen4-35b-a3b-ukisai-gsq-rco-iq2_s", POLICY), "q4ukis")
+        for k in ("q4compact", "q4ukis"):
+            self.assertEqual(POLICY["models"][k]["server"], "strata")
+        self.assertEqual(self.keys("review"), [])                               # reviews stay off local models
 
     def test_lemonade_coder_not_caught_by_strata_coder_deny(self):
         self.assertIn("lemonade-qwen25-coder-1.5b-Q8_0-nothink", self.keys("chat"))

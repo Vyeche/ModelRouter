@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.9.1 (2026-12-20)
+
+### Changed
+- **Qwen4 is off the "never recommend" list.** It was there while it crashed mid-run on Strata. Strata 0.2.35 ran it
+  without a crash, and the lab has scores for two copies, so `policy.json` now lists both: the UkisAI copy
+  (`strata-model ukis`, 128K context, pictures) and Compact (`strata-model qwen4`, 100K context, no pictures). The
+  router uses their scores like any other model's, and the top bar no longer reads "not listed" while one is
+  loaded. Code reviews still never run on a local model. Swift, Coder and SC117 stay on the list.
+
 ## 0.9.0 (2026-12-20): a server in use by another program says so
 
 ### Added

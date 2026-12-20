@@ -3,13 +3,11 @@
   "deny": {
     "_about": "Never recommend these, whatever their scores.",
     "names": [
-      "qwen4",
-      "qwen4-35b",
       "swift",
       "coder",
       "sc117"
     ],
-    "why": "Qwen4 crashes mid-run (upstream #8005/#8135, open in Strata 0.2.29); Swift, Coder and SC117 are left alone on purpose."
+    "why": "Swift, Coder and SC117 are left alone on purpose. Qwen4 was here while it crashed mid-run (upstream #8005/#8135); it came off on 2026-12-20, after Strata 0.2.35 ran it without a crash."
   },
   "cloud_only_tasks": ["review"],
   "refuse_tasks": {
@@ -55,6 +53,27 @@
       "max_ctx_k": 128,
       "needs_mount": "StrataNVMe",
       "warn": "Model files exceed RAM; slows down when other jobs take RAM."
+    },
+    "q4ukis": {
+      "server": "strata",
+      "switch": "strata-model ukis",
+      "health_ids": [
+        "qwen4-35b-a3b-ukisai-gsq-rco-iq2_s"
+      ],
+      "need_ram_gb": 37,
+      "max_ctx_k": 128,
+      "needs_mount": "StrataNVMe2",
+      "warn": "Weak at real code review (1 of 10 found)."
+    },
+    "q4compact": {
+      "server": "strata",
+      "switch": "strata-model qwen4",
+      "health_ids": [
+        "qwen4-35b-a3b-compact"
+      ],
+      "max_ctx_k": 100,
+      "needs_mount": "StrataNVMe2",
+      "warn": "No pictures. Weak at real code review (0 of 10 found). Slower than the UkisAI copy."
     },
     "ornith": {
       "server": "strata",
