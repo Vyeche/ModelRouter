@@ -142,7 +142,8 @@ The agent asks you for the machine-specific values; they stay in your config fil
     show the last one, and say so loudly if Strata did not come back.
   - **While Strata is off** (no model on Strata or Lemonade) there is nothing to swap or put back, so one waiting
     job a Lemonade model fits is enough (or the number a rule on the Rules page asks for). Once this PC has been
-    quiet for two minutes (longer than Strata takes to load a model) the queue takes the same named switch, checks
+    quiet, and Strata off, for two minutes (longer than Strata takes to load a model, and time to start another
+    model after stopping one) the queue takes the same named switch, checks
     that Strata still has no model, starts `lemond` if it isn't running, loads the model, runs the jobs, then unloads the model and stops
     `lemond` if it was the one that started it. If Lemonade won't start or load, those jobs go on to the other
     servers, and the queue doesn't try again for 30 minutes. A model someone loaded on Lemonade by hand is never
@@ -834,7 +835,7 @@ In the repo: [docs/REMOTE.md](docs/REMOTE.md) (using the queue from other machin
 and [docs/HUB-SETUP.md](docs/HUB-SETUP.md) (setting the hub up on a home server).
 
 ## Tests
-`python3 -W ignore -I -m unittest discover -s tests` (560 tests). They never touch real servers or files in the home
+`python3 -W ignore -I -m unittest discover -s tests` (562 tests). They never touch real servers or files in the home
 folder: `MODEL_ROUTER_CONFIG` points at an empty file, and the lab is a small test lab.
 - `test_router.py` (26): scoring, denylist, context limits, thinking variants, switch target, task guessing, and a check that the router itself never runs commands.
 - `test_batch.py` story (1 ordered end-to-end story with a fake Strata, a fake Lemonade and a fake omp): runs on Strata; refuses a review; waits for the right model while Lemonade is loaded and runs an unplaced job on Lemonade by exact name with thinking off; a guard 503 sends a job back to waiting; cancel; thinking on where the good score needs it; cloud only with `cloud_ok`, skipping a 410 model and remembering it; images never to the cloud; `@` neutralised for omp; bad ids; the per-caller limit; the MCP server.

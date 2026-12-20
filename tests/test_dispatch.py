@@ -160,6 +160,47 @@ class DispatchRouting(unittest.TestCase):
         started, _ = self.one_pass()
         self.assertEqual(self.lane(started, 2), "strata")  # held long enough: Strata runs it after all
 
+    def test_with_strata_off_a_turn_waits_from_the_moment_it_went_off(self):
+        """Someone who stops Strata may be about to start another model. A queue that had been quiet for a long time
+        used to take the PC for Lemonade five seconds later; the two minutes now count from the stop as well."""
+        bq, mr = self.bq, self.mr
+        self.waiting(1, task="chat", fits={"lemonade-gemma4-e4b-it-nothink": False})    # only Lemonade can run it
+        clock, turns, seen = {"t": time.time(), "n": 0}, [], []
+        state = {"server": "strata", "model_id": STRATA, "busy": False, "detail": "", "lemonade": "down"}
+
+        def sleep(_s):
+            clock["n"] += 1
+            seen.append(len(turns))
+            if clock["n"] == 1:
+                clock["t"] += 300                              # five quiet minutes, Strata on
+            elif clock["n"] == 2:
+                state.update(server=None, model_id=None)       # someone stops Strata...
+                clock["t"] += 5                                # ...and five seconds pass
+            elif clock["n"] == 3:
+                clock["t"] += 130                              # still off two minutes later
+            else:
+                raise _EndOfPass
+
+        gate = SimpleNamespace(status=lambda: {"gate": None})
+        with mock.patch.object(bq.time, "time", lambda: clock["t"]), \
+                mock.patch.object(bq.time, "sleep", sleep), \
+                mock.patch.object(bq.subprocess, "Popen", lambda args, **kw: turns.append(args[-1]) or _Proc()), \
+                mock.patch.object(bq, "_spawn", lambda *a, **k: self.fail("no job starts outside a turn here")), \
+                mock.patch.object(bq, "gate", lambda: gate), \
+                mock.patch.object(bq, "mem_pressure", lambda: (0.0, 0.0)), \
+                mock.patch.object(bq, "write_field_stats", lambda: None), \
+                mock.patch.object(bq, "_providers", lambda: []), \
+                mock.patch.object(bq, "cloud_models", lambda *a, **k: []), \
+                mock.patch.object(mr, "live_state", lambda timeout=3: dict(state)), \
+                mock.patch.object(mr, "ollama_loaded", lambda timeout=3: []):
+            try:
+                bq.dispatch()
+            except _EndOfPass:
+                pass
+        # passes: Strata on; on after five minutes; off for five seconds; off for over two minutes
+        self.assertEqual(seen, [0, 0, 0, 1])
+        self.assertEqual(turns, ["lemonade-gemma4-e4b-it-nothink"])
+
     def test_nothing_on_this_pc_while_its_lane_is_off(self):
         self.settings(pc=False)
         self.waiting(1)

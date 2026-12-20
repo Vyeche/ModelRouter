@@ -1506,6 +1506,11 @@ class BatchUnits(unittest.TestCase):
         both = bq.lemonade_plan([job("a", fits={"iq3s": False, "lem": False})], st, pol, now, idle_for=121)
         self.assertEqual(both["model"], "lem")                            # one Strata could have done comes too
         self.assertIsNone(bq.lemonade_plan(one, st, pol, now, idle_for=10))         # a starting Strata gets time
+        # The wait counts from when Strata went off, not only from the queue's own quiet: someone who stops Strata
+        # may be about to start another model, and a long-quiet queue used to take the PC five seconds later.
+        self.assertIsNone(bq.lemonade_plan(one, st, pol, now, idle_for=3600, off_for=5))
+        self.assertIsNone(bq.lemonade_plan(one, st, pol, now, idle_for=5, off_for=3600))
+        self.assertIsNotNone(bq.lemonade_plan(one, st, pol, now, idle_for=3600, off_for=121))
         self.assertIsNone(bq.lemonade_plan([job("a", lemonade_skipped=True)], st, pol, now, idle_for=121))
         self.assertIsNone(bq.lemonade_plan([job("a", tools="web")], st, pol, now, idle_for=121))
         self.assertIsNone(bq.lemonade_plan([job("a", fits={"iq3s": False})], st, pol, now, idle_for=121))

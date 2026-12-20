@@ -2906,7 +2906,7 @@ def dispatch(pc=None):
     fleet = hub_fleet(pc)                   # on the hub: the other machines' added servers
     local, cloud, nas, provs_run = None, [], None, []
     pc_lane_runs = []           # runs on an added server on the PC itself: the PC's lane is busy until they end
-    idle_since = None
+    idle_since = off_since = None           # since when the PC's lanes are quiet; since when nothing is loaded on it
     short, short_key = False, None          # Strata's loaded model short of memory (kept between loops: hysteresis)
     while True:
         cleanup()
@@ -2969,6 +2969,8 @@ def dispatch(pc=None):
                                             and not osets["off"]) else None
         gate_busy = rep["gate_busy"]
         idle_since = None if (busy_local or gate_busy) else (idle_since or now)
+        nothing_loaded = state.get("server") is None and state.get("lemonade") in ("down", "idle")
+        off_since = (off_since or now) if nothing_loaded else None
         t = turn_settings(policy)
         # The person's rules (the dashboard's Rules page): what must not happen on this machine right now. Read
         # once a turn of the loop from a copy kept in memory, so a changed file takes effect within a second.
@@ -2982,7 +2984,8 @@ def dispatch(pc=None):
                 pass                   # a rule says no to the turn; the page shows which one, and how often
             else:
                 plan = lemonade_plan(jobs, state, policy, now, idle_for=now - idle_since if idle_since else 0,
-                                     last=last, batch_min=rules.turn_batch_min(rs, tctx))
+                                     last=last, batch_min=rules.turn_batch_min(rs, tctx),
+                                     off_for=now - off_since if off_since else 0)
                 if plan:
                     local = pc.start_turn(plan)
                     busy_local = True
@@ -4902,7 +4905,7 @@ def _median_run_s(default):
     return runs[len(runs) // 2] if runs else default
 
 
-def lemonade_plan(jobs, state, policy, now=None, idle_for=0, last=None, batch_min=None):
+def lemonade_plan(jobs, state, policy, now=None, idle_for=0, last=None, batch_min=None, off_for=None):
     """Whether to take a Lemonade turn now, from the lab scores and the queue's own stats, or None.
     Jobs that only Lemonade models fit vote for their best one. Go when either
       - batch_min of them wait and Strata has had nothing else to do for idle_s (chosen 2026-12-08: a pure
@@ -4912,7 +4915,7 @@ def lemonade_plan(jobs, state, policy, now=None, idle_for=0, last=None, batch_mi
     The time saved against the swap cost is still worked out and logged with each turn.
     Never within min_gap_s of the last turn, and only when Strata's model can be put back with strata-model.
     With no model on Strata or Lemonade at all (Strata is off), there is nothing to swap or put back: see
-    _plan_without_strata (#255).
+    _plan_without_strata (#255). off_for: how long the caller has seen it that way (None: not tracked).
     {"model", "load_name", "jobs", "why", "restore"}."""
     if os.path.exists(_marker_path()):
         return None             # a turn hasn't put Strata back yet; never start another
@@ -4922,7 +4925,8 @@ def lemonade_plan(jobs, state, policy, now=None, idle_for=0, last=None, batch_mi
         else t["batch_min"]
     if state.get("server") is None and state.get("lemonade") in ("down", "idle"):
         # really read, and nothing loaded anywhere: a PC that is down or asleep reports no state at all, never this
-        return _plan_without_strata(jobs, policy, t, now, idle_for, last_turn() if last is None else last, batch_min)
+        quiet = idle_for if off_for is None else min(idle_for, off_for)
+        return _plan_without_strata(jobs, policy, t, now, quiet, last_turn() if last is None else last, batch_min)
     if state.get("server") != "strata":
         return None
     lk = mr.loaded_key(state.get("model_id"), policy)
@@ -4971,9 +4975,11 @@ NO_STRATA_WHY = "no model is loaded on Strata"
 def _plan_without_strata(jobs, policy, t, now, idle_for, last, batch_min=None):
     """lemonade_plan while nothing is loaded on Strata or Lemonade (#255: with Strata off no turn was ever taken,
     so nothing started Lemonade or loaded a model, and the jobs waited until they expired). No swap to pay for, so
-    one job is enough, unless a rule names a number (batch_min): go once the PC's lanes have been quiet for
-    off_wait_s. "No model" is also what a Strata that is still loading looks like, so that wait is longer than a
-    switch takes; and the turn checks again once it holds the gate. Every waiting job a Lemonade model fits may
+    one job is enough, unless a rule names a number (batch_min): go once the PC's lanes have been quiet, and
+    nothing has been loaded, for off_wait_s (idle_for is the shorter of the two: a queue that had long been quiet
+    used to take the PC seconds after someone stopped Strata, who may be about to start another model). "No
+    model" is also what a Strata that is still loading looks like, so that wait is longer than a switch takes;
+    and the turn checks again once it holds the gate. Every waiting job a Lemonade model fits may
     come, also one Strata could have done. After a turn that didn't end well, not again within min_gap_s; what
     such a turn left goes to the other servers (lemonade_skipped), as after any turn. Never in maintenance."""
     if strata_maintenance() or idle_for < max(t["idle_s"], t["off_wait_s"]):
