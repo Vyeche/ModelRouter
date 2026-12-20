@@ -74,6 +74,10 @@ class Router(unittest.TestCase):
         for k in ("q4compact", "q4ukis"):
             self.assertEqual(POLICY["models"][k]["server"], "strata")
         self.assertEqual(self.keys("review"), [])                               # reviews stay off local models
+        # Qwen4 scores 11 of 12 on reasoning. The everyday models score 9 and must still take such a job when they
+        # are the one loaded (the queue never switches Strata's model); Lemonade's best, at 8, stays out as before.
+        self.assertTrue(mr.good_enough("reasoning", 11, 9, POLICY))
+        self.assertFalse(mr.good_enough("reasoning", 11, 8, POLICY))
 
     def test_lemonade_coder_not_caught_by_strata_coder_deny(self):
         self.assertIn("lemonade-qwen25-coder-1.5b-Q8_0-nothink", self.keys("chat"))

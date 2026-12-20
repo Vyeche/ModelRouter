@@ -183,7 +183,7 @@
   "good_enough": {
     "_about": "The loaded model is 'good enough' (no switch suggested) when its score is within this margin of the best.",
     "code": 3,
-    "reasoning": 1,
+    "reasoning": 2,
     "vision": 1,
     "long": 0,
     "chat_speed_ratio": 0.5

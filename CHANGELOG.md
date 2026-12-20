@@ -8,6 +8,9 @@
   (`strata-model ukis`, 128K context, pictures) and Compact (`strata-model qwen4`, 100K context, no pictures). The
   router uses their scores like any other model's, and the top bar no longer reads "not listed" while one is
   loaded. Code reviews still never run on a local model. Swift, Coder and SC117 stay on the list.
+- **Reasoning jobs still run on the everyday Strata models.** Qwen4 scores 11 of 12 on the reasoning test, one more
+  than the best before it, which would have left the models that score 9 out. The "good enough" margin for
+  reasoning is now 2, so the same models take those jobs as before, plus the two Qwen4 copies.
 
 ## 0.9.0 (2026-12-20): a server in use by another program says so
 
