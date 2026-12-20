@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.12.0 (2026-12-20): a backup server
+
+### Added
+- **Backup for.** A server you added can be kept as another added server's backup: choose **Backup for** in its
+  settings on the Servers page. A backup takes queue jobs only while the server it backs up is switched off,
+  removed, or didn't answer the job. While that server is only busy (with a queue job, or answering another
+  program), jobs wait for it. A job that names the backup still runs on it. One step only: a backup can't have a
+  backup. The page shows "backup for …" on its row, and `queue` and `submit` say so to whoever sends jobs. Not
+  applied to servers that other machines offer the hub.
+
 ## 0.11.0 (2026-12-20): Ollama loading
 
 ### Added
