@@ -28,6 +28,7 @@ import os
 import re
 import socket
 import tempfile
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -438,6 +439,124 @@ def loaded_context(p, timeout=4):
         if isinstance(n, int) and not isinstance(n, bool) and n > 0 and m.get("state") == "loaded":
             out[m["id"]] = n
     return out
+
+
+# ---- changing the model a server has loaded (#215). Nothing here is called unless the person has turned Model
+# switching on and ticked "The queue may change the model here" for that server; a server never ticked is only read.
+SWITCH_WAYS = ("lmstudio", "llamacpp")
+LOAD_WAIT_S = 300                 # how long a load may take before it is given up on
+
+
+def _native(p, method, path, body=None, timeout=6):
+    """One call to a server's own (not OpenAI-style) address: (status, parsed JSON or None). Local servers only, the
+    same address rules as chat, never a redirect, at most 1 MB read. NotNow when it can't be reached; its error
+    text is never kept (it could echo a key)."""
+    if kind_of(p["base_url"]) != "local":
+        raise Refused("only a server on this PC or the home network can have its model changed")
+    u = urllib.parse.urlsplit(p["base_url"])
+    data = None if body is None else json.dumps(body).encode()
+    req = urllib.request.Request(f"{u.scheme}://{u.netloc}{path}", data=data, method=method,
+                                 headers={"Accept": "application/json"})
+    if data is not None:
+        req.add_header("Content-Type", "application/json")
+    if p.get("api_key"):
+        req.add_header("Authorization", "Bearer " + p["api_key"])
+    try:
+        with _opener("local").open(req, timeout=timeout) as r:
+            raw, status = r.read(1 << 20), r.status
+    except urllib.error.HTTPError as e:
+        return e.code, None
+    except (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException) as e:
+        raise NotNow("it could not be reached") from e
+    try:
+        return status, json.loads(raw)
+    except ValueError:
+        return status, None
+
+
+def model_states(p, timeout=6):
+    """What this server says about its own models, for a server whose model can be changed:
+    {"way": "lmstudio" | "llamacpp", "models": {id: {"loaded": bool, "loading": bool, "instances": [ids]}}}, or
+    None when it has no such list (its model can't be changed from here). NotNow when it can't be reached.
+    Read-only. LM Studio 0.4 or newer answers GET /api/v1/models with "models" and their "loaded_instances";
+    llama.cpp's server started without a fixed model answers GET /models with a "status" for each."""
+    status, d = _native(p, "GET", "/api/v1/models", timeout=timeout)
+    items = d.get("models") if status == 200 and isinstance(d, dict) else None
+    if isinstance(items, list) and any(isinstance(m, dict) and "loaded_instances" in m for m in items):
+        out = {}
+        for m in items:
+            key, inst = (m.get("key"), m.get("loaded_instances")) if isinstance(m, dict) else (None, None)
+            if isinstance(key, str) and MODEL.fullmatch(key) and m.get("type", "llm") == "llm":
+                ids = [i["id"] for i in inst or [] if isinstance(i, dict) and isinstance(i.get("id"), str)
+                       and MODEL.fullmatch(i["id"])]
+                out[key] = {"loaded": bool(ids), "loading": False, "instances": ids}
+        return {"way": "lmstudio", "models": out}
+    status, d = _native(p, "GET", "/models", timeout=timeout)
+    items = d.get("data") if status == 200 and isinstance(d, dict) else None
+    if isinstance(items, list) and any(isinstance(m, dict) and isinstance(m.get("status"), dict) for m in items):
+        out = {}
+        for m in items:
+            key, st = (m.get("id"), m.get("status")) if isinstance(m, dict) else (None, None)
+            if isinstance(key, str) and MODEL.fullmatch(key) and isinstance(st, dict):
+                v = st.get("value")
+                if v in ("downloading", "incomplete"):
+                    continue                   # not on its disk yet: never something to switch to
+                out[key] = {"loaded": v in ("loaded", "sleeping"), "loading": v == "loading", "instances": [key],
+                            "failed": st.get("failed") is True}
+        return {"way": "llamacpp", "models": out}
+    return None
+
+
+def load_model(p, model, wait_s=LOAD_WAIT_S, sleep=time.sleep, clock=time.monotonic):
+    """Ask the server to load model and wait until it says it is loaded: seconds it took. Refused when the server
+    can't do that, doesn't know the model, or the load failed (too big, for example); NotNow when it can't be
+    reached or is still loading after wait_s. Never unloads anything: the caller decides what goes first."""
+    if not isinstance(model, str) or not MODEL.fullmatch(model):
+        raise Refused("that is not a model name")
+    began, st = clock(), model_states(p)
+    if st is None:
+        raise Refused("this server has no way to change its model from here")
+    if model not in st["models"]:
+        raise Refused("this server does not have that model")
+    if st["models"][model]["loaded"]:
+        return 0.0
+    if st["way"] == "lmstudio":
+        status, d = _native(p, "POST", "/api/v1/models/load", {"model": model}, timeout=wait_s)
+        if status != 200 or not isinstance(d, dict) or d.get("status") != "loaded":
+            raise Refused("the model did not load")
+        return round(clock() - began, 1)
+    status, d = _native(p, "POST", "/models/load", {"model": model}, timeout=30)
+    if status != 200 or not (isinstance(d, dict) and d.get("success") is True):
+        raise Refused("the model did not load")
+    while clock() - began < wait_s:                # llama.cpp answers at once and loads in the background
+        now = (model_states(p) or {}).get("models", {}).get(model) or {}
+        if now.get("loaded"):
+            return round(clock() - began, 1)
+        if now.get("failed") or not now.get("loading"):
+            raise Refused("the model did not load")
+        sleep(2)
+    raise NotNow("the model was still loading after the wait")
+
+
+def unload_model(p, model):
+    """Ask the server to take model out of memory (every loaded copy of it). True when it was loaded and is gone,
+    False when it wasn't loaded. Refused when the server can't, or says no."""
+    st = model_states(p)
+    if st is None:
+        raise Refused("this server has no way to change its model from here")
+    m = st["models"].get(model)
+    if not m or not m["loaded"]:
+        return False
+    if st["way"] == "lmstudio":
+        for inst in m["instances"]:
+            status, _ = _native(p, "POST", "/api/v1/models/unload", {"instance_id": inst}, timeout=60)
+            if status != 200:
+                raise Refused("the model was not unloaded")
+        return True
+    status, d = _native(p, "POST", "/models/unload?wait=1", {"model": model}, timeout=60)
+    if status != 200 or not (isinstance(d, dict) and d.get("success") is True):
+        raise Refused("the model was not unloaded")
+    return True
 
 
 def _read_stream(r, on_progress):

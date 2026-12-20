@@ -19,6 +19,11 @@
 - **The automatic release draft on GitHub.** It worked out its own version number and called a sync "v0.2.1" and
   later "v0.4.2", versions that were never built. Release notes are written by hand from this file.
 
+### Being built (not in use yet)
+- **Model switching, first piece (#215).** The program can now ask LM Studio (0.4 or newer) and llama.cpp's server
+  which models they have and which are loaded, and can ask them to load or unload one. Nothing calls this yet: the
+  queue still never loads or switches a model on an added server. It has only run against stand-in servers.
+
 ## 0.6.1 (2026-12-19): the two-minute wait counts from when Strata goes off
 
 ### Fixed
