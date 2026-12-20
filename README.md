@@ -165,9 +165,8 @@ The agent asks you for the machine-specific values; they stay in your config fil
   under 2%, it posts a notice, and the job's "waiting for" text says so. Jobs without `cloud_ok` keep waiting, and
   the model is never stopped or switched. It runs
   through `omp -p` with no tools, no project files, no session and a temp folder; omp keeps the keys. It tries
-  `policy.json` `cloud.default` in order:
-  NVIDIA Nemotron 3 Ultra → NVIDIA Kimi K3.1 Pro → NVIDIA Nemotron 3 Nano Omni → OpenRouter Nemotron 3 Ultra
-  (free; may log prompts, so last). NVIDIA's free models are shared with the world and sometimes busy or gone:
+  the models you listed in `config.json`'s `"cloud"` for the job's type, in the order of the cloud chain on the
+  Settings page (for example a provider that may log prompts goes last). NVIDIA's free models are shared with the world and sometimes busy or gone:
   a model that answers 404/410 is skipped for a day, a 429 until its retry time. If every model fails, the job
   goes back to waiting (a local model may still take it) and tries the cloud again after 10 min to 6 h.
   An `@` in the prompt gets a zero-width space after it, because omp would otherwise attach `@/path` files; a
@@ -205,6 +204,11 @@ How it's kept safe (`tool_bridge.py`):
 ## A second Ollama box
 If you have a second machine running Ollama on its own GPU (`ollama_url` in the config file), the queue uses it
 beside Strata, with no switching. Its models need lab scores like any other (`policy.json` lists them).
+
+**Your own Ollama, without lab scores:** this built-in lane only uses models that `policy.json` names, and the file
+in the repo names the maintainer's. With no scores file at all, the lane uses whatever model your Ollama has
+loaded. With a scores file that doesn't cover your model, it is skipped: add your Ollama on the **Servers** page
+instead (**+ Add a server**, its address ending in `/v1`), and it takes chat and code jobs with the model it has.
 
 The queue sends a job there only when all of these hold:
 - the model the Ollama box **already has loaded** fits the job, or is its fallback. The queue never asks for another
@@ -449,7 +453,9 @@ shows its own queue folder, starts nothing on the PC (no job, no Lemonade turn) 
   their API keys are never kept in the history (it says "key changed" instead).
   On the Settings page, a model's card in the cloud chain says why it sits out (a rate limit, it asked to sign in
   again, or the model is gone) and until when, with a "Try again now" button that puts it back at once.
-- **Cloud models are yours to set up:** none are in the repo. List them in `config.json`'s `"cloud"` (see
+- **Cloud models are yours to set up:** none are in the repo, and cloud jobs run through a command-line program
+  (`omp`, or the Codex or OpenCode backups), not through a server from the Servers page: an https server with a key
+  that you add there is tested and listed, but takes no queue jobs yet (#214). List them in `config.json`'s `"cloud"` (see
   `config.example.json`): `models` per task, run through omp with your own API keys, and `backups` for Codex and
   OpenCode (Codex signed in with `codex login`; OpenCode's free models need no sign-in). ModelRouter never sees a key
   or a sign-in. With no cloud models set up, jobs that allow the cloud simply wait for a local model.
@@ -647,7 +653,7 @@ shows its own queue folder, starts nothing on the PC (no job, no Lemonade turn) 
 
 | Where | How | What you see |
 |---|---|---|
-| **Claude Code, OMP, OpenCode** | The MCP server `mcp_server.py` (name `model-router`): `advise`, `submit`, `result`, `queue`, `cancel` (details: wiki [Clients](../../wiki/Clients)) | A job id at once; the answer later from `result`. |
+| **Claude Code, OMP, OpenCode** | The MCP server `mcp_server.py` (name `model-router`): `advise`, `submit`, `result`, `rate`, `queue`, `cancel`, `maintenance` (details: wiki [Clients](../../wiki/Clients)) | A job id at once; the answer later from `result`. |
 | **Chats on other machines** | The front door on the home server (`front_door.py`, MCP over HTTP with a token per machine) and a worker on the GPU PC (`remote_worker.py`), with the rules for such callers in `remote_calls.py`: [docs/REMOTE.md](docs/REMOTE.md) | The same tools; the queue stays on the GPU PC. |
 | **The hub** | `hub.py` (the hub's service for machines, off unless `MR_HUB=on`), `hub_lanes.py`, and the worker's `HubClient` and `HubRunner` (off unless `MR_HUB_URL` and `MR_HUB_LANES=on`): the PC's lanes as the home server sees them: [docs/HUB-PLAN.md](docs/HUB-PLAN.md), set up with [docs/HUB-SETUP.md](docs/HUB-SETUP.md) | A second MCP server, `model-router-hub`, with its own queue on the home server: jobs wait there while the PC is off. See [The hub and other machines](#the-hub-and-other-machines). |
 | **Reminder hooks** | Before a side-job-shaped tool call, the agent's hook runs `model-router nudge`: see [Reminders to use the queue](#reminders-to-use-the-queue) | A one-line reminder to the agent at most every 5 minutes, or nothing. |
@@ -745,12 +751,18 @@ model-router nudge --agent claude|codex|agy|omp           read a hook's JSON on 
 echo "prompt" | model-router suggest [--images N] [--extra-chars N] [--think|--no-think]
 model-router table [--context N]                       ranking per task
 model-router batch submit [--who NAME] [--desc "what it's for"] [--think] [--yesno] [--file F] [--image F] [--max-tokens N] [--cloud-ok] [--continue-from ID] "prompt"
+      more for submit: [--task KIND] [--difficulty LEVEL] [--model KEY] [--tools GROUP] [--split [N]] [--combine]
+        --model KEY     ask for one model: a lab key, or a cloud model id (needs --cloud-ok)
+        --tools GROUP   let the model call one group of read-only tools (Strata only)
+        --split [N]     cut the files' text into parts that run at the same time, then join the answers
+        --combine       one model drafts, a different one checks the draft and gives the final answer
+model-router batch maintenance on|off|status [--reason WHY] [--for MINUTES]   keep the queue off Strata for a while
 model-router batch result ID [--wait 120]
 model-router batch list [--who NAME]                   jobs, what each waits for, count per model
 model-router batch cancel ID
 model-router batch move ID top|up|down|bottom          reorder a waiting job
 model-router batch retry ID                            submit a finished job again
-model-router batch dashboard [--port 8170] [--local-only]
+model-router batch dashboard [--port 8170] [--local-only] [--look-only]
 model-router batch service start|stop|restart|status|logs|enable|disable
 ```
 
@@ -851,6 +863,11 @@ folder: `MODEL_ROUTER_CONFIG` points at an empty file, and the lab is a small te
 - `test_stack.py` (8): the home server stack file: the hub's services start only with the `hub` profile, every Model Router service runs read-only without privileges, ports only on the tailnet address, the hub's jobs and secrets kept apart from the front door's (and its lab scores and no tools), and the sync copying the whole code (its own marker, so the first pass copies everything), only changed files, never a cut or broken archive, and removing files main no longer has only after reading main's list; and the sync script itself run under busybox (or the plain sh) against a throwaway repo.
 - `test_nudge.py` (22): the reminder: side-job shapes in all five agents (OpenCode's tool names too), each suggested trigger, a written file named with the queue's state, the coding triggers and their loaded-model check, the Settings page's triggers, agents and spacing (bad values refused), code and notes left alone, Codex patches, once per session per 5 minutes, recorded without content and with the agent, the output for each agent (OpenCode's plain line before the work too), `agy`'s next-step delivery, the command never fails, the dashboard's count per caller and per agent (and jobs per agent), and the hook files and the standing rule.
 - `test_remote.py` (13): the front door and worker end to end on 127.0.0.1: tokens (short, wrong and worker tokens never work as client tokens), Origin, the MCP basics (202, 400, 405, no batches), the caller name comes from the token, file paths and unapproved `cloud_ok` refused, no worker means a quick plain answer, only the MCP tools run, call limits, no chunked bodies, one answer per request, a follow-up of a job that has files on the GPU PC is refused (one with only copies is fine), and `file_copies` is offered.
+- `test_providers.py` (27): servers added on the Servers page and the This PC readings, against a stand-in server on 127.0.0.1.
+- `test_split.py` (20): split jobs: one long text cut into parts that run at the same time, then joined.
+- `test_rules.py` (23) and `test_rules_page.py` (7): the queue's rules (defaults, matching, blocking, holds) and what the Rules page may save.
+- `test_guided.py` (14): guided runs: the checks, the no-code rule, the levels and the reviewer order, with stand-in reviewers.
+- `test_version.py` (12): the numbering rules of `tools/version_bump.py` against `docs/RELEASING.md`.
 - `test_batch.py` units (4): description fallback, moving jobs (top, up, down, bottom; only waiting jobs); a Lemonade job never posts to a model that isn't loaded; a waiting job expires; a cloud chain that fails sends the job back to waiting.
 
 ## Contributors

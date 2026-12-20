@@ -11,6 +11,9 @@
 ### Docs
 - **The release plan says where each post goes.** `docs/RELEASING.md` gains rows for Instagram, TikTok and YouTube
   and a section 5b: what is posted in each place, how its description is written, and its tags.
+- **README lists for new users are up to date.** All seven chat tools, the missing commands and `submit` options,
+  six test files that were not listed, one answer on where the cloud order comes from (`config.json`), and plain
+  words on using your own Ollama and on a cloud-only setup (#214).
 
 ## 0.6.1 (2026-12-19): the two-minute wait counts from when Strata goes off
 
