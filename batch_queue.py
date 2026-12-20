@@ -1173,7 +1173,8 @@ SETTINGS_DEFAULTS = {"cloud_parallel": CLOUD_PARALLEL, "pc": True, "ollama": Tru
                      "local_only": False, "spare": False, "learn": True,
                      "second_look": True, "redo": False, "learn_pc": False, "split": False, "switching": False,
                      "ollama_load": False,
-                     "remind_on": list(mr.REMIND_DEFAULT), "remind_agents": list(mr.NUDGE_AGENTS), "remind_every": 300, "remind_ask_every": 0}
+                     "remind_on": list(mr.REMIND_DEFAULT), "remind_agents": list(mr.NUDGE_AGENTS), "remind_every": 300, "remind_ask_every": 0,
+                     "remind_notes": []}
 CLOUD_ROUNDS = (0, 1, 2, 3, 5, 10)    # times the whole cloud chain is tried for one job; 0 = no limit
 CLOUD_AFTERS = (0, 60, 120, 300, 600, 900)     # how long a job that allows the cloud waits for a local model first
 CLOUD_CTXS = (8192, 16384, 32768, 65536, 131072, 262144, 1048576)   # the Settings page's context sizes to pick from
@@ -1413,7 +1414,7 @@ def _settings_from(saved):
     if isinstance(cx, dict):
         s["cloud_ctx"] = {m: n for m, n in cx.items() if isinstance(m, str) and isinstance(n, int)
                           and not isinstance(n, bool) and CTX_MIN <= n <= CTX_MAX}
-    for k, allowed in (("remind_on", mr.REMIND_KEYS), ("remind_agents", mr.NUDGE_AGENTS)):
+    for k, allowed in (("remind_on", mr.REMIND_KEYS), ("remind_agents", mr.NUDGE_AGENTS), ("remind_notes", mr.NOTE_KEYS)):
         v = saved.get(k)
         if isinstance(v, list) and all(isinstance(x, str) and x in allowed for x in v):
             s[k] = [x for x in allowed if x in v]           # kept in the page's order, each once
@@ -1454,7 +1455,7 @@ SETTING_NAMES = {"cloud_parallel": "Cloud jobs at once", "pc": "This PC's lane",
                  "second_look": "Second look at helper answers", "redo": "Redo answers that fail the second look",
                  "learn_pc": "Sending jobs past this PC on poor marks", "remind_on": "Reminder triggers",
                  "remind_agents": "Agents reminded", "remind_every": "Time between reminders",
-                 "remind_ask_every": "Ask about batch jobs every"}
+                 "remind_ask_every": "Ask about batch jobs every", "remind_notes": "Notices from the hook"}
 
 
 def _history_path():
@@ -1609,11 +1610,11 @@ def _change_settings(changes):
                 else:
                     merged[m] = n
             v = merged
-        elif k in ("remind_on", "remind_agents"):
-            allowed = mr.REMIND_KEYS if k == "remind_on" else mr.NUDGE_AGENTS
+        elif k in ("remind_on", "remind_agents", "remind_notes"):
+            allowed = {"remind_on": mr.REMIND_KEYS, "remind_agents": mr.NUDGE_AGENTS, "remind_notes": mr.NOTE_KEYS}[k]
             if not isinstance(v, list) or not all(isinstance(x, str) and x in allowed for x in v):
-                raise ValueError(("reminder triggers" if k == "remind_on" else "agents reminded")
-                                 + " must be a list from: " + ", ".join(allowed))
+                raise ValueError({"remind_on": "reminder triggers", "remind_agents": "agents reminded",
+                                  "remind_notes": "notices"}[k] + " must be a list from: " + ", ".join(allowed))
             v = [x for x in allowed if x in v]
         elif k == "remind_ask_every":
             if isinstance(v, bool) or not isinstance(v, int) or v not in mr.ASK_EVERYS:
@@ -2024,6 +2025,49 @@ def provider_room(job=None, provs=None, spare=None):
         line += (f" This job is about {job_needs(job):,} tokens: too big for {', '.join(too_big)}, so it waits for "
                  "another model. Split it into smaller jobs if you want it there.")
     return line
+
+
+def small_ready(qs=None, provs=None, policy=None, nas=None):
+    """Whether a server marked small model could take a job now, as far as the saved settings say (nothing is asked
+    over the network): Spare servers is on, and an added server marked small model is on with a model listed, or the
+    Ollama box is set up and marked small. nas: what the box has loaded, when the caller knows (the dashboard does):
+    the box then counts only with a model loaded, or with Ollama loading on."""
+    qs = qs or queue_settings()
+    if not qs.get("spare"):
+        return False
+    if any(p.get("small") and provider_ready(p) for p in (_providers() if provs is None else provs)):
+        return True
+    o = ollama_settings(_policy() if policy is None else policy, qs)
+    return bool(o.get("enabled") and o.get("small") and (nas is None or nas or ollama_load_on(qs)))
+
+
+def start_text(state=None):
+    """One line for a chat that is starting: what is loaded on this PC, whether the queue is busy, what the added
+    servers take, and the Ollama box's part. state: mr.live_state(). Nothing here asks another machine anything: the
+    hook that prints it has a few seconds at most."""
+    state = state or {}
+    qs = queue_settings()
+    open_ = [j.get("status") for j in all_jobs() if j.get("status") in OPEN]
+    parts = [f"{'Strata' if state.get('server') == 'strata' else 'Lemonade'} has {state['model_id']} loaded"
+             if state.get("server") and state.get("model_id") else "no model is loaded on this PC",
+             "the queue is free" if not open_ else
+             f"the queue has {open_.count('waiting')} waiting and {open_.count('running')} running"]
+    line = "Model Router now: " + "; ".join(parts) + "."
+    if qs.get("spare"):
+        srv = []
+        for p in (x for x in _providers() if provider_ready(x)):
+            c = (p.get("ctx") or {}).get(provider_first(p))
+            notes = (["small model"] if p.get("small") else []) + (
+                [f"jobs up to about {max(0, int((c - 512) / 1.2)):,} tokens"] if c else [])
+            srv.append(p["name"] + (f" ({', '.join(notes)})" if notes else ""))
+        if srv:
+            line += f" Added servers take {'any text' if no_scores() else 'chat and code'} jobs: " + ", ".join(srv) + "."
+        o = ollama_settings(_policy(), qs)
+        if o.get("enabled"):
+            line += (" The Ollama box" + (" (small model)" if o.get("small") else "") + " takes jobs its loaded model "
+                     "fits" + ("; Ollama loading is on, so the queue may load a model it has on its disk."
+                               if ollama_load_on(qs) else "; Ollama loading is off, so it never loads one."))
+    return line + " Hand side jobs over with advise, submit, then result; check each answer and rate it."
 
 
 def provider_fits(job, p, model):
@@ -5068,6 +5112,45 @@ def result(job_id, wait=0):
         time.sleep(1)
 
 
+COLLECTED_KEEP = 2000              # the newest ids kept in collected.jsonl
+
+
+def _collected_path():
+    return os.path.join(jobs_dir(), "collected.jsonl")     # not a job: all_jobs() reads only <id>.json
+
+
+def collected(job):
+    """Note that a finished job's result was read by its sender (the result tool or command), so a hook's "a job has
+    finished" notice leaves it alone. Kept beside the jobs, not in the job's own record: a worker may still be
+    writing that (its handoff note), and two writers would lose one change (#228). Returns the job as given."""
+    if _GIVEN is None and job.get("id") and job.get("status") not in OPEN:
+        with contextlib.suppress(Exception):
+            if job["id"] not in collected_ids():
+                with open(_collected_path(), "a") as f:
+                    fcntl.flock(f, fcntl.LOCK_EX)
+                    f.write(json.dumps({"id": job["id"], "t": round(time.time())}) + "\n")
+                    if f.tell() > COLLECTED_KEEP * 80:      # about twice what is kept: drop the oldest half
+                        with open(_collected_path()) as r:
+                            lines = r.readlines()[-COLLECTED_KEEP:]
+                        with open(_collected_path() + ".tmp", "w") as w:
+                            w.writelines(lines)
+                        os.replace(_collected_path() + ".tmp", _collected_path())
+    return job
+
+
+def collected_ids():
+    """The ids of the jobs whose result was read (collected)."""
+    out = set()
+    try:
+        with open(_collected_path()) as f:
+            for line in f:
+                with contextlib.suppress(ValueError, AttributeError):
+                    out.add(json.loads(line).get("id"))
+    except OSError:
+        pass
+    return out
+
+
 def order_of(job):
     return job.get("order", job.get("created", 0))
 
@@ -6022,7 +6105,7 @@ def main(argv=None):
             print(describe(job))
             return 3
         if a.cmd == "result":
-            job = result(a.id, a.wait)
+            job = collected(result(a.id, a.wait))
             print(describe(job))
             return {"done": 0, "waiting": 2, "running": 2}.get(job["status"], 1)
         if a.cmd == "move":
