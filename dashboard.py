@@ -360,8 +360,10 @@ def provider_action(body):
     if a in ("strata", "lemonade") and hub_on():
         raise ValueError("the hub reaches Strata and Lemonade through the GPU PC: change the address on the PC's own dashboard")
     if a == "test":
-        if body.get("builtin") == "ollama":       # the box speaks Ollama's own API: no /models there
-            ok, ids, why = prov.check_ollama(str(body.get("base_url") or "").strip() or mr.OLLAMA)
+        if body.get("builtin") in prov.BUILTIN_KEYS:        # each built-in server lists its models at its own path
+            which = body["builtin"]
+            now = {"ollama": mr.OLLAMA, "lemonade": mr.LEMONADE}.get(which) or mr.strata_base() or ""
+            ok, ids, why = prov.check_builtin(which, str(body.get("base_url") or "").strip() or now)
             return {"ok": ok, "models": ids, "why": why}
         if body.get("id") and not body.get("api_key") and not body.get("base_url"):
             ok, ids, why = prov.check_saved(str(body["id"]))

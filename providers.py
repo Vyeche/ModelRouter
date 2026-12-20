@@ -258,7 +258,7 @@ def set_builtin_url(which, url, only_if=_ANY):
     reach Strata through strata-gate."""
     if which not in BUILTIN_KEYS:
         raise ValueError("unknown server")
-    url = str(url or "").strip().rstrip("/")
+    url = mr.server_root(url)                 # saved without /v1 or /api/v1: the queue adds the paths it asks itself
     if url:
         if kind_of(url) != "local":
             raise ValueError(f"{BUILTIN_NAMES[which]} must be on this PC, the home network or Tailscale")
@@ -630,6 +630,16 @@ def check(base_url, api_key=None, timeout=6, path="/models", names=None):
     ids = [m.get("id") for m in (items if isinstance(items, list) else []) if isinstance(m, dict) and isinstance(m.get("id"), str)
            and MODEL.fullmatch(m["id"])][:200]
     return True, ids, "" if ids else "it answered, but listed no models"
+
+
+def check_builtin(which, base_url, timeout=6):
+    """The Test button for a built-in server: (ok, model names, why), asked where that server really lists its
+    models, whatever API path the address was typed with. Asking <base>/models, as for an added server, passed
+    only for an address ending in /v1, which is the one form the queue could not use."""
+    root = mr.server_root(base_url)
+    if which == "ollama":
+        return check_ollama(root, timeout)
+    return check(root + ("/api/v1" if which == "lemonade" else "/v1"), None, timeout)
 
 
 def check_ollama(base_url, timeout=6):

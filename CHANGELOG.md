@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.4.5 (2026-12-19): a server address typed with /v1 no longer hides the server
+
+### Fixed
+- **Lemonade, Strata and the Ollama box are found whether or not their address ends in `/v1`.** The Test button
+  passed for Lemonade only with `/v1` on the end, and with `/v1` saved the queue asked an address that isn't
+  there: a running Lemonade read as down, and no job ever went to it. The address is now saved without that ending,
+  an address saved earlier is read the same way, and Test asks each built-in server where it really lists its
+  models, so it says the same for every form.
+
 ## 0.4.4 (2026-12-19): the Ollama box's Test button tells the truth
 
 ### Fixed

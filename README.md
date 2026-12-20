@@ -784,7 +784,7 @@ home folder, and keys starting with `_` are notes.
 | `ollama_url` | Optional: an Ollama box that keeps one model loaded | none shown; `http://127.0.0.1:11434` is tried | `OLLAMA_URL` |
 | `mcp.web` | Command that starts the web tools' MCP server | `searxng-mcp` | |
 | `strata_url` | Optional: where Strata answers on this PC | `http://127.0.0.1:8160` (else 8080) | `STRATA_URL` |
-| `lemonade_url` | Optional: where Lemonade answers on this PC | `http://127.0.0.1:13305` | `LEMONADE_URL` |
+| `lemonade_url` | Optional: where Lemonade answers on this PC (with or without `/v1` on the end) | `http://127.0.0.1:13305` | `LEMONADE_URL` |
 | `docs_url` | Where the dashboard footer's documentation link goes | none: the footer is hidden | |
 | `evalkit_path` | Strata's eval kit (guided runs load models with its configs) | `~/Strata/tests/evalkit` | |
 | `strata_terminal_path` | Strata's terminal checkout (guided runs start its server) | `~/Strata/terminal` | |
@@ -827,7 +827,7 @@ In the repo: [docs/REMOTE.md](docs/REMOTE.md) (using the queue from other machin
 and [docs/HUB-SETUP.md](docs/HUB-SETUP.md) (setting the hub up on a home server).
 
 ## Tests
-`python3 -W ignore -I -m unittest discover -s tests` (492 tests). They never touch real servers or files in the home
+`python3 -W ignore -I -m unittest discover -s tests` (554 tests). They never touch real servers or files in the home
 folder: `MODEL_ROUTER_CONFIG` points at an empty file, and the lab is a small test lab.
 - `test_router.py` (26): scoring, denylist, context limits, thinking variants, switch target, task guessing, and a check that the router itself never runs commands.
 - `test_batch.py` story (1 ordered end-to-end story with a fake Strata, a fake Lemonade and a fake omp): runs on Strata; refuses a review; waits for the right model while Lemonade is loaded and runs an unplaced job on Lemonade by exact name with thinking off; a guard 503 sends a job back to waiting; cancel; thinking on where the good score needs it; cloud only with `cloud_ok`, skipping a 410 model and remembering it; images never to the cloud; `@` neutralised for omp; bad ids; the per-caller limit; the MCP server.
