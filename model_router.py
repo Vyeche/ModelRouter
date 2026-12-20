@@ -157,7 +157,7 @@ def model_key(row):
 
 
 def is_denied(row, policy):
-    """Denied Strata models (Qwen4, Swift, Coder, SC117). Matched on Strata rows only, by key or model-name start,
+    """Denied Strata models (Swift, Coder, SC117). Matched on Strata rows only, by key or model-name start,
     so Lemonade's unrelated qwen2.5-coder is not caught by 'coder'."""
     if not str(row.get("runtime", "")).lower().startswith("strata"):
         return False
@@ -600,7 +600,7 @@ def advise(task, context=None, lab=None, policy=None, state=None, thinking=None,
                             "Using Lemonade means stopping Strata first.")
     if task == "agent":
         res["notes"].append("Agent verdicts other than 'pass' are drafts until you confirm them.")
-    res["notes"].append("Scores are from Strata 0.2.23/0.2.28 runs; tests are paused, so treat them as provisional.")
+    res["notes"].append("Scores are from Strata 0.2.23 to 0.2.35 runs, so treat them as provisional.")
     res["alternatives"] = [{"model": k, "score": s[2], "thinking": r.get("thinking")} for k, (r, s) in cands[1:4]]
     return res
 
