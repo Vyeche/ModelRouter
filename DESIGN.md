@@ -70,3 +70,5 @@ loads no web fonts.
 - Controls side by side in one row share one height.
 - Keep the page readable without colour: every state also has a word.
 - Prompts and answers can be private: screenshots and GIFs for docs or posts use demo data, never the live queue.
+  Start the demo copy with `dashboard.py --look-only`: a second queue folder still shares the one real PC, and
+  without it a waiting demo job can start real work there.
