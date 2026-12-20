@@ -178,12 +178,33 @@ def look_at_servers(now=None):
         list(pool.map(ask, on))
 
 
+def _tried(j):
+    """Why each added server didn't take this job, latest reason per server, by the server's name: for the page."""
+    why = j.get("prov_why") if isinstance(j.get("prov_why"), dict) else {}
+    if not why:
+        return []
+    names = {p["id"]: p.get("name") or p["id"] for p in bq._all_providers()}
+    fails = j.get("prov_fails") if isinstance(j.get("prov_fails"), dict) else {}
+    return [f"{names.get(pid, pid)}: {str(w)[:200]}" + (f" ({fails[pid]} times)" if isinstance(fails.get(pid), int) and fails[pid] > 1 else "")
+            for pid, w in why.items()][:10]
+
+
+def wake_queue(_=None):
+    """Start the queue's dispatcher if jobs wait and none runs. It is started by whoever submits or asks for a job,
+    so after a restart of the PC nothing started it: jobs that were waiting sat until someone used the queue again,
+    or until they were too old (#258). The dashboard starts with the PC, so it does it. Not on the hub, which runs
+    its own."""
+    if not hub_on():
+        bq.ensure_dispatcher()
+
+
 def _watch(stop=None):
     """The recorder: one quiet thread, started with the dashboard. The servers are asked in a thread of their own: one
     that is silent takes seconds to give up on, and this machine's readings must not wait for it."""
     stop, n, asking, due = stop or threading.Event(), 0, None, time.monotonic()
     while not stop.is_set():
         _safe(look_at_pc, None)
+        _safe(wake_queue, None)
         if n % (ASK_S // LOOK_S) == 0 and not (asking and asking.is_alive()):
             asking = threading.Thread(target=_safe, args=(look_at_servers, None), daemon=True)
             asking.start()
@@ -1187,7 +1208,7 @@ def state():
             "why": j.get("why"), "waiting_for": j.get("waiting_for"), "ran_on": j.get("ran_on"),
             "created": j.get("created"), "started": j.get("started"), "finished": j.get("finished"),
             "prompt": (j.get("prompt") or "")[:PROMPT_MAX], "answer": (j.get("answer") or "")[:ANSWER_MAX],
-            "error": j.get("error"), "last_retry": j.get("last_retry"), "cloud_ok": bool(j.get("cloud_ok")),
+            "error": j.get("error"), "last_retry": j.get("last_retry"), "tried": _tried(j), "cloud_ok": bool(j.get("cloud_ok")),
             "override": j.get("override"), "no_scores": bool(j.get("no_scores")), "tools_job": bool(j.get("tools")), "has_images": bool(j.get("images")),
             "difficulty": j.get("difficulty"), "look": [ln.strip("[]") for ln in bq.look_lines(j)],
             "mark": _mark_of(j),
@@ -3425,6 +3446,8 @@ function jobRow(j) {
     if (!OPEN.has(j.status) && j.status !== "cancelled" && j.ran_on && j.ran_on.model && !j.external) parts.push(markBox(j));
     if (j.status !== "refused" && !j.external) parts.push(modelChoice(j));
     if (j.status === "waiting" && j.last_retry) parts.push(el("p", {class: "note", text: "Last try: " + j.last_retry}));
+    if ((j.status === "waiting" || j.status === "expired" || j.status === "failed") && j.tried && j.tried.length)
+      parts.push(el("p", {class: "note", text: "Added servers tried: " + j.tried.join("; ")}));
     if (j.ran_on && j.ran_on.notes && j.ran_on.notes.length) parts.push(el("p", {class: "note", text: j.ran_on.notes.join("; ")}));
     for (const ln of j.look || []) parts.push(el("p", {class: "note", text: ln[0].toUpperCase() + ln.slice(1)}));
     box.append(el("div", {class: "detail", id: "detail-" + j.id}, parts));

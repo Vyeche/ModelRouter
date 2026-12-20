@@ -41,7 +41,7 @@ RUN_FIELDS = frozenset({
     "provider_skipped", "ran_on", "retries", "second_look", "status", "tool_calls"})
 # Written by a run on a job's own queue only, never in a run for the hub (_GIVEN set): there the hub keeps its own
 # pauses (PAUSE_FIELD), and a machine's server ids aren't the hub's names for them.
-OWN_QUEUE_FIELDS = frozenset({"prov_down", "prov_fails", "provider_not_before"})
+OWN_QUEUE_FIELDS = frozenset({"prov_down", "prov_fails", "prov_why", "provider_not_before"})
 # Said to the hub about the server, not kept on the job: whether it really failed (or was only switched off).
 SAID_FIELDS = frozenset({"provider_down"})
 STATUSES = frozenset({"waiting", "running", "done", "failed", "cancelled"})

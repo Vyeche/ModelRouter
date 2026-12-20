@@ -1739,11 +1739,19 @@ def provider_for(job, provs, running, now, pc_busy, spare=True, skip=None):
     return None
 
 
+def provider_first(p):
+    """The model a ready server is asked for when the job names none: the first in its list that it has loaded,
+    where it says what is loaded (p["ctx"]), else the first in its list. A server that keeps its loaded model
+    refuses any other, so asking for the first listed one failed every time while another was loaded (#258)."""
+    loaded = p.get("ctx") or {}
+    return next((m for m in p["models"] if m in loaded), p["models"][0])
+
+
 def provider_choices(job, provs):
     """(provider, model) pairs that may take the job, in order: the local chain's (Settings page) when the job carries
     it (prov_on, from local_view), else each ready server's first model."""
     if "prov_on" not in job:
-        return [(p, p["models"][0]) for p in provs if provider_ready(p)]
+        return [(p, provider_first(p)) for p in provs if provider_ready(p)]
     by_id = {p.get("id"): p for p in provs}
     out = []
     for key in job["prov_on"]:
@@ -4435,7 +4443,9 @@ def _run(job_id, where, model_id, think, inside_turn=None):
             pid = str(model_id).split("/", 1)[0]
             rest = not isinstance(e, NotThere)
             count, _ = provider_failed(load(job_id), pid, pause, counts=rest)
-            update(job_id, status="waiting", retries=n, pid=None, ran_on=None, provider_not_before=pause,
+            # Why each server didn't take it, the latest per server: last_retry alone names only the last one tried.
+            why = dict(load(job_id).get("prov_why") or {}, **{pid: str(e)[:200]})
+            update(job_id, status="waiting", retries=n, pid=None, ran_on=None, provider_not_before=pause, prov_why=why,
                    last_retry=(str(e)[:250] + (f"; it failed {count} times in this job chain, so it is tried again in "
                                                 f"{PROVIDER_REST_S // 60} minutes" if rest and count >= PROVIDER_TRIES else "")))
         else:
