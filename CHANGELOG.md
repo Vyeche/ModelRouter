@@ -9,6 +9,8 @@
   They all stay quiet while this PC's lane, the spare servers and the cloud are off. The Hooks page says when they are quiet,
   and the line a new chat gets tells it not to suggest the queue.
 - **The README no longer calls 0.2.0 the current version.** It is only the example of how a version is written.
+- **Two slips in the tests.** One test could start a real queue beside its own and then fail by chance. Another used a
+  made-up word that a security scan took for a real key. ModelRouter itself doesn't change.
 
 ## 0.13.3 (2026-12-20)
 

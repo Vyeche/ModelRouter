@@ -167,12 +167,12 @@ class SwitchWays(unittest.TestCase):
 
     def test_lm_studio_says_what_is_loaded_and_loads_and_unloads(self):
         LMStudio.loaded, LMStudio.calls = {"vision-model": ["vision-model"]}, []
-        p = self.p("lms", api_key="lm-token")
+        p = self.p("lms", api_key="made-up")
         st = prov.model_states(p)
         self.assertEqual(st["way"], "lmstudio")
         self.assertEqual(sorted(st["models"]), ["coder-model", "too-big", "vision-model"])     # no embedder, no odd names
         self.assertEqual((st["models"]["vision-model"]["loaded"], st["models"]["coder-model"]["loaded"]), (True, False))
-        self.assertIn("Bearer lm-token", LMStudio.seen_auth)                                   # its key goes along
+        self.assertIn("Bearer made-up", LMStudio.seen_auth)                                   # its key goes along
         self.assertEqual(prov.load_model(p, "vision-model"), 0.0)                              # already loaded: no call
         self.assertEqual(LMStudio.calls, [])
         self.assertIsInstance(prov.load_model(p, "coder-model"), float)

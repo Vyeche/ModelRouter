@@ -101,7 +101,9 @@ class DispatchRouting(unittest.TestCase):
     def test_a_file_job_without_scores_waits_for_a_model_here_before_the_cloud(self):
         bq = self.bq
         with mock.patch.object(bq, "no_scores", lambda: True), \
-                mock.patch.object(bq, "_cloud_possible", lambda *a, **k: True):     # a cloud model is set up
+                mock.patch.object(bq, "ensure_dispatcher", lambda *a, **k: None), \
+                mock.patch.object(bq, "_cloud_possible", lambda *a, **k: True):     # a cloud model is set up; and no
+            # real dispatcher from submit: it could take the lock first, and one_pass would then send nothing
             j = bq.submit("Summarise these notes.", "u", description="d", cloud_ok=True, copies=[{"name": "n.txt", "text": "tea\n" * 50}])
         self.assertEqual((j["task"], j["fits"], j["no_scores"]), (None, {}, True))
         self.waiting(50, status="running", ran_on={"server": "strata", "model": STRATA}, started=time.time())     # the PC is busy
