@@ -896,7 +896,7 @@ NOTE_CHOICES = (
     ("done", "A job has finished", "When a job sent from the chat's folder has finished and nobody collected it, the "
      "agent is told once, before its next step, to collect it and rate it. Claude Code, Codex, oh-my-pi and OpenCode."),
     ("start", "A chat starts", "One line at the start of a chat: what is loaded, whether the queue is busy, and what "
-     "the added servers can take. Claude Code and Codex."),
+     "the added servers can take, or that nothing can take jobs now. Claude Code and Codex."),
     ("compact", "A long chat was summarised", "Right after the summary, one line lists the chat's jobs that are still "
      "open or not collected, so their ids aren't lost. Claude Code and Codex."),
 )
@@ -1259,6 +1259,17 @@ def remind_settings():
             every if isinstance(every, int) and every in REMIND_EVERYS else 300)
 
 
+def reminders_rest():
+    """Why reminders stay quiet now: "maintenance", "off" or "" (batch_queue.reminders_rest). "" when that can't be
+    read, so a fault here never silences them."""
+    try:
+        sys.path.insert(0, HERE)
+        import batch_queue
+        return batch_queue.reminders_rest()
+    except Exception:
+        return ""
+
+
 def _queue_free():
     """Whether the queue has nothing waiting or running (None when that can't be read, so the note stays quiet)."""
     try:
@@ -1365,6 +1376,11 @@ def nudge(event, now=None, every=None, state_dir=None, defer=False, agent=None):
     last = _nudge_state(state_dir)["seen"].get(session)
     if isinstance(last, (int, float)) and now - last < every:
         return None                                 # reminded lately: no need to ask the model servers anything
+    rest = reminders_rest()
+    if rest:                                        # nothing to hand work to; in maintenance the small servers still are
+        kinds = [k for k in kinds if k in SMALL_KINDS and rest != "off"]
+        if not kinds:
+            return None
     good = {}
 
     def ready(k):
@@ -1410,7 +1426,7 @@ def check_in(event, now=None, state_dir=None, agent="claude"):
     if not _from_person(p):                             # commands and automatic notices aren't counted
         return None
     n = ask_every()
-    if not n or agent not in remind_settings()[1]:
+    if not n or agent not in remind_settings()[1] or reminders_rest():     # nothing to ask about: not counted either
         return None
     now = time.time() if now is None else now
     state_dir = state_dir or os.path.dirname(LOG)
@@ -1588,6 +1604,10 @@ def nudge_output(event, agent="claude", now=None, state_dir=None, every=None):
                 st = _nudge_state(state_dir)
                 p = st["pending"].pop(session, None)
                 if p is None:
+                    return None
+                rest = reminders_rest()                 # switched off since it was marked: drop it
+                if rest and (rest == "off" or p.get("kind") not in SMALL_KINDS):
+                    _save_nudge_state(state_dir, st, now)
                     return None
                 last = st["seen"].get(session)
                 due = not (isinstance(last, (int, float)) and now - last < _nudge_every(every, remind_settings()[2]))

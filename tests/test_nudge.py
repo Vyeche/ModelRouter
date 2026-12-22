@@ -539,6 +539,59 @@ class SmallJobs(unittest.TestCase):
         finally:
             bq.ollama_settings = old
 
+    def test_the_hook_keeps_quiet_while_nothing_should_take_a_job(self):
+        """In Strata maintenance chats still asked the person whether to use the queue: only small jobs may go on."""
+        import batch_queue as bq
+        ask = {"hook_event_name": "UserPromptSubmit", "prompt": "please summarise and classify these tickets", "cwd": "/p/x"}
+        agent = {"tool_name": "Agent", "tool_input": {}, "cwd": "/p/x"}
+        phone = {"id": "phone", "name": "Phone", "on": True, "kind": "local", "models": ["tiny"], "small": True}
+        olds = bq._providers, mr.small_ready
+        shown = lambda ev, s, **k: mr.nudge_output(dict(ev, session_id=s), "claude", state_dir=self.dir, **k)
+        try:
+            bq.set_queue_settings(remind_ask_every=3, remind_on=["agent", "prompt"])
+            self.assertEqual(bq.reminders_rest(), "")
+            self.assertIsNotNone(shown(agent, "q0", now=1))
+            bq.set_strata_maintenance(True, "a test")
+            self.assertEqual(bq.reminders_rest(), "maintenance")                    # the cloud could still take one
+            for i in range(6):
+                self.assertIsNone(shown(ask, "q1", now=1000 * i))                   # no question, no reminder
+            self.assertIsNone(shown(agent, "q1", now=9000))
+            bq.set_queue_settings(remind_on=["agent", "prompt", "small_sort"], spare=True)
+            bq._providers, mr.small_ready = lambda: [phone], lambda nas=None: True
+            self.assertIn(mr.NUDGE_HINTS["small_sort"], shown(ask, "q2", now=1))    # a small server is still ready
+            line = bq.start_text({})
+            self.assertIn("don't suggest the queue to the person", line)
+            self.assertNotIn("Hand side jobs over", line)
+            self.assertEqual(dashboard.state()["remind_choices"]["rest"], "maintenance")
+            bq.set_queue_settings(spare=False, local_only=True)                     # and now nothing at all is on
+            self.assertEqual(bq.reminders_rest(), "off")
+            self.assertIsNone(shown(ask, "q3", now=1))
+            self.assertIn("nothing else is on", bq.start_text({}))
+            bq.set_strata_maintenance(False, "a test")
+            self.assertEqual(bq.reminders_rest(), "")
+            bq.set_queue_settings(pc=False)                                         # switched off by hand
+            self.assertEqual(bq.reminders_rest(), "off")
+            self.assertIn("can't take jobs now", bq.start_text({}))
+            self.assertIsNone(shown(agent, "q4", now=1))
+            bq.set_queue_settings(pc=True, local_only=False)
+            shown(ask, "q1", now=19000)
+            self.assertEqual(mr._nudge_state(self.dir)["asked"]["q1"]["n"], 1)      # the quiet messages weren't counted
+            # agy: a reminder marked before the maintenance is dropped, not shown in it
+            step = {"hookEventName": "PreInvocation", "conversationId": "c9"}
+            tool = {"hookEventName": "PreToolUse", "conversationId": "c9", "cwd": "/w/p",
+                    "toolCall": {"name": "invoke_subagent", "args": {}}}
+            mr.nudge_output(tool, "agy", now=10, state_dir=self.dir)
+            bq.set_strata_maintenance(True, "a test")
+            self.assertIsNone(mr.nudge_output(step, "agy", now=11, state_dir=self.dir))
+            bq.set_strata_maintenance(False, "a test")
+            self.assertIsNone(mr.nudge_output(step, "agy", now=12, state_dir=self.dir))
+        finally:
+            bq._providers, mr.small_ready = olds
+            bq.set_strata_maintenance(False, "a test")
+            bq.set_queue_settings(remind_ask_every=0, remind_on=list(mr.REMIND_DEFAULT), spare=False, local_only=False,
+                                  pc=True)
+        self.assertIn('id="rm-rest"', dashboard.page_html())
+
     def test_the_hooks_page_lists_them_in_their_own_group(self):
         st = dashboard.state()["remind_choices"]
         small = [t for t in st["triggers"] if t["group"] == "small"]

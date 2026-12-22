@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.13.4 (2026-12-22)
+
+### Fixed
+- **Chats no longer ask about batch jobs while there is nothing to hand them to.** During Strata maintenance the hook
+  went on reminding agents to use the queue, and had them ask the person every few messages. Reminders and that
+  question now stay quiet until maintenance ends, except the small-jobs reminders, which go to the spare servers.
+  They all stay quiet while this PC's lane, the spare servers and the cloud are off. The Hooks page says when they are quiet,
+  and the line a new chat gets tells it not to suggest the queue.
+- **The README no longer calls 0.2.0 the current version.** It is only the example of how a version is written.
+
 ## 0.13.3 (2026-12-20)
 
 ### Fixed

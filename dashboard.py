@@ -1398,6 +1398,7 @@ def state():
                                          small=_safe(lambda: bq.small_ready(provs=provs, policy=policy, nas=(nas or {}).get("loaded")), False)),
                            "notes": [{"key": k, "name": n, "about": a} for k, n, a in mr.NOTE_CHOICES],
                            "loaded": st.get("model_id") or "",
+                           "rest": _safe(lambda: bq.reminders_rest(provs=provs, policy=policy), ""),
                            "agents": [[a, AGENT_NAMES.get(a, a)] for a in mr.NUDGE_AGENTS],
                            "every": list(mr.REMIND_EVERYS), "ask_every": list(mr.ASK_EVERYS)},
         "pc": None if hub else stats_now,       # on the hub, its own readings aren't the PC's
@@ -2113,7 +2114,7 @@ pre .nh.first { margin-top: 0; }
 .rm-agents label { display: flex; gap: 8px; align-items: center; min-height: 36px; font-size: .86rem; cursor: pointer; }
 .rm-list input, .rm-agents input { accent-color: var(--accent); width: 18px; height: 18px; flex: none; margin: 1px 0 0; }
 .rm-every { margin-top: 14px; }
-#set-ask { margin-bottom: 16px; }
+#set-ask, #rm-rest { margin-bottom: 16px; }
 #set-notes { margin-top: 16px; }
 .single p.side, .single .lead, .set-sec p.side { max-width: 68ch; }   /* about 80 letters a line on wide screens */
 .nw { white-space: nowrap; }
@@ -2677,6 +2678,7 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
       reminders.</p></div></div>
   <p class="side" id="hooks-hub" hidden>Reminders follow each machine's own settings, so they are chosen on the GPU PC's own
     dashboard, not on the hub's.</p>
+  <section class="box" id="rm-rest" role="status" hidden></section>
   <section class="box" id="set-ask" hidden>
     <h3 class="h">Ask me first</h3>
     <p class="side" id="ask-about">Every few messages you send, the agent stops before it starts and asks you whether part of your
@@ -4692,6 +4694,11 @@ function renderRemind() {
   const rc = data.remind_choices, sec = $("set-remind"), ask = $("set-ask"), nts = $("set-notes");
   sec.hidden = ask.hidden = nts.hidden = !rc;
   $("hooks-hub").hidden = !!rc;
+  const rest = rc ? rc.rest : "";
+  $("rm-rest").hidden = !rest;
+  $("rm-rest").textContent = rest === "maintenance" ? "Quiet now: Strata is in maintenance, so agents don't ask you about batch jobs " +
+    "and get no reminders, except the small-jobs ones you ticked. They start again when it ends." :
+    rest ? "Quiet now: nothing can take a job, so agents don't ask you about batch jobs and get no reminders until a server is back on." : "";
   if (!rc) return;
   if (!remindForce && (remindPending || sec.contains(document.activeElement) || ask.contains(document.activeElement)
       || nts.contains(document.activeElement))) return;
