@@ -2072,12 +2072,29 @@ def small_ready(qs=None, provs=None, policy=None, nas=None):
     return bool(o.get("enabled") and o.get("small") and (nas is None or nas or ollama_load_on(qs)))
 
 
+def reminders_rest(qs=None, provs=None, policy=None):
+    """Why the hook shouldn't suggest handing work over now, or "" while it may. "maintenance": Strata is in
+    maintenance, so the models most side jobs need are resting (reminders for small jobs, which go to the spare
+    servers, carry on). "off": this PC's lane is off or resting, no spare server is on and the cloud is off, so
+    nothing could take a job. As far as the saved settings say: nothing is asked over the network."""
+    qs = qs or queue_settings()
+    spare = bool(qs.get("spare")) and (any(provider_ready(p) for p in (_providers() if provs is None else provs)) or bool(
+        ollama_settings(_policy() if policy is None else policy, qs).get("enabled")))
+    if not spare and not cloud_cap(qs) and (not qs.get("pc") or strata_maintenance()):
+        return "off"
+    return "maintenance" if strata_maintenance() else ""
+
+
 def start_text(state=None):
     """One line for a chat that is starting: what is loaded on this PC, whether the queue is busy, what the added
     servers take, and the Ollama box's part. state: mr.live_state(). Nothing here asks another machine anything: the
     hook that prints it has a few seconds at most."""
     state = state or {}
     qs = queue_settings()
+    rest = reminders_rest(qs)
+    if rest == "off":
+        why = "Strata is in maintenance and nothing else is on" if qs.get("pc") else "its servers are switched off"
+        return f"Model Router can't take jobs now ({why}). Don't send it side jobs, or suggest it, until it is back on."
     open_ = [j.get("status") for j in all_jobs() if j.get("status") in OPEN]
     resting = state.get("server") != "lemonade" and strata_maintenance()
     parts = ["Strata is in maintenance, so the queue leaves it alone" if resting else
@@ -2102,6 +2119,8 @@ def start_text(state=None):
             line += (" The Ollama box" + (" (small model)" if o.get("small") else "") + " takes jobs its loaded model "
                      "fits" + ("; Ollama loading is on, so the queue may load a model it has on its disk."
                                if ollama_load_on(qs) else "; Ollama loading is off, so it never loads one."))
+    if rest:
+        return line + " Until maintenance ends, don't suggest the queue to the person; do the work yourself."
     return line + " Hand side jobs over with advise, submit, then result; check each answer and rate it."
 
 
