@@ -950,6 +950,9 @@ Thanks to everyone who helps with ModelRouter.
 <!-- prettier-ignore-end -->
 <!-- ALL-CONTRIBUTORS-LIST:END -->
 
+## Follow along
+[Blog](https://vyechi.com) · [YouTube](https://www.youtube.com/@vyechi) · [X](https://x.com/ArtistVye) · [Mastodon](https://mastodon.social/@vyechi) · [Instagram](https://www.instagram.com/vyevibes) · [TikTok](https://www.tiktok.com/@vyechie)
+
 ## Support the project
 
 If ModelRouter saves you time, you can support it through the **Sponsor** button on GitHub. The dashboard shows
