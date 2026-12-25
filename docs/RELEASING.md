@@ -38,6 +38,9 @@ Release when a set of changes has run on a real queue for at least a day with no
    lists the changes it carries; the release notes come from it. Update the wiki.
 5. The maintainer tags the release on GitHub, on the commit that sync brought, and publishes the notes. Nothing is
    tagged before the changelog and docs for that version are on GitHub.
+   The tag goes on the newest commit of GitHub's `main`, so the release and `main` show the same build.
+6. After that, `main` on GitHub stays as it is until the next release. Small changes, such as a line in the README,
+   wait on Gitea and go out with the next version.
 
 ## 3. What gets made for each kind of release
 

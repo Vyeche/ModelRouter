@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.13.5 (2026-12-24)
+
+### Changed
+- **The README links the project's blog and social pages.** They are under "Follow along". ModelRouter itself doesn't
+  change.
+- **A release and the public copy now carry the same build.** The release guide says to publish the release last, and to
+  keep small changes that come after it for the next one.
+
 ## 0.13.4 (2026-12-22)
 
 ### Fixed
