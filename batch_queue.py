@@ -1351,6 +1351,9 @@ def _nowhere_to_run(job, provs, qs, policy, cloud):
     if cloud or provider_could_take(job, provs, qs["spare"]) or job.get("fits") or job.get("fits") is None:
         return None
     loose, here = bool(job.get("no_scores")), {}
+    own = not loose and own_ollama_now(job, policy, qs)
+    if own and qs["spare"]:
+        return None
     if loose and os.environ.get("MODEL_ROUTER_HUB", "").strip().lower() == "on":
         return None                   # the hub can't see what its machines have: the job waits for one that can take it
     if loose:
@@ -1359,7 +1362,7 @@ def _nowhere_to_run(job, provs, qs, policy, cloud):
         here["ollama"] = here["ollama"] and not job.get("think")          # that box never takes a thinking job
         if here["gate"] or here["ollama"] and qs["spare"]:
             return None
-    if provider_could_take(job, provs, True) or loose and here["ollama"]:
+    if provider_could_take(job, provs, True) or own or loose and here["ollama"]:
         return "a server you have could take it: turn on Spare servers at the top of the queue page"
     need = "Strata needs strata-gate, which isn't installed here; " if loose and here["strata"] else ""
     if job.get("task") == "review":
@@ -1683,6 +1686,32 @@ def runnable_on_ollama(job, loaded, policy, fallback=False):
         if fits is None or key in fits or (fallback and (key in (job.get("fallback") or {}) or job.get("guessed_chat"))):
             return name
     return None
+
+
+def own_ollama(job, loaded, policy, lab=None):
+    """(model name) when this Ollama is somebody's own: the scores file covers no model policy.json places on an
+    Ollama box, so nothing says which jobs suit it (#214). Its loaded model then takes what an added server would:
+    text jobs for chat, code or no clear task, never with thinking, and only if the job fits its context. Else None,
+    also when a job names a model, or its local models are switched off. Never a load or a swap."""
+    if not loaded or job.get("think") or job.get("helpers_off") or job.get("override") or job.get("local_all_off") \
+            or any_model(job) or not provider_job_ok(job):
+        return None
+    try:
+        rows = (mr.load_lab() if lab is None else lab).get("rows") or []
+    except (OSError, ValueError):
+        return None                       # a scores file that can't be read isn't "none": keep to the strict rules
+    if any((policy["models"].get(mr.model_key(r)) or {}).get("server") == "ollama" for r in rows):
+        return None
+    room = mr.ollama_ctx(loaded[0])
+    return loaded[0] if not room or job_needs(job) <= room else None
+
+
+def own_ollama_now(job, policy, qs=None):
+    """own_ollama for a job being sent or waiting: asks the box, unless it is off or this is the hub."""
+    o = ollama_settings(policy, qs)
+    if not o["enabled"] or o["paused"] or os.environ.get("MODEL_ROUTER_HUB", "").strip().lower() == "on":
+        return None
+    return own_ollama(job, mr.ollama_loaded(timeout=2), policy)
 
 
 def ollama_load_on(qs=None):
@@ -2279,6 +2308,7 @@ def waiting_for(job, policy, qs=None, short=False, provs=None):
         what = "any loaded model"
     elif not fits:
         what = ("every local model that fits is switched off on the Settings page" if job.get("local_all_off")
+                else "the model your Ollama has loaded" if qs.get("spare") and own_ollama_now(job, policy, qs)
                 else "nothing local fits")
     else:
         # Lemonade only runs when Strata has no model (one model on the machine at a time), so say so
@@ -3653,6 +3683,8 @@ def dispatch(pc=None):
                 hold = (turns and state.get("server") == "strata" and not job.get("lemonade_skipped") and waited < t["collect_s"]
                         and now - (last.get("ended") or 0) >= t["min_gap_s"])
                 name = runnable_on_ollama(job, nas_loaded, policy, fallback=not hold)
+                if not name and (not job.get("fits") or waited >= PROVIDER_AFTER_S):
+                    name = own_ollama(job, nas_loaded, policy)      # someone's own Ollama: as an added server
                 if not name and loads:       # Ollama loading is on: the box may load a model it has on its disk
                     name = ollama_load_pick(job, nas_loaded, mr.ollama_installed(), policy)
                 if name and rules.blocked_by(rs, rules.job_ctx(job, dict(sit, server="ollama", model=name)), now):

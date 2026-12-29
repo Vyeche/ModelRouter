@@ -206,12 +206,15 @@ How it's kept safe (`tool_bridge.py`):
 If you have a second machine running Ollama on its own GPU (`ollama_url` in the config file), the queue uses it
 beside Strata, with no switching. Its models need lab scores like any other (`policy.json` lists them).
 
-**Your own Ollama, without lab scores:** this built-in lane only uses models that `policy.json` names, and the file
-in the repo names the maintainer's. With no scores file at all, the lane uses whatever model your Ollama has
-loaded. With a scores file that doesn't cover your model, it is skipped: add your Ollama on the **Servers** page
-instead (**+ Add a server**, its address ending in `/v1`), and it takes chat and code jobs with the model it has.
+**Your own Ollama, without lab scores:** nothing to add to `policy.json`. Turn on **Spare servers** (top bar) and load
+a model; the queue uses the one that is loaded and never swaps it.
+- With no scores file, it takes any text job that doesn't ask for thinking.
+- With a scores file, it takes chat and code jobs, and jobs of no clear kind, like a server you add. A job that a scored
+  model could do waits a minute for that one first.
+- Once your scores file covers a model that `policy.json` places on an Ollama box, only such models are used there. To use
+  another, add your Ollama on the **Servers** page (**+ Add a server**, its address ending in `/v1`).
 
-The queue sends a job there only when all of these hold:
+For a scored model, the queue sends a job there only when all of these hold:
 - the model the Ollama box **already has loaded** fits the job, or is its fallback. The queue asks for another
   model only while **Ollama loading** (top bar, off by default) is on: then it may load one the box already has
   on its disk, for a job that model fits. A job that named the model gets it loaded whatever is there; any other
