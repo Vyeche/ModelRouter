@@ -6,6 +6,7 @@ import sys
 import unittest
 import contextlib
 import io
+from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 os.environ["MODEL_ROUTER_CONFIG"] = os.devnull  # never read this machine's config.json
@@ -163,6 +164,56 @@ class Router(unittest.TestCase):
         for k, pm in POLICY["models"].items():
             if k != "broken":
                 self.assertTrue(pm.get("health_ids"), k)
+
+    def test_a_tested_model_is_known_by_its_loaded_name(self):
+        """#297: scored and loaded, but not in policy.json, so scored jobs waited beside it."""
+        for name, k in (("nemochonk-ultra", "nemochonk"), ("hy4-flash-sq-64", "hy4sq64"), ("ling-3.2-air-sq-96", "ling32sq96"),
+                        ("glimmer-gsq-rco-iq3_xxs", "muse15iq3"), ("inkling-2-mini-sq-10", "s2inkling")):
+            self.assertEqual(mr.loaded_key(name, POLICY), k)
+        lab = {"rows": LAB["rows"] + [row("nemochonk-think", "nemochonk", humaneval=160, reasoning_expert=12)]}
+        state = {"server": "strata", "model_id": "nemochonk-ultra", "busy": False}
+        for task in ("reasoning", "code"):
+            self.assertEqual(mr.advise(task, lab=lab, policy=POLICY, state=dict(state))["advice"], "stay")
+
+    def test_a_scored_model_missing_from_the_policy_is_named(self):
+        lab = {"rows": LAB["rows"] + [
+            row("newone-think", "newone", humaneval=150), row("newone-nothink", "newone", humaneval=140),
+            row("untested-think", "untested", write_short=90),                                # no usable score yet: nothing to miss
+            row("ornithfa-think", "ornithfa", humaneval=150)]}                # reports ornith's name
+        self.assertEqual(mr.unplaced(lab, POLICY), ["newone"])                # once, and never the denied sc117
+        self.assertIn("newone", mr.unplaced_text(["newone"]))
+        self.assertEqual(mr.unplaced(LAB, POLICY), [])
+        self.assertEqual(mr.unplaced_text([]), "")
+        for k, same in POLICY["same_id"].items():
+            if k != "_about":
+                self.assertIn(same, POLICY["models"])
+                self.assertNotIn(k, POLICY["models"])
+
+    def test_status_and_table_name_a_missing_model(self):
+        lab = {"rows": [row("newone-think", "newone", humaneval=150)]}
+        idle = {"server": None, "model_id": None, "busy": None, "detail": "-"}
+        for cmd in ("status", "table"):
+            out = io.StringIO()
+            with mock.patch.object(mr, "load_lab", lambda: lab), mock.patch.object(mr, "live_state", lambda: dict(idle)), \
+                    contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(mr.main([cmd]), 0)
+            self.assertIn("not in policy.json", out.getvalue())
+
+    def test_not_for_keeps_a_kind_of_job_away_whatever_the_score(self):
+        lab = {"rows": [row("hy4sq64-think", "hy4sq64", humaneval=150, vision=16),
+                        row("ling32sq96-think", "ling32sq96", vision=16)]}
+        self.assertEqual(mr.candidates(lab, POLICY, "vision"), [])            # one can hang on a picture, one is parked
+        self.assertEqual([k for k, _ in mr.candidates(lab, POLICY, "code")], ["hy4sq64"])
+
+    def test_a_switch_goes_to_a_model_somebody_can_load(self):
+        lab = {"rows": [row("ornithfp16card-think", "ornithfp16card", humaneval=163, write_short=90),
+                        row("iq3s-think", "iq3s", humaneval=162, write_short=82), row("q4kxl-think", "q4kxl", humaneval=100)]}
+        state = {"server": "strata", "model_id": "qwen3.8-flash-next-unsloth-ud-q4_k_xl", "busy": False}
+        res = mr.advise("code", lab=lab, policy=POLICY, state=dict(state))
+        self.assertEqual((res["switch"]["to"], res["switch"]["how"]), ("iq3s", "strata-model qwen"))
+        lab["rows"].pop(1)                                                    # nothing else is good enough: no made-up command
+        res = mr.advise("code", lab=lab, policy=POLICY, state=dict(state))
+        self.assertEqual((res["switch"]["to"], res["switch"]["how"]), ("ornithfp16card", "no known command"))
 
     def test_lemonade_id_maps(self):
         self.assertEqual(mr.loaded_key("gpt-oss-20b-GGUF", POLICY), "lemonade-gpt-oss-20b-Q4_K_M-nothink")

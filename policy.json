@@ -86,6 +86,57 @@
       "needs_mount": "StrataNVMe",
       "warn": "Never run below 128K context; keep --expert-vram 4.4 (about 1.9 GB VRAM free on Strata 0.2.29, the maintainer's OK 2026-12-10). Vision untested. Timed out on the Blender agent task."
     },
+    "nemochonk": {
+      "server": "strata",
+      "switch": "strata-model nemochonk",
+      "health_ids": [
+        "nemochonk-ultra"
+      ],
+      "need_ram_gb": 46,
+      "max_ctx_k": 131,
+      "needs_mount": "StrataNVMe",
+      "warn": "Needs about 46 GB of RAM: not beside a large VM."
+    },
+    "hy4sq64": {
+      "server": "strata",
+      "switch": "strata-model hy4",
+      "health_ids": [
+        "hy4-flash-sq-64"
+      ],
+      "need_ram_gb": 73,
+      "needs_mount": "StrataNVMe",
+      "not_for": ["vision"],
+      "_not_for": "A picture can hang its engine (Strata #11722), although it scored 16/16 on them.",
+      "warn": "Slow (about 21 tok/s, minutes per coding task), and it needs nearly all the RAM."
+    },
+    "ling32sq96": {
+      "server": "strata",
+      "health_ids": [
+        "ling-3.2-air-sq-96"
+      ],
+      "need_ram_gb": 55,
+      "skip": "parked until there is a stronger graphics card; nothing loads it"
+    },
+    "muse15iq3": {
+      "server": "strata",
+      "switch": "strata-model muse",
+      "health_ids": [
+        "glimmer-gsq-rco-iq3_xxs"
+      ],
+      "need_ram_gb": 10,
+      "needs_mount": "StrataNVMe",
+      "warn": "Its RAM grows by about 20 GB per hour of writing (Strata #11989): restart it every hour or two. Slow: about 35 tok/s."
+    },
+    "s2inkling": {
+      "server": "strata",
+      "switch": "strata-model inkling",
+      "health_ids": [
+        "inkling-2-mini-sq-10"
+      ],
+      "need_ram_gb": 11,
+      "needs_mount": "StrataNVMe",
+      "warn": "A fifth of its code was wrong, and it slows down as a conversation grows."
+    },
     "lemonade-gemma4-12b-it-Q4_K_M-nothink": {
       "server": "lemonade",
       "load_s": 21,
@@ -179,6 +230,14 @@
       ],
       "skip": "image generation, not text"
     }
+  },
+  "same_id": {
+    "_about": "Test setups that report the same loaded name as a model above, so the queue can't tell them apart and uses that model's own scores. Named here so they are not reported as missing.",
+    "ornithfa": "ornith",
+    "ornithfa36": "ornith",
+    "ornithfp16card": "ornith",
+    "ornithfp8card": "ornith",
+    "q4compactrv": "q4compact"
   },
   "good_enough": {
     "_about": "The loaded model is 'good enough' (no switch suggested) when its score is within this margin of the best.",

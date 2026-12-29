@@ -1361,6 +1361,7 @@ def state():
         "settings": bq.queue_settings(), "cloud_max": bq.CLOUD_MAX,
         "rules": rules.as_page(rules.cached(bq.jobs_dir())),
         "loaded_key": mr.loaded_key(st.get("model_id"), policy),
+        "unplaced": [] if hub else _safe(lambda: mr.unplaced(mr.load_lab(), policy), []),   # scored, but not in policy.json
         "providers": (provs := provider_list()),
         "offered": [p.get("name") or p["id"] for p in _safe(lambda: _offered(hub), []) if p.get("kind") == "local"
                     and p.get("on") and p.get("models")],
@@ -3101,6 +3102,11 @@ function renderServers() {
       el("span", {class: "dot"}), "Lab data", el("span", {class: "sep"}),
       el("span", {class: "state", text: "not listed"}),
       el("span", {class: "c", text: "unclear jobs only"})));
+  else if ((data.unplaced || []).length)
+    box.append(el("div", {class: "srv down", title: "Tested, but not in policy.json, so the queue won't recognise these when they are loaded: " + data.unplaced.join(", ")},
+      el("span", {class: "dot"}), "Lab data", el("span", {class: "sep"}),
+      el("span", {class: "state", text: "not listed"}),
+      el("span", {class: "c", text: data.unplaced.length === 1 ? shortModel(data.unplaced[0]) : data.unplaced.length + " models"})));
   $("sg-pc").hidden = !box.children.length;
   for (const e of document.querySelectorAll("[data-needs]")) e.hidden = !have(e.dataset.needs);    // Help about servers not here
   $("first-run").hidden = !data.settings || !!data.hub || have("strata") || have("lemonade") || !!data.nas
