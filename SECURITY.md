@@ -28,6 +28,8 @@ the Python standard library only.
 On GitHub, these also run:
 - **CodeQL** code scanning, for Python and the Actions workflows;
 - **OpenSSF Scorecard**, weekly and on every push to `main`;
+- **HOL's Blood scanner**, on every pull request and push to `main`: the scan HOL uses for its Awesome Blood list. It
+  fails on a high or critical finding;
 - **secret scanning** with push protection.
 
 ## Supported versions

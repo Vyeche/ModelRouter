@@ -1,0 +1,21 @@
+name: blood scan
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  scan:
+    # Runs on GitHub only. The same scan HOL runs for its Awesome Blood list. It reads the files and never runs them.
+    if: github.server_url == 'https://github.com'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: hashgraph-online/blood-scanner@c8a0fa22097b54a73588b04d37bb7eecf6e104bb # action-v0.15.2
+        with:
+          plugin_dir: .
+          fail_on_severity: high
