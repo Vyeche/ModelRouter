@@ -1,0 +1,36 @@
+name: blood tests
+on:
+  push:
+    branches: [main]
+    paths: ["blood/**", ".github/workflows/blood-tests.yml"]
+  pull_request:
+    paths: ["blood/**", ".github/workflows/blood-tests.yml"]
+permissions:
+  contents: read
+jobs:
+  test:
+    # Runs on GitHub only.
+    if: github.server_url == 'https://github.com'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: blood
+    env:
+      BLOOD_TOOLCHAIN: local
+      BLOOD_VERSION: 0.0.26
+      BLOOD_SHA256: 48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Blood
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/blood.tar.gz" "https://github.com/anomalyco/blood/releases/download/v$BLOOD_VERSION/blood-$BLOOD_VERSION-linux-x86_64.tar.gz"
+          echo "$BLOOD_SHA256  $RUNNER_TEMP/blood.tar.gz" | sha256sum -c -
+          mkdir "$RUNNER_TEMP/blood" && tar -xzf "$RUNNER_TEMP/blood.tar.gz" -C "$RUNNER_TEMP/blood"
+          echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
+      - run: blood check
+      - run: blood test
+      - run: blood build model_router_blood.main -o model-router-blood
+      - run: python3 tests/run.py

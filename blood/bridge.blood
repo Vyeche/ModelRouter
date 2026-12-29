@@ -1,0 +1,200 @@
+/// Asks Model Router's own MCP server one question at a time.
+///
+/// Each question starts the server as a child process, sends one tool call over stdin and reads
+/// the answer from stdout. Only the tools in `Ask` can be called.
+namespace model_router_blood
+
+/// How long one question may take, starting the server included.
+pub const TIMEOUT_NS: u64 = 20_000_000_000
+
+/// The only questions this add-on can ask. Model Router's other tools have no case here.
+pub enum Ask {
+    Advise { args: AdviseArgs },
+    Queue { args: QueueArgs },
+    Submit { args: SubmitArgs },
+    Result { args: ResultArgs },
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct AdviseArgs {
+    pub task: str
+    @std.Json(omit_empty)
+    pub context_tokens: Option<u64> = .None
+    @std.Json(omit_empty)
+    pub think: Option<bool> = .None
+    @std.Json(omit_empty)
+    pub model: Option<str> = .None
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct QueueArgs {
+    @std.Json(omit_empty)
+    pub who: Option<str> = .None
+}
+
+/// A job as the caller may describe it. There is no field for the cloud or for file paths, so a
+/// request that names one is refused.
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct SubmitArgs {
+    pub prompt: str
+    pub description: str
+    @std.Json(omit_empty)
+    pub task: Option<str> = .None
+    @std.Json(omit_empty)
+    pub difficulty: Option<str> = .None
+    @std.Json(omit_empty)
+    pub max_tokens: Option<u64> = .None
+    @std.Json(omit_empty)
+    pub think: Option<bool> = .None
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct ResultArgs {
+    pub job_id: str
+    @std.Json(omit_empty)
+    pub wait_seconds: Option<u64> = .None
+}
+
+/// What is sent for a job: the caller's fields, and always "no cloud".
+@derive(std.Json)
+priv struct LocalJob {
+    prompt: str
+    description: str
+    @std.Json(omit_empty)
+    task: Option<str>
+    @std.Json(omit_empty)
+    difficulty: Option<str>
+    @std.Json(omit_empty)
+    max_tokens: Option<u64>
+    @std.Json(omit_empty)
+    think: Option<bool>
+    cloud_ok: bool
+}
+
+/// Why no answer came back. The messages never include what the server wrote.
+@derive(Copy)
+pub enum BridgeError {
+    CannotRun,
+    TimedOut,
+    BadReply,
+    Refused,
+}
+
+pub fn BridgeError.message(e: BridgeError) -> str {
+    match e {
+        .CannotRun => "Model Router's server could not be started. Is MODEL_ROUTER_SERVER right?",
+        .TimedOut => "Model Router did not answer in time.",
+        .BadReply => "Model Router gave no usable answer.",
+        .Refused => "Model Router refused the request.",
+    }
+}
+
+pub struct Answer {
+    pub text: str
+    pub is_error: bool
+}
+
+@derive(std.Json)
+priv struct AdviseCall { name: str, arguments: AdviseArgs }
+
+@derive(std.Json)
+priv struct QueueCall { name: str, arguments: QueueArgs }
+
+@derive(std.Json)
+priv struct SubmitCall { name: str, arguments: LocalJob }
+
+@derive(std.Json)
+priv struct ResultCall { name: str, arguments: ResultArgs }
+
+@derive(std.Json)
+priv struct ReplyItem { text: str = "" }
+
+@derive(std.Json)
+priv struct Reply { content: Vec<ReplyItem>, isError: bool = false }
+
+/// The three lines sent to the server: hello, ready, and the question.
+priv fn request_text(ask: Ask) -> str fails { jsonrpc.Error } {
+    let out = std.bytes.Bytes.new()
+    jsonrpc.encode_request_raw_into(
+        jsonrpc.Id.int(1),
+        "initialize",
+        .Some(r#"{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"model-router-blood","version":"0.1.0"}}"#),
+        mut out,
+    )?
+    out.push_str("\n")
+    jsonrpc.encode_notification_no_params_into("notifications/initialized", mut out)
+    out.push_str("\n")
+    match ask {
+        .Advise { args } => {
+            let call = AdviseCall { name: "advise", arguments: args.clone() }
+            jsonrpc.encode_request_typed_into(jsonrpc.Id.int(2), "tools/call", call, mut out)?
+        }
+        .Queue { args } => {
+            let call = QueueCall { name: "queue", arguments: args.clone() }
+            jsonrpc.encode_request_typed_into(jsonrpc.Id.int(2), "tools/call", call, mut out)?
+        }
+        .Submit { args } => {
+            let job = LocalJob {
+                prompt: args.prompt.clone(),
+                description: args.description.clone(),
+                task: args.task.clone(),
+                difficulty: args.difficulty.clone(),
+                max_tokens: args.max_tokens,
+                think: args.think,
+                cloud_ok: false,
+            }
+            let call = SubmitCall { name: "submit", arguments: move job }
+            jsonrpc.encode_request_typed_into(jsonrpc.Id.int(2), "tools/call", call, mut out)?
+        }
+        .Result { args } => {
+            let call = ResultCall { name: "result", arguments: args.clone() }
+            jsonrpc.encode_request_typed_into(jsonrpc.Id.int(2), "tools/call", call, mut out)?
+        }
+    }
+    out.push_str("\n")
+    out.into_str_lossy()
+}
+
+/// Finds the answer to request 2 in what the server wrote.
+pub fn read_answer(output: str) -> Answer fails { BridgeError } {
+    for line in output.lines() {
+        if line.len() == 0 { continue }
+        let resp = try { jsonrpc.parse_response(line)? } catch { _ => fail .BadReply }
+        if resp.id != jsonrpc.Id.int(2) { continue }
+        if resp.is_err() { fail .Refused }
+        let reply = try { resp.decode_result<Reply>()? } catch { _ => fail .BadReply }
+        if reply.content.len() == 0 { fail .BadReply }
+        let text = std.bytes.Bytes.new()
+        for item in reply.content { text.push_str(item.text) }
+        return Answer { text: text.into_str_lossy(), is_error: reply.isError }
+    }
+    fail .BadReply
+}
+
+/// Starts `server` (the path to Model Router's mcp_server.py), asks, and returns the answer.
+pub fn ask_router(server: str, ask: Ask, timeout_ns: u64) -> Answer needs { std.sys.Process } fails { BridgeError } {
+    let lines = try { request_text(ask)? } catch { _ => fail .BadReply }
+    let cmd = std.sys.command("/usr/bin/env")
+    cmd.args = ["MODEL_ROUTER_WHO=model-router-blood", "python3", "-I", server.clone()]
+    cmd.timeout_ns = timeout_ns
+    let options = std.sys.SpawnOptions {
+        stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true,
+    }
+    let child = try { std.sys.spawn_io(cmd, options)? } catch { _ => fail .CannotRun }
+    // A server that ends early breaks this pipe; its exit status below says more.
+    let _ = try child.write_all(std.bytes.of_str(lines).view_of())
+    child.close_stdin()
+    let out = try { std.sys.IoChild.close(move child)? } catch {
+        std.sys.IoError { kind, .. } => if kind is .TimedOut { fail .TimedOut } else { fail .CannotRun }
+    }
+    if out.timed_out { fail .TimedOut }
+    match out.status {
+        .Code(code) => if code != 0 { fail .CannotRun }
+        _ => fail .CannotRun
+    }
+    read_answer(out.stdout)?
+}

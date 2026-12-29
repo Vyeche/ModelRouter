@@ -1,0 +1,51 @@
+/// Tests for what goes to Model Router and how its answer is read. No server is started.
+namespace model_router_blood
+
+priv const HELLO: str = "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}\n"
+
+test "the answer to the question is read, not the greeting" {
+    let a = read_answer("$HELLO{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"hi\"}]}}\n")?
+    assert a.text == "hi"
+    assert !a.is_error
+}
+
+test "an error flag from Model Router is kept" {
+    let a = read_answer("{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"no\"}],\"isError\":true}}")?
+    assert a.is_error
+}
+
+test "a missing, broken or refused answer is an error" {
+    assert (try read_answer(HELLO)).is_err()
+    assert (try read_answer("")).is_err()
+    assert (try read_answer("not JSON")).is_err()
+    assert (try read_answer("{\"jsonrpc\":\"2.0\",\"id\":2,\"error\":{\"code\":-1,\"message\":\"x\"}}")).is_err()
+}
+
+test "every job is sent with the cloud off" {
+    let args = SubmitArgs { prompt: "hello", description: "test" }
+    let sent = request_text(Ask.Submit { args })?
+    assert sent.contains("\"cloud_ok\":false")
+    assert !sent.contains("\"cloud_ok\":true")
+}
+
+test "a job that asks for the cloud or a file is refused" {
+    assert (try std.json.decode<SubmitArgs>("{\"prompt\":\"a\",\"description\":\"b\",\"cloud_ok\":true}")).is_err()
+    assert (try std.json.decode<SubmitArgs>("{\"prompt\":\"a\",\"description\":\"b\",\"file_paths\":[]}")).is_err()
+    assert (try std.json.decode<SubmitArgs>("{\"prompt\":\"a\",\"description\":\"b\"}")).is_ok()
+}
+
+test "words are matched whole, and characters are counted, not bytes" {
+    assert one_of("chat", SUBMIT_TASKS)
+    assert !one_of("review", SUBMIT_TASKS)
+    assert !one_of("vision", SUBMIT_TASKS)
+    assert !one_of("code reasoning", SUBMIT_TASKS)
+    assert !one_of("", DIFFICULTIES)
+    assert char_count("aé😀") == 3
+}
+
+test "only 12 lower-case hex characters are a job id" {
+    assert is_job_id("0123456789ab")
+    assert !is_job_id("0123456789AB")
+    assert !is_job_id("0123456789a")
+    assert !is_job_id("../../../etc")
+}

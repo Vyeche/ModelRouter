@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.14.0 (2026-12-28)
+
+### Added
+- **An optional add-on for apps that should get less** (`blood/`). It is a small MCP server written in Blood that passes on
+  only `advise`, `queue`, `submit` and `result`. Its jobs are text only, and the app can't send them to the cloud. You
+  build it yourself, and nothing else needs it.
+
 ## 0.13.8 (2026-12-28)
 
 ### Fixed
