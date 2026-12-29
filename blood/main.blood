@@ -1,0 +1,174 @@
+/// An MCP server that passes four tools on to Model Router: `advise`, `queue`, `submit` and `result`.
+/// Jobs always stay off the cloud, and nothing here can cancel a job or change a setting.
+/// Set MODEL_ROUTER_SERVER to the path of Model Router's mcp_server.py.
+namespace model_router_blood
+
+priv const ADVISE_SCHEMA: str = r#"{"type":"object","properties":{"task":{"type":"string","enum":["code","reasoning","long","vision","chat","agent","review"],"description":"The kind of job."},"context_tokens":{"type":"integer","minimum":1,"description":"Prompt size in tokens, if large."},"think":{"type":"boolean","description":"Whether the job would run with thinking on."},"model":{"type":"string","maxLength":200,"description":"A model to get the facts about."}},"required":["task"],"additionalProperties":false}"#
+
+priv const QUEUE_SCHEMA: str = r#"{"type":"object","properties":{"who":{"type":"string","description":"Only this caller's jobs."}},"additionalProperties":false}"#
+
+priv const SUBMIT_SCHEMA: str = r#"{"type":"object","properties":{"prompt":{"type":"string","description":"The job, complete in itself: the model sees nothing else. At most 200,000 bytes."},"description":{"type":"string","maxLength":140,"description":"One line saying what the job is for. Shown in the queue."},"task":{"type":"string","enum":["code","reasoning","long","chat","agent"],"description":"The kind of job, when the guess would be wrong."},"difficulty":{"type":"string","enum":["easy","normal","hard"]},"max_tokens":{"type":"integer","minimum":1,"maximum":32000,"description":"Answer length cap."},"think":{"type":"boolean","description":"Turn thinking on (slower)."}},"required":["prompt","description"],"additionalProperties":false}"#
+
+priv const RESULT_SCHEMA: str = r#"{"type":"object","properties":{"job_id":{"type":"string","pattern":"^[0-9a-f]{12}$","description":"The id submit returned."},"wait_seconds":{"type":"integer","minimum":0,"maximum":60,"description":"Seconds to wait for the job to finish (default 0)."}},"required":["job_id"],"additionalProperties":false}"#
+
+pub fn make_session() -> mcp.Session fails { mcp.Error } {
+    let read_only = mcp.Tool.Annotations { read_only_hint: .Some(true), destructive_hint: .Some(false) }
+    let advise = mcp.Tool.new(
+        "advise",
+        "Which local model suits a kind of task. Advice only: it never switches models.",
+        mcp.Schema.parse(ADVISE_SCHEMA)?,
+    ).with_annotations(read_only.clone())
+    let queue = mcp.Tool.new(
+        "queue",
+        "The jobs waiting in Model Router and what each one waits for.",
+        mcp.Schema.parse(QUEUE_SCHEMA)?,
+    ).with_annotations(move read_only)
+    let submit = mcp.Tool.new(
+        "submit",
+        "Hand a text job to Model Router's queue. Returns a job id at once. Runs on local models only.",
+        mcp.Schema.parse(SUBMIT_SCHEMA)?,
+    ).with_annotations(mcp.Tool.Annotations { read_only_hint: .Some(false), destructive_hint: .Some(false) })
+    let result = mcp.Tool.new(
+        "result",
+        "A job's status, and its answer once it is done. Marks a finished job as collected.",
+        mcp.Schema.parse(RESULT_SCHEMA)?,
+    ).with_annotations(mcp.Tool.Annotations { read_only_hint: .Some(false), destructive_hint: .Some(false) })
+    let catalog = mcp.Catalog.new(tools: [move advise, move queue, move submit, move result])?
+    mcp.Session.new(mcp.Session.Config.new("model-router-blood", "0.1.0"), move catalog)?
+}
+
+/// Longer names than this are refused.
+priv const MAX_NAME: u64 = 200
+
+priv const MAX_PROMPT: u64 = 200_000
+priv const MAX_WAIT: u64 = 60
+priv const MAX_DESCRIPTION: u64 = 140
+priv const MAX_TOKENS: u64 = 32_000
+
+/// Model Router holds a `result` that waits up to 20 s longer, for the note a model writes about its answer. This is
+/// that time and a little for starting the server.
+priv const NOTE_NS: u64 = 25_000_000_000
+
+/// The kinds of job each tool takes. The library doesn't check a call against its schema, so `plan_call` does.
+priv const ADVISE_TASKS: str = "code reasoning long vision chat agent review"
+priv const SUBMIT_TASKS: str = "code reasoning long chat agent"
+priv const DIFFICULTIES: str = "easy normal hard"
+
+priv fn one_of(value: str, words: str) -> bool {
+    for word in words.split(" ") {
+        if word == value { return true }
+    }
+    false
+}
+
+/// Characters, not bytes: every byte that starts one.
+priv fn char_count(s: str) -> u64 {
+    let n: u64 = 0
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c < 128 || c >= 192 { n += 1 }
+    }
+    n
+}
+
+priv fn is_job_id(s: str) -> bool {
+    if s.len() != 12 { return false }
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if !((c >= 48 && c <= 57) || (c >= 97 && c <= 102)) { return false }
+    }
+    true
+}
+
+/// Turns a tool call into one of the allowed questions; `.Err` is the message for the caller.
+pub fn plan_call(call: mcp.Tool.Call) -> Result<Ask, str> {
+    if call.name == "advise" {
+        match try call.decode<AdviseArgs>() {
+            .Ok(args) => {
+                if !one_of(args.task, ADVISE_TASKS) { return .Err("task must be one of: $ADVISE_TASKS.") }
+                if (args.model ?? "").len() > MAX_NAME { return .Err("model can be at most 200 bytes.") }
+                if (args.context_tokens ?? 1) == 0 { return .Err("context_tokens must be at least 1.") }
+                .Ok(Ask.Advise { args })
+            }
+            .Err(bad) => .Err(bad.format())
+        }
+    } else if call.name == "queue" {
+        match try call.decode<QueueArgs>() {
+            .Ok(args) => {
+                if (args.who ?? "").len() > MAX_NAME { return .Err("who can be at most 200 bytes.") }
+                .Ok(Ask.Queue { args })
+            }
+            .Err(bad) => .Err(bad.format())
+        }
+    } else if call.name == "submit" {
+        match try call.decode<SubmitArgs>() {
+            .Ok(args) => {
+                if args.prompt.len() == 0 || args.prompt.len() > MAX_PROMPT {
+                    return .Err("prompt must be 1 to 200,000 bytes.")
+                }
+                if args.description.len() == 0 || char_count(args.description) > MAX_DESCRIPTION {
+                    return .Err("description must be 1 to 140 characters.")
+                }
+                if !one_of(args.task ?? "code", SUBMIT_TASKS) { return .Err("task must be one of: $SUBMIT_TASKS.") }
+                if !one_of(args.difficulty ?? "easy", DIFFICULTIES) {
+                    return .Err("difficulty must be one of: $DIFFICULTIES.")
+                }
+                let tokens = args.max_tokens ?? 1
+                if tokens == 0 || tokens > MAX_TOKENS { return .Err("max_tokens must be 1 to 32,000.") }
+                .Ok(Ask.Submit { args })
+            }
+            .Err(bad) => .Err(bad.format())
+        }
+    } else if call.name == "result" {
+        match try call.decode<ResultArgs>() {
+            .Ok(args) => {
+                if !is_job_id(args.job_id) { return .Err("job_id must be the 12-character id that submit returned.") }
+                if (args.wait_seconds ?? 0) > MAX_WAIT { return .Err("wait_seconds can be at most 60.") }
+                .Ok(Ask.Result { args })
+            }
+            .Err(bad) => .Err(bad.format())
+        }
+    } else {
+        .Err("This add-on only offers advise, queue, submit and result.")
+    }
+}
+
+/// The time a question gets: waiting for a job comes on top of the usual limit.
+priv fn time_limit(ask: Ask) -> u64 {
+    match ask {
+        .Result { args } => TIMEOUT_NS + NOTE_NS + (args.wait_seconds ?? 0) * 1_000_000_000
+        _ => TIMEOUT_NS
+    }
+}
+
+priv fn answer(server: str, call: mcp.Tool.Call) -> mcp.Tool.Result needs { std.sys.Process } {
+    match plan_call(call) {
+        .Err(message) => mcp.Tool.Result.error(message.clone())
+        .Ok(ask) => match try ask_router(server, ask, time_limit(ask)) {
+            .Ok(a) => if a.is_error { mcp.Tool.Result.error(a.text.clone()) } else { mcp.Tool.Result.text(a.text.clone()) }
+            .Err(e) => mcp.Tool.Result.error(e.message())
+        }
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Process } {
+    let server = std.sys.Env.var("MODEL_ROUTER_SERVER") ?? ""
+    if server.len() == 0 {
+        std.sys.Stdio.eprintln("model-router-blood: set MODEL_ROUTER_SERVER to the path of Model Router's mcp_server.py")
+        return 2
+    }
+    try {
+        let session = make_session()?
+        let runner = mcp.stdio.Runner.new()
+        while runner.next(mut session)? is .Some(event) {
+            match move event {
+                .CallTool(call) => { let _ = session.reply_tool(call.id, answer(server, call)) }
+                _ => ()
+            }
+        }
+        0
+    } catch {
+        mcp.Error { message, .. } => { std.sys.Stdio.eprintln("model-router-blood: $message"); 1 }
+        mcp.stdio.Error { message, .. } => { std.sys.Stdio.eprintln("model-router-blood: $message"); 1 }
+    }
+}

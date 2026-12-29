@@ -10,6 +10,9 @@ the pieces do.
 - `batch_queue.py`: the queue and its dispatcher. `dashboard.py`: the web page. `mcp_server.py`: the MCP tools.
 - `tool_bridge.py`: read-only MCP tools for jobs. `guided_run.py`: guided builds with checks and a reviewer.
 - Python standard library only. Don't add dependencies.
+- `blood/`: an optional add-on in the Blood language that passes four MCP tools on and always sends `cloud_ok: false`. Nothing
+  else may need it. When you change the arguments of `advise`, `queue`, `submit` or `result`, change them there too:
+  `tests/test_blood.py` compares them, and `blood/tests/run.py` (needs Blood) tests the built program.
 - `PRD.md` is the approved plan for 1.0. Read it before choosing what to work on: its "Next" list comes first, and what it
   lists under "Not doing before 1.0" waits unless the maintainer asks for it. Only the maintainer changes the plan;
   tick a "Done when" line in the pull request that finishes it.
