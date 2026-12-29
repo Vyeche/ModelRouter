@@ -203,10 +203,12 @@ class Router(unittest.TestCase):
         lab = {"rows": [{"prefix": "newone", "runtime": "Strata", "thinking": "off", "humaneval": 150}]}
         self.assertEqual(mr.unplaced(lab, POLICY), ["newone"])
 
-    def test_a_damaged_not_for_is_ignored(self):
-        for bad in ("vision", 5, None):
-            self.assertFalse(mr.kept_from({"not_for": bad}, "vision"))
-        self.assertTrue(mr.kept_from({"not_for": ["vision"]}, "vision"))
+    def test_a_mistyped_not_for_never_lets_a_job_through(self):
+        for given, vision, code in ((None, False, False), (["vision"], True, False), ("vision", True, False),
+                                    ([], False, False), (5, True, True), ({"vision": 1}, True, True)):
+            self.assertIs(mr.kept_from({"not_for": given}, "vision"), vision, given)
+            self.assertIs(mr.kept_from({"not_for": given}, "code"), code, given)
+        self.assertFalse(mr.kept_from({"not_for": "vision"}, None))
 
     def test_not_for_keeps_a_kind_of_job_away_whatever_the_score(self):
         lab = {"rows": [row("hy4sq64-think", "hy4sq64", humaneval=150, vision=16),

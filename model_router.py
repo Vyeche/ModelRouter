@@ -162,9 +162,12 @@ def placed(row, policy):
 
 
 def kept_from(pm, task):
-    """Whether policy.json's entry says this model must never get this kind of job, whatever it scored (not_for)."""
+    """Whether policy.json's entry says this model must never get this kind of job, whatever it scored (not_for: a list,
+    or one kind). A value that is neither keeps every job away: a safety setting never fails open."""
     no = pm.get("not_for")
-    return isinstance(no, list) and task in no
+    if no is None:
+        return False
+    return task in ([no] if isinstance(no, str) else no) if isinstance(no, (str, list)) else True
 
 
 def is_denied(row, policy):
