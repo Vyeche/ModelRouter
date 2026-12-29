@@ -207,7 +207,7 @@ If you have a second machine running Ollama on its own GPU (`ollama_url` in the 
 beside Strata, with no switching. Its models need lab scores like any other (`policy.json` lists them).
 
 **Your own Ollama, without lab scores:** nothing to add to `policy.json`. Turn on **Spare servers** (top bar) and load
-a model; the queue uses the one that is loaded and never swaps it.
+a model; the queue uses the one that is loaded and never swaps it. While none is loaded, jobs wait for one.
 - With no scores file, it takes any text job that doesn't ask for thinking.
 - With a scores file, it takes chat and code jobs, and jobs of no clear kind, like a server you add. A job that a scored
   model could do waits a minute for that one first.
@@ -885,12 +885,12 @@ it (Claude Code: `/mcp`).
 - **Rules:** `policy.json`, kept by hand. Edit it when a model is added, a rule changes, or a switch time is measured. It holds:
   - `deny`: models never to recommend (for example ones that crash);
   - `refuse_tasks`: review;
-  - per model: `server`, `switch` (how it's loaded), `health_ids` (exact `/health` ids), `need_ram_gb`, `max_ctx_k`, `needs_mount`, `needs_ok`, `warn`, `not_for` (kinds of job it must not get, whatever its score), `skip`, and `load_s` for Lemonade;
-  - `same_id`: tested setups that report the same loaded name as a model in the list.
+  - per model: `server`, `switch` (how it's loaded), `health_ids` (exact `/health` ids), `need_ram_gb`, `max_ctx_k`, `needs_mount`, `needs_ok`, `warn`, `not_for` (kinds of job it must not get, whatever its score), `no_turn` (a Lemonade turn never unloads it), `skip`, and `load_s` for Lemonade;
+  - `same_id`: tested setups that report the same loaded name as a model in the list;
+  - `good_enough` margins, `strata_switch_s`, `server_swap_s`, `chat_floor_humaneval`.
 
   A scored model that is in neither list isn't recognised when it is loaded, so scored jobs wait. `model_router.py status`,
-  `model_router.py table` and a "Lab data: not listed" chip on the queue page name such models;
-  - `good_enough` margins, `strata_switch_s`, `server_swap_s`, `chat_floor_humaneval`.
+  `model_router.py table` and a "Lab data: not listed" chip on the queue page name such models.
 - **Other settings:** `STRATA_URL`, `LEMONADE_URL` (default `http://127.0.0.1:13305`), `MODEL_ROUTER_POLICY`, and `MODEL_ROUTER_CALLER` (the name logged).
 - **Batch settings:** `MODEL_ROUTER_BATCH_DIR`, `MODEL_ROUTER_WHO` (name in the queue), `MODEL_ROUTER_AGENT` (which assistant is asking, when the setup can name it; otherwise the starting process is read), `STRATA_GATE` (default: `strata-gate` on PATH), `MODEL_ROUTER_OMP`, `MODEL_ROUTER_CLOUD_AFTER` (300 s), `MODEL_ROUTER_BATCH_MAX_WAIT` (12 h), `MODEL_ROUTER_RETRY_S` (30 s), `MODEL_ROUTER_CLOUD_TIMEOUT` (300 s per model). `policy.json` `cloud` holds the cloud model order.
 

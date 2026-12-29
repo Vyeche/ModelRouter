@@ -732,6 +732,7 @@ def nas_state(policy):
         return None                                  # nobody set one up and none answers: nothing to show
     return {"loaded": v, "paused": o.get("paused"), "off": o.get("off"), "url": came, "answered": ok_when,
             "fits": [n for n in (v or []) if mr.loaded_key(n, policy)],
+            "own": bool(v) and _safe(lambda: bq.ollama_unscored(policy), False),      # somebody's own: it takes chat and code jobs (#214)
             "keys": [k for k in (mr.loaded_key(n, policy) for n in (v or [])) if k]}   # lab keys loaded now
 
 
@@ -3078,7 +3079,7 @@ function renderServers() {
           (nas.paused ? " Paused: ollama-paused is set, so no jobs go there." : "") +
           (nas.off ? " Spare servers (top bar) is off, so no jobs go there." : "") +
           (nas.loaded != null && !name ? (data.settings && data.settings.ollama_load ? " No model is loaded there now: with Ollama loading on, the queue loads one that is on the box's disk when a job it fits is waiting." : " No model is loaded there now, and the queue will not load one while Ollama loading (top bar) is off: jobs go there again once a model is loaded on that box (Ollama loads one when another program asks it for it).") : "") +
-          (name && data.scores && !(nas.fits || []).length ? " The loaded model has no lab scores, so only jobs with an unclear task go there." : "")},
+          (name && data.scores && !(nas.fits || []).length ? (nas.own ? " No Ollama model has lab scores, so the loaded one takes chat and code jobs, as an added server does." : " The loaded model has no lab scores, so only jobs with an unclear task go there.") : "")},
       el("span", {class: "dot"}), "Ollama",
       el("span", {class: "state", text:
         nas.loaded == null ? (data.now - (nas.answered || 0) > 120 ? "not answering" : "slow to answer") :

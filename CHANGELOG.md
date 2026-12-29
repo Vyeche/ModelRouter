@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.13.8 (2026-12-28)
+
+### Fixed
+- **A model kept away from a kind of job stays away, also when a job names it.** HY4 can hang on a picture, but a picture
+  job that asked for it by name would still have run there. It is now refused, and says why.
+- **Many waiting jobs no longer slow the queue down while an Ollama box is off.** It asked the box once for every job.
+- **A job for your own Ollama waits while no model is loaded there**, instead of being refused. A model with "embed" in
+  its name gets no jobs, and a job of no clear kind waits a minute for a scored model first.
+- **HY4 is no longer stopped for a short Lemonade turn**: it takes too long to load again.
+- **One odd row in the scores file no longer breaks `model_router.py status` and `table`.**
+
 ## 0.13.7 (2026-12-28)
 
 ### Fixed

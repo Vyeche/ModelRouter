@@ -181,7 +181,7 @@ class Absent(unittest.TestCase):
         self.scores("iq3s")
         policy, job = bq._policy(), {"task": "code", "fits": {}, "prompt": "x"}
         with mock.patch.dict(os.environ, {"MODEL_ROUTER_OLLAMA": "on", "OLLAMA_URL": "http://192.168.1.50:11434"}), \
-                mock.patch.object(mr, "ollama_loaded", lambda timeout=3: ["llama3:8b"]):
+                mock.patch.object(mr, "ollama_loaded_recent", lambda timeout=2: ["llama3:8b"]):
             on, off = dict(bq.queue_settings(), spare=True), dict(bq.queue_settings(), spare=False)
             self.assertIsNone(bq._nowhere_to_run(job, [], on, policy, False))
             self.assertIn("Spare servers", bq._nowhere_to_run(job, [], off, policy, False))
@@ -189,6 +189,61 @@ class Absent(unittest.TestCase):
             with mock.patch.dict(os.environ, {"MODEL_ROUTER_HUB": "on"}):
                 self.assertIsNone(bq.own_ollama_now(job, policy, on))                          # the hub can't see it
         self.assertIsNotNone(bq._nowhere_to_run(job, [], on, policy, False))                   # no Ollama: said at once
+
+    def test_your_own_ollama_with_nothing_loaded_is_waited_for(self):
+        self.scores("iq3s")
+        policy, job, on = bq._policy(), {"task": "code", "fits": {}, "prompt": "x"}, dict(bq.queue_settings(), spare=True)
+        with mock.patch.dict(os.environ, {"MODEL_ROUTER_OLLAMA": "on", "OLLAMA_URL": "http://192.168.1.50:11434"}):
+            for loaded, refused, says in (([], False, "to be loaded on your Ollama"), (None, True, "nothing local fits"),
+                                          (["nomic-embed-text"], True, "nothing local fits")):       # can't answer
+                with mock.patch.object(mr, "ollama_loaded_recent", lambda timeout=2: loaded):
+                    self.assertIs(bq._nowhere_to_run(job, [], on, policy, False) is not None, refused)
+                    self.assertIn(says, bq.waiting_for(job, policy, on, provs=[]))
+        self.assertEqual(bq.own_ollama(job, ["nomic-embed-text", "llama3:8b"], policy), "llama3:8b")
+
+    def test_many_waiting_jobs_ask_a_silent_ollama_once(self):
+        """Each question to a box that is off can take 2 s, and the dispatcher looks at every waiting job each pass."""
+        self.scores("iq3s")
+        asked, now, policy, on = [], [1000.0], bq._policy(), dict(bq.queue_settings(), spare=True)
+
+        def get(url, timeout=3):
+            asked.append(url)
+            raise OSError("off")
+        jobs = [{"task": "code", "fits": {}, "prompt": "x"}] * 20 + [{"task": "review", "fits": {}, "prompt": "x"}]
+        with mock.patch.dict(os.environ, {"MODEL_ROUTER_OLLAMA": "on", "OLLAMA_URL": "http://192.168.1.50:11434"}), \
+                mock.patch.object(mr, "_get", get), mock.patch.object(mr.time, "monotonic", lambda: now[0]), \
+                mock.patch.object(mr, "_ollama_ps", {"at": 0.0, "url": None, "models": []}):
+            bq.waiting_for(jobs[-1], policy, on, provs=[])
+            self.assertEqual(asked, [])                                  # a review could never go there: not asked at all
+            for j in jobs:
+                bq.waiting_for(j, policy, on, provs=[])
+            self.assertEqual(len(asked), 1)
+            now[0] += 11
+            bq.waiting_for(jobs[0], policy, on, provs=[])
+            self.assertEqual(len(asked), 2)
+            self.scores("iq3s", "ollama-gemma4-e4b-nothink")               # a scored box: never asked for this
+            now[0] += 11
+            bq.waiting_for(jobs[0], policy, on, provs=[])
+            self.assertEqual(len(asked), 2)
+
+    def test_a_model_kept_from_pictures_never_gets_one_even_by_name(self):
+        """HY4 can hang on a picture (policy.json not_for): not when named, and not from a job saved before the rule."""
+        self.scores("hy4sq64", "iq3s")
+        policy, state = bq._policy(), {"server": "strata", "model_id": "hy4-flash-sq-64"}
+        job = {"task": "vision", "images": ["a.png"], "fits": {"hy4sq64": False}}
+        with self.assertRaisesRegex(ValueError, "never gets vision jobs"):
+            bq._model_change(job, "hy4sq64", False, policy, "its sender")
+        for extra in ({}, {"override": {"model": "hy4sq64", "where": "strata"}}, {"fits": None}, {"no_scores": True}):
+            self.assertIsNone(bq.runnable_here(dict(job, **extra), state, policy), extra)
+        code = {"task": "code", "fits": {"hy4sq64": False}}
+        self.assertEqual(bq._model_change(code, "hy4sq64", False, policy, "its sender")["override"]["model"], "hy4sq64")
+        self.assertEqual(bq.runnable_here(code, state, policy)[:2], ("strata", "hy4-flash-sq-64"))
+
+    def test_a_turn_leaves_a_model_alone_that_is_too_slow_to_load_again(self):
+        policy = bq._policy()
+        self.assertEqual(bq.restore_command("nemochonk", policy), "strata-model nemochonk")
+        for k in ("hy4sq64", "ling32sq96", "ornithfa", None):
+            self.assertEqual(bq.restore_command(k, policy), "", k)
 
     def test_a_job_too_big_for_the_loaded_model_is_not_sent_there(self):
         job = {"task": "code", "fits": {}, "no_scores": True, "prompt": "x", "context": 9000}
