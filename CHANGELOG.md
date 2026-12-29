@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.13.7 (2026-12-28)
+
+### Fixed
+- **Your own Ollama model gets jobs, also when a scores file doesn't cover it.** The queue skipped every Ollama model it
+  had no scores for. Now, while the scores file covers no Ollama model at all, the loaded one takes chat and code jobs,
+  as a server you add does. Nothing is loaded or swapped, and Spare servers must be on, as before.
+
+### Added
+- **The plan for 1.0** is in `PRD.md`.
+
 ## 0.13.6 (2026-12-28)
 
 ### Fixed

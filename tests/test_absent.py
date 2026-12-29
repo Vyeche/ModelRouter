@@ -154,6 +154,42 @@ class Absent(unittest.TestCase):
         self.assertEqual(bq.runnable_here(job, {"server": "strata", "model_id": "any"}, policy)[:2], ("strata", "any"))
         self.assertIsNone(bq.runnable_on_ollama({"task": "code", "fits": {}}, ["llama3:8b"], policy))
 
+    def scores(self, *keys):
+        with open(mr.LAB, "w") as f:
+            json.dump({"rows": [{"id": k, "runtime": "Strata", "thinking": "off", "humaneval": 150} for k in keys]}, f)
+
+    def test_your_own_ollama_takes_chat_and_code_when_the_scores_do_not_cover_it(self):
+        """#214: a scores file about other models made the queue skip an Ollama it had no scores for."""
+        policy, loaded = bq._policy(), ["llama3:8b"]
+        self.scores("iq3s")
+        for fits in ({}, None, {"iq3s": False}):
+            self.assertEqual(bq.own_ollama({"task": "code", "fits": fits}, loaded, policy), "llama3:8b")
+        self.assertEqual(bq.own_ollama({"task": None, "fits": None}, loaded, policy), "llama3:8b")
+        for no in ({"task": "reasoning"}, {"task": "review"}, {"think": True}, {"tools": "web"}, {"images": ["a.png"]},
+                   {"override": {"model": "iq3s", "where": "strata"}}, {"local_all_off": True}, {"helpers_off": True}):
+            self.assertIsNone(bq.own_ollama(dict({"task": "code", "fits": {}}, **no), loaded, policy), no)
+        self.assertIsNone(bq.own_ollama({"task": "code", "fits": {}}, [], policy))              # nothing loaded: never a load
+        with mock.patch.object(mr, "ollama_ctx", return_value=4096):
+            self.assertIsNone(bq.own_ollama({"task": "code", "fits": {}, "prompt": "x", "context": 9000}, loaded, policy))
+        self.scores("iq3s", "ollama-gemma4-e4b-nothink")                                       # a scored Ollama box: scores decide
+        self.assertIsNone(bq.own_ollama({"task": "code", "fits": {}}, loaded, policy))
+        with open(mr.LAB, "w") as f:
+            f.write("{broken")
+        self.assertIsNone(bq.own_ollama({"task": "code", "fits": {}}, loaded, policy))
+
+    def test_a_job_only_your_own_ollama_can_take_is_kept(self):
+        self.scores("iq3s")
+        policy, job = bq._policy(), {"task": "code", "fits": {}, "prompt": "x"}
+        with mock.patch.dict(os.environ, {"MODEL_ROUTER_OLLAMA": "on", "OLLAMA_URL": "http://192.168.1.50:11434"}), \
+                mock.patch.object(mr, "ollama_loaded", lambda timeout=3: ["llama3:8b"]):
+            on, off = dict(bq.queue_settings(), spare=True), dict(bq.queue_settings(), spare=False)
+            self.assertIsNone(bq._nowhere_to_run(job, [], on, policy, False))
+            self.assertIn("Spare servers", bq._nowhere_to_run(job, [], off, policy, False))
+            self.assertIn("your Ollama", bq.waiting_for(job, policy, on, provs=[]))
+            with mock.patch.dict(os.environ, {"MODEL_ROUTER_HUB": "on"}):
+                self.assertIsNone(bq.own_ollama_now(job, policy, on))                          # the hub can't see it
+        self.assertIsNotNone(bq._nowhere_to_run(job, [], on, policy, False))                   # no Ollama: said at once
+
     def test_a_job_too_big_for_the_loaded_model_is_not_sent_there(self):
         job = {"task": "code", "fits": {}, "no_scores": True, "prompt": "x", "context": 9000}
         for room, name in ((4096, None), (32768, "llama3:8b"), (None, "llama3:8b")):

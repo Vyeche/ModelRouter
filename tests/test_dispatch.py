@@ -265,6 +265,20 @@ class DispatchRouting(unittest.TestCase):
                 mock.patch.object(self.mr, "ollama_installed", lambda timeout=3: list(installed)):
             return self.one_pass(strata=None, ollama=ollama, **kw)[0]
 
+    def test_an_unscored_ollama_gets_the_job_after_a_minute_or_at_once_when_nothing_else_fits(self):
+        self.settings(spare=True)
+        self.waiting(1, task="code", fits={"iq3s": False})
+        with mock.patch.object(self.mr, "load_lab", lambda: {"rows": [{"id": "iq3s"}]}), \
+                mock.patch.object(self.mr, "ollama_ctx", lambda *a, **k: None):
+            self.assertEqual(self.ollama_pass(ollama="llama3:8b"), [])                 # a scored model gets the first minute
+            self.waiting(2, task="code", fits={})
+            self.assertEqual(self.ollama_pass(ollama="llama3:8b"), [(f"{2:012x}", "ollama", "llama3:8b")])
+        self.waiting(3, task="code", fits={"iq3s": False}, created=time.time() - 120)
+        os.remove(os.path.join(self.bq.jobs_dir(), f"{2:012x}.json"))
+        with mock.patch.object(self.mr, "load_lab", lambda: {"rows": [{"id": "iq3s"}]}), \
+                mock.patch.object(self.mr, "ollama_ctx", lambda *a, **k: None):
+            self.assertEqual(self.lane(self.ollama_pass(ollama="llama3:8b"), 3), "ollama")
+
     def test_ollama_loading_is_off_until_switched_on(self):
         """Nothing loaded on the box: a job only its model fits waits, even one that named that model."""
         gemma = GEMMA
