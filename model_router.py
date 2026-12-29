@@ -232,7 +232,7 @@ def candidates(lab, policy, task, context=None, all_rows=False):
     best = {}
     for row in lab["rows"]:
         pm = policy["models"].get(model_key(row)) or policy["models"].get(row["id"]) or {}
-        if pm.get("skip") or is_denied(row, policy):
+        if pm.get("skip") or task in (pm.get("not_for") or ()) or is_denied(row, policy):
             continue
         if context:
             ck = tested_ctx_k(row, policy)
@@ -262,6 +262,24 @@ def candidates(lab, policy, task, context=None, all_rows=False):
         second = (tested_ctx_k(row, policy) or 0) if task == "long" else (row.get("write_short") or 0)
         return (-s[0], -second)
     return sorted(best.items(), key=order)
+
+
+def unplaced(lab, policy):
+    """Models with a usable score that policy.json doesn't place: the queue can't recognise one of
+    these when it is loaded, so jobs that need a score would wait beside it (#297). Left out: denied models, rows
+    the router never ranks (no usable score yet), and setups that policy's same_id says report another model's name."""
+    known, out = set(policy["models"]) | set(policy.get("same_id") or {}), []
+    for task in TASKS:
+        for k, (row, _s) in candidates(lab, policy, task):
+            if k not in known and row.get("id") not in known and k not in out:
+                out.append(k)
+    return out
+
+
+def unplaced_text(names):
+    """One line about them for the command line, or ''."""
+    return ("Scored but not in policy.json, so the queue won't recognise them when loaded: " + ", ".join(names)
+            + ". Add each one's exact loaded name (health_ids)." if names else "")
 
 
 def good_enough(task, best_score, mine, policy):
@@ -465,12 +483,12 @@ def loaded_row(lab, policy, key, task, context, thinking):
 
 
 def switch_target(cands, task, policy, state):
-    """The model to switch to: among those within the good-enough margin of the best, prefer one with no
-    needs-OK caveat, then a switch under a minute, then the higher score. So a 1-point gain never sends you to a
+    """The model to switch to: among those within the good-enough margin of the best, prefer one policy.json places
+    (nobody knows how to load the others), then one with no needs-OK caveat, then a switch under a minute, then the higher score. So a 1-point gain never sends you to a
     riskier or much slower switch, and seconds of load time don't beat a better model."""
     best_score = cands[0][1][1][0]
     ok = [(k, v) for k, v in cands if good_enough(task, best_score, v[1][0], policy)]
-    return min(ok, key=lambda kv: (bool(policy["models"].get(kv[0], {}).get("needs_ok")),
+    return min(ok, key=lambda kv: (kv[0] not in policy["models"], bool(policy["models"].get(kv[0], {}).get("needs_ok")),
                                    switch_cost_s(kv[0], state.get("server"), policy) // 60,
                                    -kv[1][1][0]))
 
@@ -611,7 +629,8 @@ def advise(task, context=None, lab=None, policy=None, state=None, thinking=None,
         res["advice"] = "switch"
         tkey, (trow, ts) = switch_target(cands, task, policy, state)
         res["switch"] = {"to": tkey, "score": ts[2], "thinking": trow.get("thinking"),
-                         "how": policy["models"].get(tkey, {}).get("switch", "Lemonade load"),
+                         "how": policy["models"].get(tkey, {}).get("switch") or (
+                             "Lemonade load" if tkey.startswith("lemonade-") else "no known command"),
                          "cost_s": switch_cost_s(tkey, state.get("server"), policy),
                          "checks": preflight(tkey, policy), "who": "you (v1 never switches)"}
         res["notes"].append(policy.get("batch_rule", ""))
@@ -1708,6 +1727,13 @@ def main(argv=None):
         print(json.dumps(st) if a.json else
               f"{st['model_id'] or 'nothing loaded'} ({st['server'] or '-'}), lab key {st['lab_key'] or '-'}; "
               f"busy {st['busy']}; {st['detail']}; {VERSION_TEXT}")
+        if not a.json:
+            try:
+                missing = unplaced_text(unplaced(load_lab(), load_json(POLICY)))
+            except ValueError as e:         # a damaged scores file: say so, status itself still answers
+                missing = str(e)
+            if missing:
+                print(missing)
         return 0
     if a.cmd == "table":
         lab, policy = load_lab(), load_json(POLICY)
@@ -1717,6 +1743,8 @@ def main(argv=None):
                 continue
             c = candidates(lab, policy, task, a.context)
             print(f"{task:9} " + "; ".join(f"{k} {s[2]}" for k, (_r, s) in c[:5]))
+        if missing := unplaced_text(unplaced(lab, policy)):
+            print(missing)
         return 0
 
     if a.cmd == "hint":

@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.13.6 (2026-12-28)
+
+### Fixed
+- **Jobs no longer wait beside a good model the queue didn't recognise.** NemoChonk had test scores but was missing from
+  `policy.json`, so reasoning and code jobs waited while it was loaded and free. It is listed now, and so are HY4, Ling
+  3.2, Muse 1.5 and Inkling 2. HY4 gets no picture jobs, because a picture can hang it, and Ling is parked.
+- **Advice no longer suggests switching to a test setup nobody can load by name** while a listed model is about as good.
+
+### Added
+- **A warning when a tested model is missing from the list.** The queue page, `model_router.py status` and
+  `model_router.py table` name it, so the next new model doesn't leave jobs waiting unnoticed.
+
+### Changed
+- **The README's badges follow one order**, and the checks badge shows the real result.
+
 ## 0.13.5 (2026-12-24)
 
 ### Changed
