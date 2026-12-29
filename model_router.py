@@ -156,6 +156,17 @@ def model_key(row):
     return row.get("prefix") or row["id"]
 
 
+def placed(row, policy):
+    """policy.json's entry for a score row, by its key or its id, else {}."""
+    return policy["models"].get(model_key(row)) or policy["models"].get(row.get("id")) or {}
+
+
+def kept_from(pm, task):
+    """Whether policy.json's entry says this model must never get this kind of job, whatever it scored (not_for)."""
+    no = pm.get("not_for")
+    return isinstance(no, list) and task in no
+
+
 def is_denied(row, policy):
     """Denied Strata models (Swift, Coder, SC117). Matched on Strata rows only, by key or model-name start,
     so Lemonade's unrelated qwen2.5-coder is not caught by 'coder'."""
@@ -172,7 +183,7 @@ def thinking_on(row):
 
 def tested_ctx_k(row, policy):
     """Context a model may be trusted to: the memory test's context, capped by any hard limit in policy."""
-    pm = policy["models"].get(model_key(row)) or policy["models"].get(row["id"]) or {}
+    pm = placed(row, policy)
     vals = [v for v in (row.get("memory_ctx_k"), pm.get("max_ctx_k")) if v]
     return min(vals) if vals else None
 
@@ -231,8 +242,8 @@ def candidates(lab, policy, task, context=None, all_rows=False):
     """Best row per model for this task, filtered by denylist, skip flags and context. Sorted best first."""
     best = {}
     for row in lab["rows"]:
-        pm = policy["models"].get(model_key(row)) or policy["models"].get(row["id"]) or {}
-        if pm.get("skip") or task in (pm.get("not_for") or ()) or is_denied(row, policy):
+        pm = placed(row, policy)
+        if pm.get("skip") or kept_from(pm, task) or is_denied(row, policy):
             continue
         if context:
             ck = tested_ctx_k(row, policy)
@@ -247,7 +258,7 @@ def candidates(lab, policy, task, context=None, all_rows=False):
             continue
         k = model_key(row)
         if all_rows:
-            best[(k, row["id"])] = (row, s)
+            best[(k, row.get("id"))] = (row, s)
             continue
         prev = best.get(k)
         # Prefer the higher score; on a tie, thinking off (faster).
@@ -356,10 +367,18 @@ def ollama_loaded(timeout=3):
         models = _get(url + "/api/ps", timeout).get("models") or []
         names = [m.get("name") or m.get("model") for m in models]
     except Exception:
-        _ollama_ps.update(at=time.monotonic(), url=url, models=[])       # silent: not asked again for every job either
+        _ollama_ps.update(at=time.monotonic(), url=url, models=[], ok=False)       # silent: not asked again for every job either
         return None
-    _ollama_ps.update(at=time.monotonic(), url=url, models=models)
+    _ollama_ps.update(at=time.monotonic(), url=url, models=models, ok=True)
     return names
+
+
+def ollama_loaded_recent(timeout=2):
+    """ollama_loaded, but from the last answer when that is under 10 s old, a silent box included: for callers that ask
+    once per job, so many waiting jobs never mean many calls to a box that may be off."""
+    if _ollama_ps["url"] == OLLAMA and time.monotonic() - _ollama_ps["at"] < 10 and "ok" in _ollama_ps:
+        return [m.get("name") or m.get("model") for m in _ollama_ps["models"]] if _ollama_ps["ok"] else None
+    return ollama_loaded(timeout)
 
 
 _ollama_tags = {"at": 0.0, "url": None, "names": None}

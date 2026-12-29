@@ -199,6 +199,15 @@ class Router(unittest.TestCase):
                 self.assertEqual(mr.main([cmd]), 0)
             self.assertIn("not in policy.json", out.getvalue())
 
+    def test_a_row_without_an_id_does_not_break_status_or_table(self):
+        lab = {"rows": [{"prefix": "newone", "runtime": "Strata", "thinking": "off", "humaneval": 150}]}
+        self.assertEqual(mr.unplaced(lab, POLICY), ["newone"])
+
+    def test_a_damaged_not_for_is_ignored(self):
+        for bad in ("vision", 5, None):
+            self.assertFalse(mr.kept_from({"not_for": bad}, "vision"))
+        self.assertTrue(mr.kept_from({"not_for": ["vision"]}, "vision"))
+
     def test_not_for_keeps_a_kind_of_job_away_whatever_the_score(self):
         lab = {"rows": [row("hy4sq64-think", "hy4sq64", humaneval=150, vision=16),
                         row("ling32sq96-think", "ling32sq96", vision=16)]}

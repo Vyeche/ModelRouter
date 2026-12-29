@@ -1022,6 +1022,13 @@ def strata_fallback(task, ctx, fits, policy, lab=None):
     return {k: mr.thinking_on(r) for k, r, sc in strata}, gain
 
 
+def restore_command(key, policy):
+    """The command that brings this Strata model back after a Lemonade turn, or "" when a turn must leave it alone:
+    none is known, or policy.json says no_turn (one so slow to load that a turn isn't worth it)."""
+    pm = policy["models"].get(key) or {}
+    return "" if pm.get("no_turn") else pm.get("switch") or ""
+
+
 def turn_settings(policy):
     t = dict(TURN_DEFAULTS)
     t.update({k: v for k, v in (policy.get("lemonade_turn") or {}).items() if not k.startswith("_")})
@@ -1148,6 +1155,8 @@ def runnable_here(job, state, policy, fallback=False):  # noqa: D401
         return None
     if mr.loaded_key(model_id, policy) in (job.get("local_off") or ()):
         return None                        # switched off for this job type on the Settings page
+    if mr.kept_from(policy["models"].get(mr.loaded_key(model_id, policy)) or {}, job.get("task")):
+        return None                        # never this kind of job there, however it was asked for (policy not_for)
     if job.get("tools") and server != "strata":
         return None                        # tools jobs run on Strata only
     fits = job.get("fits")
@@ -1351,7 +1360,7 @@ def _nowhere_to_run(job, provs, qs, policy, cloud):
     if cloud or provider_could_take(job, provs, qs["spare"]) or job.get("fits") or job.get("fits") is None:
         return None
     loose, here = bool(job.get("no_scores")), {}
-    own = not loose and own_ollama_now(job, policy, qs)
+    own = not loose and own_ollama_now(job, policy, qs) is not None
     if own and qs["spare"]:
         return None
     if loose and os.environ.get("MODEL_ROUTER_HUB", "").strip().lower() == "on":
@@ -1688,30 +1697,44 @@ def runnable_on_ollama(job, loaded, policy, fallback=False):
     return None
 
 
-def own_ollama(job, loaded, policy, lab=None):
-    """(model name) when this Ollama is somebody's own: the scores file covers no model policy.json places on an
-    Ollama box, so nothing says which jobs suit it (#214). Its loaded model then takes what an added server would:
-    text jobs for chat, code or no clear task, never with thinking, and only if the job fits its context. Else None,
-    also when a job names a model, or its local models are switched off. Never a load or a swap."""
-    if not loaded or job.get("think") or job.get("helpers_off") or job.get("override") or job.get("local_all_off") \
-            or any_model(job) or not provider_job_ok(job):
-        return None
+def own_ollama_job(job):
+    """Whether somebody's own, unscored Ollama may take this job: what an added server would (chat, code or no clear
+    task, text only), never with thinking, a job that names a model, or one whose local models are switched off."""
+    return not (job.get("think") or job.get("helpers_off") or job.get("override") or job.get("local_all_off")
+                or any_model(job) or not provider_job_ok(job))
+
+
+def ollama_unscored(policy, lab=None):
+    """Whether the scores file covers no model policy.json places on an Ollama box: then nothing says which jobs suit
+    the one there, and it is treated as somebody's own (#214). A file that can't be read isn't "none"."""
     try:
         rows = (mr.load_lab() if lab is None else lab).get("rows") or []
     except (OSError, ValueError):
-        return None                       # a scores file that can't be read isn't "none": keep to the strict rules
-    if any((policy["models"].get(mr.model_key(r)) or {}).get("server") == "ollama" for r in rows):
+        return False
+    return not any(mr.placed(r, policy).get("server") == "ollama" for r in rows)
+
+
+def own_ollama(job, loaded, policy, lab=None):
+    """(model name) for a job somebody's own, unscored Ollama may take with a model it has loaded and the job fits,
+    else None. Never a load or a swap, and never an embedding model, which can't answer."""
+    name = next((n for n in loaded or [] if n and "embed" not in n.lower()), None)
+    if not name or not own_ollama_job(job) or not ollama_unscored(policy, lab):
         return None
-    room = mr.ollama_ctx(loaded[0])
-    return loaded[0] if not room or job_needs(job) <= room else None
+    room = mr.ollama_ctx(name)
+    return name if not room or job_needs(job) <= room else None
 
 
 def own_ollama_now(job, policy, qs=None):
-    """own_ollama for a job being sent or waiting: asks the box, unless it is off or this is the hub."""
-    o = ollama_settings(policy, qs)
-    if not o["enabled"] or o["paused"] or os.environ.get("MODEL_ROUTER_HUB", "").strip().lower() == "on":
+    """own_ollama for a job being sent or waiting: the model's name, "" when the box answers but has nothing loaded
+    (the job can wait for it), else None. What costs nothing is checked first, and the box is asked at most every 10 s
+    however many jobs wait. Never on the hub."""
+    if not own_ollama_job(job) or os.environ.get("MODEL_ROUTER_HUB", "").strip().lower() == "on":
         return None
-    return own_ollama(job, mr.ollama_loaded(timeout=2), policy)
+    o = ollama_settings(policy, qs)
+    if not o["enabled"] or o["paused"] or not ollama_unscored(policy):
+        return None
+    loaded = mr.ollama_loaded_recent()
+    return "" if loaded == [] else own_ollama(job, loaded, policy)
 
 
 def ollama_load_on(qs=None):
@@ -2308,8 +2331,8 @@ def waiting_for(job, policy, qs=None, short=False, provs=None):
         what = "any loaded model"
     elif not fits:
         what = ("every local model that fits is switched off on the Settings page" if job.get("local_all_off")
-                else "the model your Ollama has loaded" if qs.get("spare") and own_ollama_now(job, policy, qs)
-                else "nothing local fits")
+                else {None: "nothing local fits", "": "a model to be loaded on your Ollama"}.get(
+                    own_ollama_now(job, policy, qs) if qs.get("spare") else None, "the model your Ollama has loaded"))
     else:
         # Lemonade only runs when Strata has no model (one model on the machine at a time), so say so
         srv = lambda k: policy["models"].get(k, {}).get("server") or ("lemonade" if k.startswith("lemonade-") else "strata")
@@ -3683,7 +3706,7 @@ def dispatch(pc=None):
                 hold = (turns and state.get("server") == "strata" and not job.get("lemonade_skipped") and waited < t["collect_s"]
                         and now - (last.get("ended") or 0) >= t["min_gap_s"])
                 name = runnable_on_ollama(job, nas_loaded, policy, fallback=not hold)
-                if not name and (not job.get("fits") or waited >= PROVIDER_AFTER_S):
+                if not name and (job.get("fits") == {} or waited >= PROVIDER_AFTER_S):
                     name = own_ollama(job, nas_loaded, policy)      # someone's own Ollama: as an added server
                 if not name and loads:       # Ollama loading is on: the box may load a model it has on its disk
                     name = ollama_load_pick(job, nas_loaded, mr.ollama_installed(), policy)
@@ -5384,6 +5407,8 @@ def _model_change(job, model, allow_cloud, policy, by):
             raise ValueError("code reviews never run on a local model")
         if job.get("tools") and srv != "strata":
             raise ValueError("a tools job runs on Strata only")
+        if mr.kept_from(policy["models"].get(model) or {}, job.get("task")):
+            raise ValueError(f"{model} never gets {job['task']} jobs (policy.json, not_for): choose another model")
         think = bool((auto or {}).get(model)) if isinstance(auto, dict) else False
         ch.update(fits={model: think}, override={"model": model, "where": srv, "by": by}, cloud_first=None)
     elif model.startswith(PROVIDER_PREFIX) and "/" in model:
@@ -5610,7 +5635,7 @@ def lemonade_plan(jobs, state, policy, now=None, idle_for=0, last=None, batch_mi
     if state.get("server") != "strata":
         return None
     lk = mr.loaded_key(state.get("model_id"), policy)
-    restore = (policy["models"].get(lk) or {}).get("switch") or ""
+    restore = restore_command(lk, policy)
     if not restore.startswith("strata-model "):
         return None                               # can't bring this model back by command: leave it alone
     if now - ((last_turn() if last is None else last).get("ended") or 0) < t["min_gap_s"]:   # last: the PC's report
@@ -5876,7 +5901,7 @@ def lemonade_turn(key, wait=True):
             # Re-read now: the gate wait may have been long, and someone may have switched Strata meanwhile.
             st = mr.live_state(timeout=5)
             lk = mr.loaded_key(st.get("model_id"), policy) if st.get("server") == "strata" else None
-            restore = (policy["models"].get(lk) or {}).get("switch") or ""
+            restore = restore_command(lk, policy)
             # Planned for a PC with nothing loaded (#255), and still so now that the gate is ours: nothing to put back.
             planned_plain = (os.environ.get("MR_TURN_WHY") or "").startswith(NO_STRATA_WHY)
             plain = planned_plain and st.get("server") is None
