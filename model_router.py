@@ -148,7 +148,17 @@ def load_lab():
     if not isinstance(lab, dict) or not isinstance(lab.get("rows"), list) \
             or not all(isinstance(r, dict) and (r.get("prefix") or r.get("id")) for r in lab["rows"]):
         raise LabFileError(f"the model scores file holds no list of scored models: {LAB}")
+    for r in lab["rows"]:       # one wrong value would stop every job with a message about types, not about the file
+        bad = next((k for k in LAB_NUMBERS if r.get(k) is not None and (isinstance(r[k], bool) or not isinstance(r[k], (int, float)))),
+                   next((k for k in ("prefix", "id") if r.get(k) is not None and not isinstance(r[k], str)), None))
+        if bad:
+            raise LabFileError(f"the model scores file has a value of the wrong kind: {bad} is {r[bad]!r} for "
+                               f"{r.get('id') or r.get('prefix')} in {LAB}")
     return lab
+
+
+LAB_NUMBERS = ("humaneval", "humaneval_of", "reasoning_expert", "reasoning_expert_of", "memory", "memory_of", "memory_ctx_k",
+               "vision", "vision_of", "write_short")
 
 
 def model_key(row):
@@ -557,7 +567,9 @@ def named_advice(want, task, context, lab, policy, state, here=True):
            "loaded_profile": model_profile(lk, lab, policy) if lk and lk != want else None, "say": []}
     say = res["say"]
     if not ws:
-        say.append(f"{want} has no usable {task} score" + (f" at {context} tokens" if context else "") + ": the queue would refuse it for this job.")
+        say.append(f"{want} has no usable {task} score" + (f" at {context} tokens" if context else "") + ": nothing says how well it does this job. "
+                   + ("It is too long for that model, so the queue refuses it." if context and pm.get("max_ctx_k") and context > pm["max_ctx_k"] * 1000
+                      else "Named, the queue still sends it there."))
     better = bool(ws and ls and not good_enough(task, ws[0], ls[0], policy))     # the loaded one is clearly behind it
     if not here:
         res["now"] = None
@@ -590,7 +602,7 @@ def named_advice(want, task, context, lab, policy, state, here=True):
                        + ("The switch is worth asking for." if better else "The loaded one is good enough: send the job without a model."))
     else:
         res["now"] = None
-        say.append(f"{want} is on the Ollama box: named, the job runs only while the box has that model loaded (the queue never loads one there).")
+        say.append(f"{want} is on the Ollama box: named, the job runs only while the box has that model loaded (the queue loads one there only with Ollama loading on).")
     say.append("A named job stops waiting after 12 hours.")
     return res
 

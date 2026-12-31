@@ -52,6 +52,7 @@ import argparse
 import base64
 import contextlib
 import fcntl
+import http.client
 import importlib.machinery
 import importlib.util
 import json
@@ -1148,6 +1149,12 @@ def here_could(job, policy):
     return any_model(job) and _nowhere_to_run(job, _all_providers(), queue_settings(), policy, False) is None
 
 
+def too_long_for(key, job, policy):
+    """Whether this job's text is longer than the most policy.json lets this model take (max_ctx_k). Unknown: no."""
+    room = (policy["models"].get(key) or {}).get("max_ctx_k")
+    return bool(room) and (job.get("context") or 0) > room * 1000
+
+
 def runnable_here(job, state, policy, fallback=False):  # noqa: D401
     """Which local server can run this job now: ('strata'|'lemonade', model_id, think) or None."""
     server, model_id = state.get("server"), state.get("model_id")
@@ -1160,7 +1167,9 @@ def runnable_here(job, state, policy, fallback=False):  # noqa: D401
     if job.get("tools") and server != "strata":
         return None                        # tools jobs run on Strata only
     fits = job.get("fits")
-    if fits is None or any_model(job):      # task unclear, or no scores to choose by: any loaded model
+    if fits is None or any_model(job):      # task unclear, or no scores to choose by: any loaded model it fits in
+        if too_long_for(mr.loaded_key(model_id, policy), job, policy):
+            return None
         return server, model_id, bool(job.get("think"))
     key = mr.loaded_key(model_id, policy)
     fallback = fallback and not named_cloud(job) and not named_local(job)
@@ -1397,8 +1406,12 @@ def queue_settings():
     try:
         with open(_settings_path()) as f:
             saved = json.load(f)
-    except (OSError, ValueError):
+    except FileNotFoundError:
         saved = {}
+    except (OSError, ValueError):
+        saved = None
+    if not isinstance(saved, dict):
+        saved = {"local_only": True}       # a damaged file can't say Local only was off: keep everything here
     return _settings_from(saved)
 
 
@@ -1692,7 +1705,12 @@ def runnable_on_ollama(job, loaded, policy, fallback=False):
         key = mr.loaded_key(name, policy)
         if not key or policy["models"].get(key, {}).get("server") != "ollama" or key in (job.get("local_off") or ()):
             continue
-        if fits is None or key in fits or (fallback and (key in (job.get("fallback") or {}) or job.get("guessed_chat"))):
+        if fits is None:                         # no clear task, so nothing checked its size against this model yet
+            room = mr.ollama_ctx(name)
+            if room and job_needs(job) > room:
+                continue
+            return name
+        if key in fits or (fallback and (key in (job.get("fallback") or {}) or job.get("guessed_chat"))):
             return name
     return None
 
@@ -2326,7 +2344,8 @@ def waiting_for(job, policy, qs=None, short=False, provs=None):
     if job.get("tools"):
         what = "Strata (any model: tools jobs run only there)"
     elif fits is None:
-        what = "any loaded model"
+        ctx = job.get("context") or 0
+        what = "any loaded model" + (f" with room for about {round(ctx / 1000)}K tokens" if ctx >= 8000 else "")
     elif any_model(job):
         what = "any loaded model"
     elif not fits:
@@ -2355,7 +2374,7 @@ def waiting_for(job, policy, qs=None, short=False, provs=None):
     elif not qs["pc"]:
         what += " (this PC is turned off in the queue's settings)"
     what += provider_wait_text(job, provs, qs.get("spare"))
-    if job.get("cloud_ok") and not job.get("images"):
+    if job.get("cloud_ok") and not job.get("images") and not job.get("cloud_given_up"):
         what += ("; no cloud model is set up (config.json \"cloud\")" if not cloud_models(job.get("task"), policy, qs, job)
                  else ("; the cloud next" if not qs["cloud_after"] else f"; the cloud after {qs['cloud_after'] // 60} min"
                        + (f", or sooner once {qs['cloud_spill']} jobs are ahead of it for this PC" if qs["cloud_spill"] else ""))
@@ -2749,7 +2768,7 @@ def submit_split(prompt, who, think, yesno, files, images, max_tokens, cloud_ok,
     if tools or yesno or model or images or image_copies or combine or continue_from:
         raise ValueError("split doesn't go with tools, yesno, images, a named model, combine or continue_from: it cuts "
                          "text into parts, and any free model may take each one")
-    if task == "review":
+    if task == "review" or not task and mr.classify(str(prompt or ""))[0] == "review":
         raise ValueError("a code review isn't split: it needs the whole change at once")
     n = None
     if split is not True:
@@ -3744,7 +3763,7 @@ def dispatch(pc=None):
                     wanted = rules.hold_rule(rs, rules.job_ctx(job, dict(sit, server=here[0])))
                     if wanted:               # ...or wants it to wait a little before anything runs it
                         hold_until[job["id"]] = now + int((wanted.get("then") or {}).get("hold_s") or 0)
-                        rules.note_hit(wanted, now)
+                        rules.note_hit(wanted, now, job["id"])
                         continue
                 if here and not same_as_draft(job, here[0], here[1], now):
                     local = pc.start(job["id"], here[0], here[1], here[2])
@@ -3754,7 +3773,7 @@ def dispatch(pc=None):
                 continue
             if not past and to_provider():
                 continue
-            if job.get("cloud_ok") and not named_local(job) and not job.get("images") and not job.get("tools") and not job.get("cloud_given_up") \
+            if job.get("cloud_ok") and not named_local(job) and not job.get("images") and not job.get("tools") and not job.get("tool_groups") and not job.get("cloud_given_up") \
                     and cloud_busy < cloud_cap(qs) and (cloud_room is None or cloud_room > 0) \
                     and job.get("cloud_not_before", 0) <= now and (
                     (job.get("fits") == {} and not could_stay(job)) or job.get("local_all_off") or now - job.get("created", now) >= qs["cloud_after"]
@@ -4285,9 +4304,9 @@ def run_ollama(job, model_id):
         if e.code == 400:               # e.g. a model that refuses the thinking field: answer without it next time
             raise RuntimeError(f"the Ollama box answered HTTP 400: {e.read()[:200]!r}") from None
         raise Retry(f"the Ollama box answered HTTP {e.code}") from None
-    except (urllib.error.URLError, TimeoutError) as e:
+    except (urllib.error.URLError, TimeoutError, ConnectionError, http.client.HTTPException) as e:
         raise Retry(f"the Ollama box is not answering ({getattr(e, 'reason', e)})") from None
-    return _cut(out, clean((out.get("choices") or [{}])[0].get("message", {}).get("content"))), model_id
+    return _cut(out, clean(_content(out, "the Ollama box"))), model_id
 
 
 def run_provider(job, pid, model):
@@ -4399,9 +4418,22 @@ def _ask_lemonade(job, model_id, think, text, content, timeout):
         if e.code == 503:
             raise Retry("the Lemonade guard refused (Strata has a model)") from None
         raise RuntimeError(f"Lemonade answered HTTP {e.code}") from None
-    except (urllib.error.URLError, TimeoutError) as e:
+    except (urllib.error.URLError, TimeoutError, ConnectionError, http.client.HTTPException) as e:
         raise Retry(f"Lemonade is not answering ({getattr(e, 'reason', e)})") from None
-    return _cut(out, clean((out.get("choices") or [{}])[0].get("message", {}).get("content")))
+    return _cut(out, clean(_content(out, "Lemonade")))
+
+
+def _content(out, who):
+    """The answer's text in an OpenAI-style reply, or None. An error sent with HTTP 200 is said as the server's own."""
+    if not isinstance(out, dict):
+        raise RuntimeError(f"{who} sent a reply that isn't an answer")
+    if out.get("error"):
+        e = out["error"]
+        raise RuntimeError(f"{who} answered with an error: {str(e.get('message') if isinstance(e, dict) else e)[:200]}")
+    choices = out.get("choices")
+    first = choices[0] if isinstance(choices, list) and choices and isinstance(choices[0], dict) else {}
+    text = (first.get("message") if isinstance(first.get("message"), dict) else {}).get("content")
+    return text if isinstance(text, str) else None
 
 
 MAYBE_CUT_NOTE = ("this answer may be cut off: it is about as long as max_tokens allows and stops mid-sentence "
@@ -5070,6 +5102,16 @@ def _unpin(job):
     return {"override": None} if (job.get("override") or {}).get("where") == "provider" else {}
 
 
+def cloud_could(job):
+    """Whether the cloud can really take this job when a local model gave nothing whole back. Handed over when it
+    can't, a job would fit no lane at all and wait until it expired: so it keeps its cut answer, or fails, instead."""
+    qs = queue_settings()
+    if not job.get("cloud_ok") or job.get("tools") or job.get("tool_groups") or job.get("images") \
+            or job.get("task") == "review" or job.get("cloud_given_up") or named_local(job) or not cloud_cap(qs):
+        return False
+    return _GIVEN is not None or bool(cloud_models(job.get("task"), _policy(), qs, job))   # given: the hub knows its cloud
+
+
 def _to_cloud(job):
     """For a job handed on to the cloud: only the cloud takes it from now on. no_scores, guessed_chat and fallback would
     each let a loaded model take it again, and provider_skipped keeps it off added servers."""
@@ -5095,6 +5137,8 @@ def _run(job_id, where, model_id, think, inside_turn=None):
             job = dict(job, prompt=join_prompt(job), max_tokens=job.get("max_tokens") or join_tokens(job))
         if job.get("tools") and where != "strata":
             raise RuntimeError("a tools job reached a server other than Strata")      # never: routing prevents it
+        if job.get("tool_groups") and where == "nvidia":
+            raise RuntimeError("a job in a chain that used tools reached the cloud")  # never: routing prevents it
         if where == "strata" and job.get("tools"):
             answer, used = run_tools(job, model_id, think)
         elif where == "strata":
@@ -5111,8 +5155,7 @@ def _run(job_id, where, model_id, think, inside_turn=None):
             raise RuntimeError(f"unknown lane {where!r}")
         if not answer:
             raise RuntimeError(EMPTY)
-        if isinstance(answer, Cut) and where != "nvidia" and asked.get("cloud_ok") and not asked.get("tools") \
-                and not asked.get("images") and asked.get("task") != "review" and not queue_settings().get("local_only"):
+        if isinstance(answer, Cut) and where != "nvidia" and cloud_could(asked):
             # Cut off locally and the cloud is allowed: let the cloud do it whole; keep this part meanwhile.
             update(job_id, status="waiting", pid=None, ran_on=None, not_before=0, **_to_cloud(asked), partial_answer=str(answer)[:20000],
                    last_retry=f"{where}/{model_id} ran out of room (cut off); handed to the cloud")
@@ -5190,8 +5233,7 @@ def _run(job_id, where, model_id, think, inside_turn=None):
             if back:
                 notify("failed", f"provider/{model_id}", f"job {job_id}: {str(e)[:200]}; it went back to the other local models")
             return 0
-        if (str(e) == EMPTY or back) and where != "nvidia" and asked.get("cloud_ok") and not asked.get("tools") \
-                and not asked.get("images") and asked.get("task") != "review" and not queue_settings().get("local_only"):
+        if (str(e) == EMPTY or back) and where != "nvidia" and cloud_could(asked):
             # The local model ran out of room (thinking took the budget): the cloud may take it, so hand it over.
             update(job_id, status="waiting", pid=None, ran_on=None, not_before=0, **_to_cloud(asked),
                    last_retry=f"{e}; handed to the cloud" if back else f"{where}/{model_id} gave an empty answer; handed to the cloud")
@@ -5409,6 +5451,9 @@ def _model_change(job, model, allow_cloud, policy, by):
             raise ValueError("a tools job runs on Strata only")
         if mr.kept_from(policy["models"].get(model) or {}, job.get("task")):
             raise ValueError(f"{model} never gets {job['task']} jobs (policy.json, not_for): choose another model")
+        if too_long_for(model, job, policy):
+            raise ValueError(f"{model} takes at most {policy['models'][model]['max_ctx_k']}K tokens and this job is about "
+                             f"{round((job.get('context') or 0) / 1000)}K: choose another model")
         think = bool((auto or {}).get(model)) if isinstance(auto, dict) else False
         ch.update(fits={model: think}, override={"model": model, "where": srv, "by": by}, cloud_first=None)
     elif model.startswith(PROVIDER_PREFIX) and "/" in model:
@@ -5429,8 +5474,8 @@ def _model_change(job, model, allow_cloud, policy, by):
         ch.update(fits={}, override={"model": model, "where": "provider", "provider": pid, "by": by},
                   cloud_first=None, provider_not_before=0, provider_skipped=False)
     elif model in known_cloud_models(policy):
-        if job.get("tools"):
-            raise ValueError("a tools job never goes to the cloud")
+        if job.get("tools") or job.get("tool_groups"):
+            raise ValueError("a tools job, and any job in a chain that used tools, never goes to the cloud")
         if job.get("images"):
             raise ValueError("images never go to the cloud")
         if not job.get("cloud_ok"):
@@ -5955,6 +6000,8 @@ def lemonade_turn(key, wait=True):
                             break
                         j = nxt[0]
                         tried.add(j["id"])
+                        if load(j["id"]).get("status") != "waiting":
+                            continue                       # cancelled, or another server took it, since the list was read
                         update(j["id"], status="running", pid=os.getpid(), in_turn=True, started=now,
                                ran_on={"server": "lemonade", "model": load_name})
                         _run(j["id"], "lemonade", load_name,
@@ -6134,7 +6181,7 @@ def main(argv=None):
     s.add_argument("--file", action="append", default=[])
     s.add_argument("--image", action="append", default=[])
     s.add_argument("--max-tokens", type=int)
-    s.add_argument("--cloud-ok", action="store_true", help="NVIDIA may take it (the prompt and files leave this PC)")
+    s.add_argument("--cloud-ok", action="store_true", help="a cloud model may take it (the prompt and files leave this PC)")
     s.add_argument("--desc", help="one line: what this job is for (shown in the queue and dashboard)")
     s.add_argument("--continue-from", metavar="ID", help="carry on from this job: its handoff note and answer go first")
     s.add_argument("--task", choices=TASKS_YOU_CAN_NAME, help="what kind of job this is, when the guess would be wrong "

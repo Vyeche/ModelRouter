@@ -17,7 +17,9 @@ person their rules, not the queue. The queue (batch_queue) and the page (dashboa
 
 Standard library only.
 """
+import contextlib
 import copy
+import fcntl
 import json
 import os
 import re
@@ -121,6 +123,16 @@ def load(where):
     return out
 
 
+@contextlib.contextmanager
+def locked(where):
+    """Hold this around a load, a change and a save: the page and the queue both write the file."""
+    path = rules_path(where)
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    with open(path + ".lock", "a") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        yield
+
+
 def save(where, rules):
     """Write every rule to the file, and return what was written. Raises OSError when it can't be written: a
     rule that looks saved but isn't is worse than an error on the page."""
@@ -133,9 +145,11 @@ def save(where, rules):
     folder = os.path.dirname(path)
     if folder:
         os.makedirs(folder, exist_ok=True)
-    with open(path, "w", encoding="utf-8") as f:
+    tmp = f"{path}.{os.getpid()}.tmp"                 # whole or not at all: a half-written file reads as the shipped rules
+    with open(tmp, "w", encoding="utf-8") as f:
         json.dump(out, f, indent=1)
         f.write("\n")
+    os.replace(tmp, path)
     _cache["path"] = _cache["mtime"] = None           # what's on disk changed: read it again next time
     return out
 
@@ -144,6 +158,8 @@ def save(where, rules):
 
 _cache = {"path": None, "mtime": None, "rules": []}
 _dirty = set()                # ids whose hits changed since the last flush
+_stopped = {}                 # (rule, job or "turn") -> when it was last found stopped
+STOPPED_S = 600               # stopped again within this: still the same stop
 
 
 def cached(where):
@@ -158,9 +174,18 @@ def cached(where):
     return _cache["rules"]
 
 
-def note_hit(rule, now=None):
-    """Mark that this rule stopped something, so the page can show what the rules have done."""
+def note_hit(rule, now=None, what=None):
+    """Mark that this rule stopped something, so the page can show what the rules have done. what: the job, or
+    "turn". The queue asks again every few seconds, so one that stays stopped counts once, not once a look."""
     if isinstance(rule, dict):
+        if what is not None:
+            at, key = now or time.time(), (rule.get("id"), what)
+            before, _stopped[key] = _stopped.get(key), at
+            if len(_stopped) > 2000:
+                for k in sorted(_stopped, key=_stopped.get)[:1000]:
+                    del _stopped[k]
+            if before is not None and 0 <= at - before < STOPPED_S:
+                return rule
         rule["hits"] = int(rule.get("hits") or 0) + 1
         rule["last"] = now or time.time()
         if isinstance(rule.get("id"), str):
@@ -176,15 +201,16 @@ def flush(where):
     ids = set(_dirty)
     _dirty.clear()
     live = {r.get("id"): r for r in _cache["rules"] if isinstance(r, dict)}
-    saved = load(where)
-    changed = False
-    for r in saved:
-        m = live.get(r.get("id"))
-        if m and m.get("hits") != r.get("hits"):
-            r["hits"], r["last"] = m.get("hits"), m.get("last")
-            changed = True
-    if changed:
-        save(where, saved)
+    with locked(where):
+        saved = load(where)
+        changed = False
+        for r in saved:
+            m = live.get(r.get("id"))
+            if m and m.get("hits") != r.get("hits"):
+                r["hits"], r["last"] = m.get("hits"), m.get("last")
+                changed = True
+        if changed:
+            save(where, saved)
     return changed
 
 
@@ -207,11 +233,12 @@ def job_ctx(job, ctx):
     out = dict(ctx or {})
     if not isinstance(job, dict):
         return out
+    out["job"] = job.get("id")
     out["task"] = job.get("task")
     out["cloud_ok"] = bool(job.get("cloud_ok")) if "cloud_ok" in job else None
     out["images"] = bool(job.get("images")) if job.get("images") is not None else None
     out["tools"] = bool(job.get("tools")) if "tools" in job else None
-    tokens = job.get("ctx_tokens") or job.get("ctx")
+    tokens = job.get("context")
     out["ctx_k"] = _int(tokens) // 1000 if _int(tokens) is not None else None
     return out
 
@@ -284,7 +311,8 @@ def blocks_turn(rules, ctx):
         if not (isinstance(r, dict) and r.get("on")) or not matches(r, ctx):
             continue
         then = r.get("then") if isinstance(r.get("then"), dict) else {}
-        if then.get("no_turn") is True or "lemonade" in (then.get("deny_server") or []):
+        denied = then.get("deny_server")
+        if then.get("no_turn") is True or (isinstance(denied, list) and "lemonade" in denied):
             return r
     return None
 
@@ -292,13 +320,13 @@ def blocks_turn(rules, ctx):
 def blocked_by(rules, ctx, now=None):
     """blocks_server, and it marks the rule so the page can say which one stopped this job."""
     r = blocks_server(rules, ctx)
-    return note_hit(r, now) if r else None
+    return note_hit(r, now, ctx.get("job")) if r else None
 
 
 def blocked_turn(rules, ctx, now=None):
     """blocks_turn, and it marks the rule so the page can say which one stopped the turn."""
     r = blocks_turn(rules, ctx)
-    return note_hit(r, now) if r else None
+    return note_hit(r, now, "turn") if r else None
 
 
 def hold_rule(rules, ctx):
@@ -393,7 +421,7 @@ _WHEN_WORDS = {
     "waiting_at_least": lambda v: f"at least {v} jobs are waiting",
     "strata_idle_at_least_s": lambda v: f"Strata has had no work for {v} seconds or more",
     "ctx_at_least_k": lambda v: f"the job is {v} thousand tokens or bigger",
-    "hour_between": lambda v: f"the hour is between {_hour(v[0])} and {_hour(v[1])}",
+    "hour_between": lambda v: f"the hour is between {_hour(v[0])} and {int(v[1]):02d}:59",
 }
 _THEN_WORDS = {
     "deny_server": lambda v: "keep " + _say(v, HUMAN_SERVER) + " from taking the job",
@@ -419,7 +447,7 @@ def _say(values, words):
 
 
 def _hour(h):
-    return f"{h:02d}:00"
+    return f"{int(h):02d}:00"
 
 
 def _check_when(key, value):

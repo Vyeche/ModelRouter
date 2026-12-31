@@ -1115,7 +1115,8 @@ class BatchUnits(unittest.TestCase):
         ov = {"model": f"prov-{pid}/qwen-7b", "where": "provider", "provider": pid, "by": "its sender"}
         self.job(prompt="Write a long thing", task="code", cloud_ok=True, fits={}, override=ov,
                  ran_on={"server": "provider", "provider": pid, "name": "LM Studio", "model": "qwen-7b"})
-        bq._run("a" * 12, "provider", f"{pid}/qwen-7b", False)
+        with mock.patch.object(bq, "cloud_models", lambda *a, **k: ["nvidia/x"]):
+            bq._run("a" * 12, "provider", f"{pid}/qwen-7b", False)
         j = bq.load("a" * 12)
         self.assertEqual((j["status"], j["fits"], j["override"], j["provider_skipped"]), ("waiting", {}, None, True))
         self.assertIsNone(bq.provider_pick(j, prov.providers()))

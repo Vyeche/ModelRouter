@@ -93,7 +93,8 @@
         "nemochonk-ultra"
       ],
       "need_ram_gb": 46,
-      "max_ctx_k": 131,
+      "max_ctx_k": 123,
+      "_max_ctx_k": "Its 131,072 tokens hold the input, the thinking and the answer together; this leaves about 8,000 to answer.",
       "needs_mount": "StrataNVMe",
       "warn": "Needs about 46 GB of RAM: not beside a large VM."
     },
@@ -104,6 +105,8 @@
         "hy4-flash-sq-64"
       ],
       "need_ram_gb": 73,
+      "max_ctx_k": 118,
+      "_max_ctx_k": "Above roughly 124,800 tokens Strata cuts its reply to one word piece (seen 2026-12-31).",
       "needs_mount": "StrataNVMe",
       "no_turn": true,
       "not_for": ["vision"],

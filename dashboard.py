@@ -18,6 +18,7 @@ Actions: cancel, move a waiting job (run next, up, down) and run a finished job 
 Standard library only.
 """
 import argparse
+import bisect
 import collections
 import concurrent.futures
 import contextlib
@@ -398,6 +399,11 @@ def rules_action(body):
     if not isinstance(body, dict):
         raise ValueError("bad request")
     where = bq.jobs_dir()
+    with rules.locked(where):
+        return _rules_change(body, where)
+
+
+def _rules_change(body, where):
     rs = rules.load(where)
     act = body.get("action")
     if act == "on":
@@ -489,8 +495,8 @@ def provider_action(body):
             if a == "ollama":
                 mr.refresh_config()
                 _forget_ollama()
-        bq.notify("changed", name, (f"Address changed to {urllib.parse.urlsplit(url).netloc}" if url
-                                    else "Address back to the default") + " on the Settings page")
+            bq.notify("changed", name, (f"Address changed to {urllib.parse.urlsplit(url).netloc}" if url
+                                        else "Address back to the default") + " on the Settings page")
         return {"ok": True}
     raise ValueError("unknown action")
 
@@ -689,13 +695,14 @@ def _buckets(rs, now, span, since):
         start = (now // step + 1) * step - n * step
     else:   # calendar days on this PC's clock, so a bar labelled Dec 8 holds Dec 8's jobs
         lt = time.localtime(now)
-        start = time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday - (n - 1), 0, 0, 0, 0, 0, -1))
+        starts = [time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday - i, 0, 0, 0, 0, 0, -1)) for i in range(n - 1, -1, -1)]
+        start = starts[0]          # one by one: a day is 23 or 25 hours long when the clocks change
     rows = [[0, 0, 0, 0.0] for _ in range(n)]
     for r in rs:
         t = r.get("finished") or r.get("created")
         if not t or t < start:
             continue
-        i = min(n - 1, int((t - start) // step))
+        i = min(n - 1, int((t - start) // step)) if step == 3600 else bisect.bisect_right(starts, t) - 1
         st = r.get("status")
         if st == "done":
             rows[i][0] += 1
@@ -704,7 +711,10 @@ def _buckets(rs, now, span, since):
             rows[i][1] += 1
         elif st == "refused":
             rows[i][2] += 1
-    return {"step": step, "start": start, "rows": rows}
+    out = {"step": step, "start": start, "rows": rows}
+    if step != 3600:               # the dates themselves: a browser in another time zone would name the day before
+        out["days"] = [time.strftime("%Y-%m-%d", time.localtime(t)) for t in starts]
+    return out
 
 
 _nas = {"t": 0, "v": None}
@@ -1298,7 +1308,7 @@ def state():
     policy = bq._policy()            # with the cloud models from config.json
     hub = hub_machine()
     st = hub["state"] if hub else mr.live_state(timeout=2)      # the hub never reads the home server as if it were the PC
-    jobs = [bq._settle(j) for j in bq.all_jobs()]
+    jobs = bq.all_jobs() if bq.look_only() else [bq._settle(j) for j in bq.all_jobs()]     # looking changes nothing
     per_model = {}
     for j in jobs:
         if j.get("status") == "waiting" and j.get("fits"):
@@ -1420,6 +1430,7 @@ def state():
 
 class Handler(BaseHTTPRequestHandler):
     server_version = f"model-router-dashboard/{mr.VERSION_ID}"
+    timeout = 30        # a line that says nothing this long is closed; it held a thread for good, before any sign-in
 
     def log_message(self, format, *args):  # noqa: A002 (quiet: no access log)
         pass
@@ -1482,8 +1493,8 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/api/field-stats":
             try:
                 return self._send(200, json.dumps(bq.field_stats()))
-            except Exception as e:
-                return self._send(500, json.dumps({"error": f"{type(e).__name__}: {e}"}))
+            except Exception:              # anyone may ask this one, so the reason stays here
+                return self._send(500, '{"error": "the numbers could not be read"}')
         if not self._authed():
             if self.path.startswith("/api/"):
                 return self._send(401, '{"error": "sign in again"}')
@@ -1501,7 +1512,10 @@ class Handler(BaseHTTPRequestHandler):
         if not self._host_ok() or not self._origin_ok():
             return self._send(403, '{"error": "refused"}')
         if self.path == "/login":
-            n = max(0, min(int(self.headers.get("Content-Length") or 0), 2000))
+            try:
+                n = max(0, min(int(self.headers.get("Content-Length") or 0), 2000))
+            except ValueError:
+                return self._send(400, '{"error": "bad request"}')
             got = (parse_qs(self.rfile.read(n).decode("utf-8", "replace")).get("token") or [""])[0].strip()
             if got and hmac.compare_digest(got.encode(), self.server.token.encode()):
                 return self._redirect("/", f"{COOKIE}={self.server.token}; Path=/; Max-Age={30 * 86400}; "
@@ -3388,7 +3402,7 @@ function modelChoice(j) {
     waitNote,
     needCloud ? el("label", {class: "ov-cloud"}, el("input", {type: "checkbox", "data-k": "allow-cloud:" + j.id, checked: p.cloud ? "" : null,
         onchange: (ev) => { p.cloud = ev.target.checked; render(true); }}),
-      el("span", {}, el("b", {text: "Allow the cloud for this job. "}), "Its sender didn't; this sends the prompt and files off this PC.")) : null,
+      el("span", {}, el("b", {text: "Allow the cloud for this job. "}), "Its sender didn't; this sends the prompt and files off this PC, and for a follow-up the earlier job's answer too.")) : null,
     el("p", {class: "note", text: cur ? "Now set to " + cur + (j.status === "running" ? "; this try carries on, the next one uses it." : ".")
       : j.task === "review" ? "Reviews run only in the cloud." : j.tools_job ? "Tools jobs run on Strata only." : "Automatic: the lab's picks and the chains on the Settings page."}));
 }
@@ -3709,11 +3723,14 @@ function renderJobs(force) {
   const scrolls = {};
   for (const n of box.querySelectorAll("pre[data-k], .md[data-k]")) if (n.scrollTop) scrolls[n.dataset.k] = n.scrollTop;
   const focusKey = box.contains(document.activeElement) && document.activeElement.dataset ? document.activeElement.dataset.k : null;
-  if (!force && document.activeElement && document.activeElement.tagName === "SELECT" && box.contains(document.activeElement)) return;  // a list is open
+  if (!force && document.activeElement && document.activeElement.tagName === "SELECT" && !document.activeElement.dataset.changed && box.contains(document.activeElement)) return;  // a list may be open
   fillJobs(box);
   for (const [k, top] of Object.entries(scrolls)) { const n = box.querySelector('[data-k="' + CSS.escape(k) + '"]'); if (n) n.scrollTop = top; }
-  if (focusKey) { const n = box.querySelector('[data-k="' + CSS.escape(focusKey) + '"]'); if (n) n.focus({preventScroll: true}); }
+  if (focusKey) { const n = box.querySelector('[data-k="' + CSS.escape(focusKey) + '"]'); if (n) { n.focus({preventScroll: true}); if (n.tagName === "SELECT") n.dataset.changed = "1"; } }      // put back closed
 }
+// A list keeps the focus after a choice. Marked as changed it no longer holds up redraws; opening it again takes the mark off.
+document.addEventListener("change", (e) => { if (e.target.tagName === "SELECT") e.target.dataset.changed = "1"; }, true);
+for (const ev of ["pointerdown", "keydown"]) document.addEventListener(ev, (e) => { if (e.target.tagName === "SELECT") delete e.target.dataset.changed; }, true);
 function fillJobs(box) {
   box.replaceChildren();
   const list = data.jobs.filter(inTab);
@@ -4209,11 +4226,11 @@ function ruleRow(r) {
     el("p", {class: "side rule-hit", text: hit}),
     el("div", {class: "rule-act"},
       el("label", {class: "sw"},
-        el("input", {type: "checkbox", checked: r.on, "aria-label": "Switch for " + name,
+        el("input", {type: "checkbox", checked: r.on, "data-k": "rule-on:" + r.id, "aria-label": "Switch for " + name,
           onchange: (e) => saveRules({action: "on", id: r.id, on: e.target.checked})}),
         el("span", {text: r.on ? "On" : "Off"})),
-      el("button", {class: "btn", type: "button", text: "Edit", "aria-label": "Edit the rule " + name, onclick: () => openRule(r)}),
-      el("button", {class: "btn", type: "button", text: "Remove", "aria-label": "Remove the rule " + name, onclick: () => {
+      el("button", {class: "btn", type: "button", text: "Edit", "data-k": "rule-edit:" + r.id, "aria-label": "Edit the rule " + name, onclick: () => openRule(r)}),
+      el("button", {class: "btn", type: "button", text: "Remove", "data-k": "rule-rm:" + r.id, "aria-label": "Remove the rule " + name, onclick: () => {
         if (!confirm(`Remove the rule \u201c${r.name || "a rule"}\u201d?`)) return;
         saveRules({action: "remove", id: r.id}, "Removed.");
       }})));
@@ -4253,6 +4270,7 @@ function openRule(r) {
     batch: el("input", {type: "number", min: 1, max: 99, value: th.turn_batch_min != null ? th.turn_batch_min : "", placeholder: "the usual number"}),
   };
   for (const [v, t] of RULE_SERVERS) f.deny.append(el("option", {value: v, text: t, selected: (th.deny_server || []).includes(v)}));
+  for (const k of ["task", "server"]) f[k].dataset.was = f[k].value;
   ruleFields = f;
   $("rules-form").replaceChildren(
     el("p", {class: "side"}, "When a job matches every line here, do this. Leave a line on \u201cany\u201d to ignore it. A few things the queue also knows (the hour, how many jobs wait, a model's name, pictures, tools) can only be written in rules.json by hand."),
@@ -4271,7 +4289,10 @@ function openRule(r) {
 async function submitRule() {
   const f = ruleFields, e = ruleEditing || {};
   const w = {...(e.when || {})}, th = {...(e.then || {})};
-  const one = (k, v) => { if (v) w[k] = [v]; else delete w[k]; };
+  const one = (k, v) => {       // the list shows one value; a rule written by hand may hold more, kept unless another is picked
+    if (Array.isArray(w[k]) && w[k].length > 1 && v === ruleFields[k].dataset.was) return;
+    if (v) w[k] = [v]; else delete w[k];
+  };
   one("task", f.task.value);
   one("server", f.server.value);
   const yn = (k, s) => { if (s.value === "1") w[k] = true; else if (s.value === "0") w[k] = false; else delete w[k]; };
@@ -4348,16 +4369,18 @@ function stepState(e) {
     + ", back in " + until(skips[e.model]) + " (at " + new Date(skips[e.model] * 1000).toLocaleTimeString([], {hour: "numeric", minute: "2-digit"}) + ")"];
   return ["on", b ? "Text only: jobs with images skip it" : ""];
 }
+function keepArrow(had) {      // after a move: the same arrow keeps the keyboard, or the step's other one where that arrow is off
+  const m = /^(l?)(left|right):(.*)$/.exec(had || ""); if (!m) return;
+  const at = (way) => document.querySelector('[data-k="' + CSS.escape(m[1] + way + ":" + m[3]) + '"]'), same = at(m[2]);
+  const n = same && !same.disabled ? same : at(m[2] === "left" ? "right" : "left"); if (n) n.focus({preventScroll: true});
+}
 function moveStep(from, to) {
   const had = (document.activeElement && document.activeElement.dataset.k) || "";
   const c = chainDraft || data.chains[chainTask].map(e => ({...e}));
   if (to < 0 || to >= c.length || from === to) return;
   const [e] = c.splice(from, 1); c.splice(to, 0, e);
   chainDraft = c; renderFlow();
-  if (/^(left|right):/.test(had)) {            // at either end that arrow is off: the step's other arrow gets the keyboard
-    const at = (k) => document.querySelector('[data-k="' + CSS.escape(k) + '"]'), same = at(had), other = at(had.startsWith("left:") ? "right:" + had.slice(5) : "left:" + had.slice(6));
-    const n = same && !same.disabled ? same : other; if (n) n.focus({preventScroll: true});
-  }
+  keepArrow(had);
   saveSettings({chains: {[chainTask]: c}}, TASK_NAME[chainTask] + " order");
 }
 const LAB_LABEL = {code: "HumanEval", reasoning: "GPQA", long: "recall", vision: "vision"};
@@ -4592,8 +4615,9 @@ $("pd-form").addEventListener("submit", async (ev) => {
 });
 let localTask = "default", localDraft = null, ldragFrom = null;
 function saveLocal(c, what) {
-  localDraft = c; renderLocal();
-  saveSettings({local: {[localTask]: c.map(e => ({model: e.model, on: e.on}))}}, what).then(() => { if (!chainBusy) { localDraft = null; renderLocal(); } });
+  const had = (document.activeElement && document.activeElement.dataset.k) || "";
+  localDraft = c; renderLocal(); keepArrow(had);
+  saveSettings({local: {[localTask]: c.map(e => ({model: e.model, on: e.on}))}}, what).then(() => { if (!chainBusy) { const at = (document.activeElement && document.activeElement.dataset.k) || ""; localDraft = null; renderLocal(); keepArrow(at); } });
 }
 function moveLocal(from, to) {
   const c = (localDraft || data.local_chains[localTask]).map(e => ({...e}));
@@ -4630,8 +4654,8 @@ function renderLocal() {
           onchange: (ev) => { const d = c.map(x => ({...x})); d[i].on = ev.target.checked; saveLocal(d, name + (ev.target.checked ? " on" : " off")); }}),
           el("span", {text: e.on ? "On" : "Off"})),
         el("span", {class: "moves"},
-          el("button", {class: "btn step-mv", type: "button", "aria-label": "Prefer " + name + " more", disabled: i ? null : "", onclick: () => moveLocal(i, i - 1), text: "←"}),
-          el("button", {class: "btn step-mv", type: "button", "aria-label": "Prefer " + name + " less", disabled: i < c.length - 1 ? null : "", onclick: () => moveLocal(i, i + 1), text: "→"}))));
+          el("button", {class: "btn step-mv", type: "button", "data-k": "lleft:" + name, "aria-label": "Prefer " + name + " more", disabled: i ? null : "", onclick: () => moveLocal(i, i - 1), text: "←"}),
+          el("button", {class: "btn step-mv", type: "button", "data-k": "lright:" + name, "aria-label": "Prefer " + name + " less", disabled: i < c.length - 1 ? null : "", onclick: () => moveLocal(i, i + 1), text: "→"}))));
     card.addEventListener("dragstart", (ev) => { ldragFrom = i; card.classList.add("dragging"); ev.dataTransfer.effectAllowed = "move"; ev.dataTransfer.setData("text/plain", name); });
     card.addEventListener("dragend", () => { ldragFrom = null; for (const n of flow.querySelectorAll(".step")) n.classList.remove("dragging", "drop-before", "drop-after"); });
     card.addEventListener("dragover", (ev) => {
@@ -4668,7 +4692,8 @@ function renderHistory() {
   if (document.activeElement && ul.contains(document.activeElement) && key === histShown) return;
   histShown = key;
   ul.replaceChildren(...(h.length ? h.map(e => el("li", {},
-    el("span", {class: "when", text: new Date(e.time * 1000).toLocaleTimeString([], {hour: "numeric", minute: "2-digit"})}),
+    el("span", {class: "when", text: (dayName(e.time) === "Today" ? "" : new Date(e.time * 1000).toLocaleDateString([], {month: "short", day: "numeric"}) + ", ") +
+      new Date(e.time * 1000).toLocaleTimeString([], {hour: "numeric", minute: "2-digit"})}),
     el("b", {text: e.what}),
     el("span", {class: "chg", text: histValue(e.before) + " → " + histValue(e.after)}),
     e.undoable ? el("button", {class: "link", type: "button", "data-k": "undo:" + e.id, text: "Undo",
@@ -4941,6 +4966,7 @@ async function maintSave(body) {
     if (r.status === 401 || r.status === 403) { location.href = "/login"; return; }
     const d = await r.json();
     if (!r.ok) throw new Error(d.error || r.status);
+    if (body.on) maintDraft = {reason: "", len: ""};      // saved: only now is what was typed let go
     if (note) note.textContent = d.maintenance ? "Maintenance is on." : "Maintenance is off: held jobs start in their usual order.";
   } catch (e) { if (note) note.textContent = "Not saved: " + e.message; else actionError("Couldn't change maintenance: " + e.message); }
   finally { maintBusy = false; await refresh(); renderMaintSet(true); }
@@ -4976,8 +5002,7 @@ function renderMaintSet(force) {
       .map(([v, t]) => el("option", {value: v, text: t, selected: maintDraft.len === v ? "" : null})));
   body.replaceChildren(el("div", {class: "maint-row"}, reason, len,
     el("button", {class: "btn", type: "button", "data-k": "maint-start", text: "Start maintenance",
-      onclick: () => { maintDraft = {reason: "", len: ""};
-        maintSave({on: true, reason: reason.value.trim(), minutes: len.value ? parseInt(len.value, 10) : null}); }})));
+      onclick: () => maintSave({on: true, reason: reason.value.trim(), minutes: len.value ? parseInt(len.value, 10) : null})})));
   refocus();
 }
 const svOpen = new Set(), svLight = new Map();        // folds someone opened, and each light as last drawn
@@ -5136,7 +5161,7 @@ fromHash();
 
 // ---------------------------------------------------------------- stats
 const RANGES = [["day", "24 h"], ["week", "7 days"], ["all", "All time"]];
-let range = localStorage.getItem("mr-range") || "day";
+let range = saved("mr-range") || "day";
 const pct = (x) => x == null ? "–" : (x >= 0.995 || x === 0 ? Math.round(x * 100) : (x * 100).toFixed(1)) + "%";
 const big = (n) => n >= 1e6 ? (n / 1e6).toFixed(1) + "M" : n >= 1e4 ? Math.round(n / 1e3) + "K" : n >= 1e3 ? (n / 1e3).toFixed(1) + "K" : String(n);
 function dur2(s) {
@@ -5157,13 +5182,13 @@ function spark(vals) {
   svg.innerHTML = '<path class="area" d="' + line + ' L100 30 L0 30 Z"/><path class="line" d="' + line + '"/>';
   return svg;
 }
-function lbl(text, tip) { return el("div", {class: "lbl"}, text, el("button", {class: "info", type: "button", title: tip, "aria-label": "About " + text},
+function lbl(text, tip) { return el("div", {class: "lbl"}, text, el("button", {class: "info", type: "button", "data-k": "info:" + text, title: tip, "aria-label": "About " + text},
   svgInfo())); }
 function svgInfo() { const t = document.createElement("template");
   t.innerHTML = '<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M8 7.2v4M8 4.9v.1"/></svg>'; return t.content.firstChild; }
-function stamp(t, step) {
-  const d = new Date(t * 1000);
-  return step === 3600 ? d.toLocaleTimeString([], {hour: "numeric", minute: "2-digit"}) : d.toLocaleDateString([], {month: "short", day: "numeric"});
+function stamp(b, i) {
+  const day = (b.days || [])[i], d = day ? new Date(day + "T12:00:00") : new Date((b.start + i * b.step) * 1000);
+  return b.step === 3600 ? d.toLocaleTimeString([], {hour: "numeric", minute: "2-digit"}) : d.toLocaleDateString([], {month: "short", day: "numeric"});
 }
 function renderStats() {
   const S = data.stats || {}, w = S[range] || {}, b = w.buckets || {rows: []}, rows = b.rows;
@@ -5201,7 +5226,7 @@ function renderStats() {
   const plot = el("div", {class: "plot", role: "img", "aria-label": "Jobs per " + (b.step === 3600 ? "hour" : "day") + ", " + (w.total || 0) + " in all"});
   rows.forEach((r, i) => {
     const h = (n) => (100 * n / nice) + "%";
-    plot.append(el("div", {class: "col", title: stamp(b.start + i * b.step, b.step) + " · " + r[0] + " done" + (r[1] ? ", " + r[1] + " failed" : "") +
+    plot.append(el("div", {class: "col", title: stamp(b, i) + " · " + r[0] + " done" + (r[1] ? ", " + r[1] + " failed" : "") +
         (r[2] ? ", " + r[2] + " refused" : "") + (r[3] ? " · " + dur2(r[3]) + " of work" : "")},
       r[0] ? el("i", {class: "ok", style: "height:" + h(r[0])}) : null, r[1] ? el("i", {class: "fail", style: "height:" + h(r[1])}) : null,
       r[2] ? el("i", {class: "ref", style: "height:" + h(r[2])}) : null));
@@ -5209,8 +5234,8 @@ function renderStats() {
   const xs = rows.length ? [0, Math.floor((rows.length - 1) / 2), rows.length - 1] : [];
   $("act").replaceChildren(el("div", {class: "chart"},
     el("div", {class: "y", "aria-hidden": "true"}, ...[nice, nice * 3 / 4, nice / 2, nice / 4, 0].map(v => el("span", {text: String(Math.round(v))}))),
-    plot, el("div", {class: "x", "aria-hidden": "true"}, ...xs.map(i => el("span", {text: stamp(b.start + i * b.step, b.step)})))),
-    el("ul", {class: "sr-only"}, ...rows.map((r, i) => r[0] + r[1] + r[2] ? el("li", {text: stamp(b.start + i * b.step, b.step) + ": " +
+    plot, el("div", {class: "x", "aria-hidden": "true"}, ...xs.map(i => el("span", {text: stamp(b, i)})))),
+    el("ul", {class: "sr-only"}, ...rows.map((r, i) => r[0] + r[1] + r[2] ? el("li", {text: stamp(b, i) + ": " +
       r[0] + " done, " + r[1] + " failed, " + r[2] + " refused"}) : null)),
     busiest(rows, b));
   // mixes
@@ -5256,11 +5281,11 @@ function busiest(rows, b) {
   let k = -1;
   rows.forEach((r, i) => { if (r[0] + r[1] + r[2] > 0 && (k < 0 || r[0] + r[1] + r[2] > rows[k][0] + rows[k][1] + rows[k][2])) k = i; });
   if (k < 0) return el("p", {class: "side busy-line", text: "No jobs in this range."});
-  const r = rows[k], n = r[0] + r[1] + r[2], when = stamp(b.start + k * b.step, b.step);
+  const r = rows[k], n = r[0] + r[1] + r[2], when = stamp(b, k);
   return el("p", {class: "side busy-line"}, "Busiest " + (b.step === 3600 ? "hour: " : "day: "), el("b", {text: when}), ", " + n + (n === 1 ? " job" : " jobs") +
     " (" + r[0] + " done" + (r[1] ? ", " + r[1] + " failed" : "") + (r[2] ? ", " + r[2] + " refused" : "") + ").");
 }
-function setRange(k) { range = k; try { localStorage.setItem("mr-range", k); } catch (e) {} if (data) renderStats(); }
+function setRange(k) { range = k; save("mr-range", k); if (data) renderStats(); }
 function renderLemonReady() {
   const lr = data.lemonade_ready, lt = data.lemonade_turn || {}, box = $("lemon-ready");
   const rule = data.turn_rule || {batch_min: 4, idle_s: 45, max_s: 600, collect_s: 90, min_gap_s: 1800};
