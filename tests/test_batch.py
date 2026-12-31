@@ -1847,7 +1847,7 @@ class Dashboard(unittest.TestCase):
         self.assertEqual(self.req("POST", "/api/cancel", body, ok)[0], 400)                  # passes checks; no such job
         with mock.patch.dict(os.environ, {"MODEL_ROUTER_LOOK_ONLY": "1"}):                   # a copy for pictures (#269)
             refused = self.req("POST", "/api/cancel", body, ok)
-            self.assertEqual(refused[0], 403)
+            self.assertEqual(refused[0], 409)
             self.assertIn("looking only", refused[3].decode())
             self.assertEqual(self.req("GET", "/api/state", headers=jar)[0], 200)             # looking still works
         self.assertEqual(self.req("POST", "/api/cancel", body, {"X-Batch-Dashboard": "1"})[0], 403)  # not signed in

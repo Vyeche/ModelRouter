@@ -1488,7 +1488,7 @@ class Handler(BaseHTTPRequestHandler):
             if self.path.startswith("/api/"):
                 return self._send(401, '{"error": "sign in again"}')
             return self._redirect("/login")
-        if self.path == "/":
+        if self.path.split("?")[0] == "/":
             return self._send(200, page_html(), "text/html")
         if self.path == "/api/state":
             try:
@@ -1512,8 +1512,8 @@ class Handler(BaseHTTPRequestHandler):
                              "/api/rules") or self.headers.get("X-Batch-Dashboard") != "1" \
                 or not self._authed():
             return self._send(403, '{"error": "refused"}')
-        if bq.look_only():             # a copy for pictures: its buttons do nothing (#269)
-            return self._send(403, json.dumps({"error": bq.LOOK_ONLY_WHY[0].upper() + bq.LOOK_ONLY_WHY[1:] + "."}))
+        if bq.look_only():             # a copy for pictures: its buttons do nothing (#269). Not 403: the page takes that for signed out
+            return self._send(409, json.dumps({"error": bq.LOOK_ONLY_WHY[0].upper() + bq.LOOK_ONLY_WHY[1:] + "."}))
         try:
             n = max(0, min(int(self.headers.get("Content-Length") or 0),
                            20000 if self.path in ("/api/settings", "/api/providers", "/api/rules") else 1000))
@@ -2168,11 +2168,11 @@ pre .nh.first { margin-top: 0; }
 @media (pointer: coarse) { .icon-x { min-width: 44px; min-height: 44px; } }
 .dlg-body { padding: 8px 20px; overflow: auto; display: grid; gap: 14px; }
 .fld { display: grid; gap: 6px; font-size: .86rem; } .fld .lbl { font-weight: 500; }
-.fld input[type=text], .fld input[type=password], .fld input[type=search] { width: 100%; min-width: 0; font: inherit; font-size: .86rem;
+.fld select, .fld input[type=number], .fld input[type=text], .fld input[type=password], .fld input[type=search] { width: 100%; min-width: 0; font: inherit; font-size: .86rem;
   color: var(--text); background: var(--panel-2); border: 1px solid var(--line-2); border-radius: 8px; padding: 7px 9px; }
-.fld input:focus { border-color: var(--accent); }
+.fld :is(input, select):focus { border-color: var(--accent); }
 /* .fld .row is not a job row: drop the job row's padding, hover and pointer */
-.fld .row { display: flex; gap: 8px; padding: 0; cursor: auto; } .fld .row:hover { background: none; }
+.fld .row { display: flex; align-items: stretch; gap: 8px; padding: 0; cursor: auto; } .fld .row:hover { background: none; }
 .fld .row > input, .keybox { flex: 1; min-width: 0; }
 .keybox { position: relative; display: flex; } .keybox input { padding-right: 62px; }
 .keybox .eye { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); font-size: .76rem; padding: 2px 8px; }
@@ -2224,6 +2224,10 @@ pre .nh.first { margin-top: 0; }
 .rule-do { margin: 0; font-size: .9rem; max-width: 100ch; text-wrap: pretty; } .rule p.side { max-width: 100ch; } .rule.off :is(h4, .rule-do) { color: var(--muted); }
 .rule .rule-act { grid-column: 2; grid-row: 1 / span 4; align-self: start; display: flex; align-items: center; gap: 8px; font-size: .86rem; } .rule-act .sw { min-width: 4.2em; }
 .rules + .side { margin-top: 12px; }
+#rules-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr)); gap: 16px 24px; }
+#rules-form .fld { align-content: start; } #rules-form > p { grid-column: 1 / -1; margin: 0; } #rules-form input[type=checkbox] { width: 20px; height: 20px; justify-self: start; }
+.rule-save { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; } .rule-save [role=status] { flex: 1 1 240px; font-size: .86rem; }
+input[type=checkbox], input[type=radio] { accent-color: var(--accent); }
 @media (max-width: 760px) { .rule { grid-template-columns: minmax(0, 1fr); } .rule .rule-act { grid-column: 1; grid-row: auto; margin-top: 6px; } }
 .moves { margin-left: auto; display: inline-flex; gap: 4px; }
 .btn.step-mv { padding: 2px 8px; line-height: 1.2; font-size: .9rem; }
@@ -4181,7 +4185,7 @@ async function postRules(body) {
   return d;
 }
 function ruleNote(t, bad) {
-  const n = $("rules-note");
+  const n = $("rule-err") || $("rules-note");      // beside Save while the form is open
   n.textContent = t || "";
   n.className = bad ? "err" : "side";
 }
@@ -4221,7 +4225,9 @@ function closeRule() {
   $("rules-form").replaceChildren();
 }
 function ruleField(label, ...controls) {
-  return el("div", {class: "fld"}, el("span", {class: "lbl"}, label), ...controls);
+  const id = "rf-" + label.toLowerCase().replace(/[^a-z]+/g, "-");
+  controls[0].id = id;
+  return el("div", {class: "fld"}, el("label", {class: "lbl", for: id}, label), ...controls);
 }
 function openRule(r) {
   ruleEditing = r || null;
@@ -4229,7 +4235,7 @@ function openRule(r) {
   $("rules-title").textContent = r ? "Edit this rule" : "Add a rule";
   const w = (r && r.when) || {}, th = (r && r.then) || {};
   const sel = (label, opts, have) => {
-    const s = el("select", {"aria-label": label});
+    const s = el("select", {});
     for (const [v, t] of opts) s.append(el("option", {value: v, text: t, selected: (have || []).includes(v)}));
     return s;
   };
@@ -4241,7 +4247,7 @@ function openRule(r) {
     server: sel("server", [["", "any server"]].concat(RULE_SERVERS.map(([v, t]) => [v, "only on " + t])), w.server),
     busy: sel("Strata in use", [["", "any"], ["1", "yes"], ["0", "no"]], yn(w.strata_busy)),
     cloud: sel("cloud allowed", [["", "any"], ["1", "yes"], ["0", "no"]], yn(w.cloud_ok)),
-    deny: el("select", {"aria-label": "keep it off", multiple: true, size: 4}),
+    deny: el("select", {multiple: true, size: 4}),
     noturn: el("input", {type: "checkbox", checked: !!th.no_turn}),
     hold: el("input", {type: "number", min: 0, max: 3600, step: 30, value: th.hold_s != null ? th.hold_s : "", placeholder: "0"}),
     batch: el("input", {type: "number", min: 1, max: 99, value: th.turn_batch_min != null ? th.turn_batch_min : "", placeholder: "the usual number"}),
@@ -4249,15 +4255,17 @@ function openRule(r) {
   for (const [v, t] of RULE_SERVERS) f.deny.append(el("option", {value: v, text: t, selected: (th.deny_server || []).includes(v)}));
   ruleFields = f;
   $("rules-form").replaceChildren(
-    el("p", {class: "side"}, "When a job matches every line here, do this. Leave a line on \u201cany\u201d to ignore it. A few things the queue also knows \u2014 the hour, how many jobs wait, a model's name, pictures, tools \u2014 can only be written in rules.json by hand."),
-    ruleField("name", f.name), ruleField("why", f.why), ruleField("kind of job", f.task), ruleField("server", f.server),
-    ruleField("Strata in use", f.busy), ruleField("cloud allowed", f.cloud),
-    ruleField("keep it off", f.deny, el("span", {class: "side"}, "Ctrl (Cmd) and click picks more than one; the job then goes to another server")),
-    ruleField("no turn on the other model", f.noturn),
-    ruleField("let the job wait, seconds", f.hold),
-    ruleField("jobs needed before a turn", f.batch),
-    el("p", {}, el("button", {class: "btn primary", type: "button", text: "Save the rule", onclick: submitRule}),
-      el("button", {class: "btn", type: "button", text: "Cancel", onclick: closeRule})));
+    el("p", {class: "side"}, "When a job matches every line here, do this. Leave a line on \u201cany\u201d to ignore it. A few things the queue also knows (the hour, how many jobs wait, a model's name, pictures, tools) can only be written in rules.json by hand."),
+    ruleField("Name", f.name), ruleField("Why", f.why),
+    ruleField("Kind of job", f.task), ruleField("Server", f.server),
+    ruleField("Strata in use", f.busy), ruleField("Cloud allowed", f.cloud),
+    ruleField("Keep the job off", f.deny, el("span", {class: "side"}, "Ctrl (Cmd) and click picks more than one; the job then goes to another server")),
+    ruleField("No turn on the other model", f.noturn),
+    ruleField("Let the job wait, seconds", f.hold),
+    ruleField("Jobs needed before a turn", f.batch),
+    el("p", {class: "rule-save"}, el("button", {class: "btn primary", type: "button", text: "Save the rule", onclick: submitRule}),
+      el("button", {class: "btn", type: "button", text: "Cancel", onclick: () => { closeRule(); renderRules(); $("rules-add").focus(); }}),
+      el("span", {id: "rule-err", role: "status"})));
   f.name.focus();
 }
 async function submitRule() {
@@ -4279,7 +4287,7 @@ async function submitRule() {
   if (ruleEditing) body.id = ruleEditing.id;
   const save = $("rules-form").querySelector(".btn.primary");
   save.disabled = true;                       // one press, one rule
-  if (await saveRules(body, "Saved.")) { closeRule(); renderRules(); $("rules-add").focus(); }
+  if (await saveRules(body)) { closeRule(); renderRules(); ruleNote("Saved."); $("rules-add").focus(); }
   else save.disabled = false;                 // refused: what was typed stays, to be corrected
 }
 function renderRules() {
