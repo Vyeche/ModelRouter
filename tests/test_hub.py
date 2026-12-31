@@ -86,6 +86,31 @@ class Hub(unittest.TestCase):
     def job(self, n=1, **kw):
         return td.DispatchRouting.waiting(self, n, **kw)
 
+    def test_an_answer_not_sent_up_yet_is_never_taken_for_lost(self):
+        """The run is over, but the hub hears the machine's report before its answer (after a hub restart, say)."""
+        c, pc = self.client(), hl.RemotePC(MACHINE, hl.SpoolLink(MACHINE))
+        self.job()
+        jid = f"{1:012x}"
+        with mock.patch.dict(os.environ, {"MR_HUB_LANES": "on"}):
+            c.report_once()
+            pc.report(True)
+            attempt = pc.start(jid, "strata", td.STRATA).attempt
+            c.next_once(timeout=10)
+            for _ in range(200):
+                if not c.runner.running() and any("end" in x for x in c.outbox):
+                    break
+                time.sleep(0.05)
+            pc.started[attempt] -= 31
+            c.report_once()
+            pc.report(True)
+            self.assertEqual(self.bq.load(jid)["status"], "running")
+            while not c.up_once():
+                pass
+            pc.report(True)
+        j = self.bq.load(jid)
+        self.assertEqual((j["status"], j["tries"]), ("done", 0))
+        self.assertTrue(j["answer"])
+
     # --- it is off unless switched on ---
     def test_it_is_off_by_default(self):
         with mock.patch.dict(os.environ, {"MR_HUB": ""}), mock.patch.object(sys, "stderr"):

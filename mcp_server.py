@@ -426,6 +426,15 @@ def call_tool(name, args):
             unknown = sorted(set(args or {}) - allowed)
             missing = sorted(set(REQUIRED_ARGUMENTS.get(name, spec["inputSchema"].get("required", []))) - set(args or {}))
             problems = []
+            args = dict(args)
+            for key, shape in spec["inputSchema"].get("properties", {}).items():
+                v = args.get(key)               # "false" as text is true to Python: it once would have allowed the cloud
+                if shape.get("type") != "boolean" or v is None or isinstance(v, bool):
+                    continue
+                if isinstance(v, str) and v.strip().lower() in ("true", "false"):
+                    args[key] = v.strip().lower() == "true"
+                else:
+                    problems.append(f"{key} must be true or false")
             if missing:
                 problems.append(f"missing required argument(s): {', '.join(missing)}")
             if unknown:
@@ -455,6 +464,8 @@ def handle(msg):
     method, mid = msg.get("method"), msg.get("id")
     if mid is None:
         return None
+    if "params" in msg and msg["params"] is not None and not isinstance(msg["params"], dict):
+        return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32602, "message": "params must be an object"}}
     if method == "initialize":
         asked = (msg.get("params") or {}).get("protocolVersion")
         result = {"protocolVersion": asked if asked in SUPPORTED_PROTOCOLS else PREFERRED_PROTOCOL,
@@ -482,25 +493,36 @@ def _send(reply):
             sys.stdout.flush()
 
 
+def answer(msg):
+    """handle(), and a reply also when it fails: a caller is never left waiting and the server never stops."""
+    try:
+        reply = handle(msg)
+    except Exception as e:
+        reply = {"jsonrpc": "2.0", "id": msg.get("id"), "error": {"code": -32603, "message": f"server error: {type(e).__name__}"}}
+    _send(reply)
+
+
 def serve():
     """One line in, one line out. A tool call runs on its own thread, so a `result` that waits (up to 10 minutes)
     never holds up a quick `queue` or `result` sent alongside it; everything else is answered in order."""
     workers = []
+    if hasattr(sys.stdin, "reconfigure"):
+        sys.stdin.reconfigure(errors="replace")       # a stray byte spoils its own line, not the server
     for line in sys.stdin:
         line = line.strip()
         if not line:
             continue
         try:
             msg = json.loads(line)
-        except json.JSONDecodeError:
+        except (ValueError, RecursionError):
             _send({"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "parse error"}})
             continue
         if isinstance(msg, dict) and msg.get("method") == "tools/call" and msg.get("id") is not None:
-            t = threading.Thread(target=lambda m=msg: _send(handle(m)), daemon=True)
+            t = threading.Thread(target=answer, args=(msg,), daemon=True)
             t.start()
             workers = [w for w in workers if w.is_alive()] + [t]
         else:
-            _send(handle(msg))
+            answer(msg)
     for w in workers:                        # stdin closed: let calls in flight answer (a wait is at most 10 minutes)
         w.join(timeout=660)                  # a result may wait 600 s, then has to be written
 

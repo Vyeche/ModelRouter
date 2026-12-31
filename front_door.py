@@ -112,6 +112,7 @@ class Hub:
         self.cond = threading.Condition()
         self.waiting = []                   # items not yet picked up
         self.answers = {}                   # rid -> reply
+        self.taken = {}                     # rid -> the item a worker took
         self.open = set()                   # rids someone is still waiting for; a late reply is dropped
         self.busy = {}                      # client name -> calls open now
         self.limit = PER_CLIENT             # calls one caller may have open at once (the hub sets its own)
@@ -157,9 +158,10 @@ class Hub:
                         return self.answers.pop(rid)
                     now = time.time()
                     late = item in self.waiting and now - item["t"] > PICKUP_S
+                    if item not in self.waiting and (now >= end or not self.connected(now)):
+                        return _err(msg.get("id"), -32000, LOST)      # taken, then the worker went away
                     if late or now >= end:
-                        if item in self.waiting:
-                            self.waiting.remove(item)
+                        self.waiting.remove(item)
                         return None
                     gap = min(KEEPALIVE_S, end - now)
                     if item in self.waiting:            # wake in time to give up on an unpicked request
@@ -170,6 +172,7 @@ class Hub:
         finally:
             with self.cond:
                 self.open.discard(rid)
+                self.taken.pop(rid, None)
                 self.answers.pop(rid, None)
 
     def next_item(self, timeout=POLL_S):
@@ -183,7 +186,17 @@ class Hub:
                 self.cond.wait(timeout=left)
                 self.last_seen = time.time()
             item = self.waiting.pop(0)
+            self.taken[item["rid"]] = item
             return {k: item[k] for k in ("rid", "caller", "cloud", "msg")}
+
+    def put_back(self, got):
+        """The worker's line broke before it had this request: the next poll gets it."""
+        with self.cond:
+            item = self.taken.pop(got["rid"], None)
+            if item and got["rid"] in self.open:
+                item["t"] = time.time()
+                self.waiting.insert(0, item)
+                self.cond.notify_all()
 
     def reply(self, rid, answer):
         with self.cond:
@@ -204,6 +217,8 @@ def _err(mid, code, text):
 
 NOT_CONNECTED = ("Model Router's GPU PC isn't connected right now (asleep, off, or its worker is stopped), so no job "
                  "can be sent. Try again later, or do the job yourself.")
+LOST = ("Model Router's GPU PC took this call and then went away before it answered. It may have been done: look with "
+        "`queue` before you send it again.")
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -250,7 +265,7 @@ class Handler(BaseHTTPRequestHandler):
             return None
         try:
             return json.loads(self.rfile.read(n))
-        except ValueError:
+        except (ValueError, RecursionError):
             return None
 
     def _origin_ok(self):
@@ -352,7 +367,12 @@ class Handler(BaseHTTPRequestHandler):
                 self._log(None, "worker/next", 401, t0)
                 return self._send(401)
             item = self.server.hub.next_item()
-            return self._send(200, item) if item else self._send(204)
+            try:
+                return self._send(200, item) if item else self._send(204)
+            except OSError:
+                if item:
+                    self.server.hub.put_back(item)
+                raise
         self._send(404)
 
     def do_DELETE(self):
@@ -379,17 +399,18 @@ def make_server(host, port, clients_path, worker_path, origins=()):
 
 
 def _restart_on_change():
-    """The stack's sync service replaces this file when main changes; exit so the container restarts with it."""
-    me = os.path.realpath(__file__)
+    """The stack's sync service replaces the files main changed; exit so the container restarts with them. version.py
+    too: it changes with every update, and /health would go on naming the version that was loaded at the start."""
+    times = lambda: [os.stat(os.path.join(HERE, n)).st_mtime_ns for n in ("front_door.py", "version.py")]
     try:
-        first = os.stat(me).st_mtime_ns
+        first = times()
     except OSError:
         return
     while True:
         time.sleep(30)
         try:
-            if os.stat(me).st_mtime_ns != first:
-                sys.stderr.write("front_door.py changed: restarting\n")
+            if times() != first:
+                sys.stderr.write("code changed: restarting\n")
                 os._exit(0)
         except OSError:
             pass

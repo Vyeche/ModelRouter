@@ -1,5 +1,40 @@
 # Changelog
 
+## 0.14.1 (2026-12-31)
+
+### Security
+- **What a job's tools read can no longer be sent to the cloud from the dashboard.** A follow-up in a chain that used
+  tools could still be given a cloud model by hand. It is now refused, like the tools job itself.
+- **A damaged settings file keeps everything on this PC.** Before, it quietly switched Local only off.
+- **`cloud_ok: "false"` sent as text no longer counts as yes.** Yes-or-no fields take true or false, and anything else is
+  refused.
+- **A line to the dashboard that says nothing is closed after 30 seconds**, instead of being held open for good.
+
+### Fixed
+- **A job is handed to the cloud only when the cloud can take it.** With no cloud model set up, or the cloud switched
+  off, a cut-off or empty answer sent the job to wait for nothing until it expired. It now keeps the answer it has, or
+  says that it failed.
+- **Size limits hold everywhere:** also for a job of no clear kind, and for a model you name yourself. HY4 now takes jobs
+  up to 118K tokens and NemoChonk up to 123K, so there is room left for the answer.
+- **A server that hangs up in the middle of an answer gets the job again later**, instead of the job failing.
+- **A finished answer from another machine is never lost.** After a hub restart, the hub could give up on a job whose
+  answer was already on its way, and run it again.
+- **Remote callers:** if the GPU PC goes away in the middle of a call, the caller hears it within about a minute instead
+  of after eleven. The front door and the worker now load every update, so `/health` names the version that runs.
+- **Odd input no longer stops the MCP server.** It gets an error, and the server carries on.
+- **The install steps work on a fresh account**, in a folder with a space in its name, and for a front door without a hub.
+- **A review that wasn't named as one is no longer split into parts.**
+- **Rules:** the rule about long text now works, a job that keeps waiting counts once and not every few seconds, and
+  saving a rule can't lose another change made at the same moment.
+- **The Rules page is a readable list again.** A save that is refused keeps what you typed, "Keep the job off" is a row
+  of tick boxes, and editing a rule keeps the parts the form doesn't show.
+- **Stats:** each day's bar carries the right date in every time zone and when the clocks change.
+- **The keyboard keeps its place** on the Rules, Stats and Settings pages when the page refreshes, and the job list no
+  longer stops updating after you pick something in it.
+- **Small things on the dashboard:** Lemonade says "Not running" instead of a red "Not answering", older changes show
+  their date, saving an unchanged address gives no notice, a maintenance reason stays if it can't be saved, and the page
+  also loads when the browser blocks stored data.
+
 ## 0.14.0 (2026-12-28)
 
 ### Added

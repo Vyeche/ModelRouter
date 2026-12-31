@@ -15,6 +15,7 @@ code (systemd/model-router-worker.service).
 """
 import contextlib
 import hashlib
+import http.client
 import json
 import os
 import signal
@@ -182,10 +183,10 @@ class HubRunner:
             if isinstance(msg, dict):
                 self.send_up({"attempt": attempt, "msg": msg})
         code = p.wait()
+        self.send_up({"attempt": attempt, "end": code})     # first: between the two it is still listed as running
         with self.lock:
             self.procs.pop(attempt, None)
             self.lanes.pop(attempt, None)
-        self.send_up({"attempt": attempt, "end": code})
 
     def cancel(self, attempt):
         with self.lock:
@@ -366,7 +367,11 @@ class HubClient:
         self.wake.set()
 
     def report_once(self):
-        status, got = self._req("POST", "/machine/report", self.report_fn(self.runner), timeout=20)
+        rep = self.report_fn(self.runner)
+        with self.lock:          # a run that is over but not acknowledged yet still counts: the hub would take it for
+            waiting = {x["attempt"] for x in self.outbox if x.get("attempt")}       # lost, and drop its answer
+        rep = dict(rep, running=sorted(set(rep.get("running") or []) | waiting))
+        status, got = self._req("POST", "/machine/report", rep, timeout=20)
         if status == 200 and isinstance(got, dict) and "lab" in got:
             self.sync_lab(got["lab"])
 
@@ -433,7 +438,7 @@ class HubClient:
                 sys.stderr.write(f"hub said {e.code}" + (": check this PC's hub token\n" if e.code == 401 else "\n"))
                 stop.wait(min(wait, max_wait))
                 wait *= 2
-            except (OSError, urllib.error.URLError, ValueError):
+            except (OSError, http.client.HTTPException, ValueError):
                 stop.wait(min(wait, max_wait))    # hub unreachable: back off, up to a minute
                 wait *= 2
 
@@ -446,7 +451,7 @@ class HubClient:
             if empty:
                 self.wake.wait(5)
                 self.wake.clear()
-        threading.Thread(target=self._forever, args=(self.up_once, stop, up_pause), daemon=True).start()
+        threading.Thread(target=self._forever, args=(self.up_once, stop, up_pause, 5), daemon=True).start()
         # A hub turn that died puts Strata back (the PC's own dispatcher does it too, but runs only with jobs of its own)
         threading.Thread(target=self._forever, args=(ms.bq.finish_dead_turn, stop, lambda _: stop.wait(60)),
                          daemon=True).start()
@@ -459,6 +464,7 @@ class Worker:
             raise ValueError("MR_FRONT_DOOR_URL must start with http:// or https://")
         self.base, self.token = base.rstrip("/"), token
         self.slots = threading.BoundedSemaphore(MAX_RUNNING)
+        self.lock, self.open_calls = threading.Lock(), 0
         # The front door is on the home server's tailnet address: never through a proxy.
         self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
@@ -471,7 +477,19 @@ class Worker:
             raw = resp.read()
             return resp.status, (json.loads(raw) if raw else None)
 
+    def busy(self):
+        """Calls taken and not answered yet: a restart now would leave their callers waiting."""
+        with self.lock:
+            return self.open_calls > 0
+
     def _answer(self, item, slot=True):
+        try:
+            self._answer_it(item, slot)
+        finally:
+            with self.lock:
+                self.open_calls -= 1
+
+    def _answer_it(self, item, slot):
         try:
             if not slot:
                 reply = {"jsonrpc": "2.0", "id": (item.get("msg") or {}).get("id"),
@@ -488,7 +506,7 @@ class Worker:
             try:
                 self._req("POST", "/worker/reply", {"rid": item["rid"], "reply": reply}, timeout=30)
                 return
-            except (OSError, urllib.error.URLError):
+            except (OSError, http.client.HTTPException):
                 time.sleep(2)
 
     def poll_once(self):
@@ -496,6 +514,8 @@ class Worker:
         status, item = self._req("GET", "/worker/next")
         if status == 200 and isinstance(item, dict) and isinstance(item.get("rid"), int):
             got = self.slots.acquire(blocking=False)
+            with self.lock:
+                self.open_calls += 1
             threading.Thread(target=self._answer, args=(item, got), daemon=True).start()
             return True
         return False
@@ -510,23 +530,30 @@ class Worker:
                 sys.stderr.write(f"front door said {e.code}" + (": check the worker token\n" if e.code == 401 else "\n"))
                 time.sleep(min(wait, 60))
                 wait *= 2
-            except (OSError, urllib.error.URLError, ValueError):
+            except (OSError, http.client.HTTPException, ValueError):      # HTTPException: a reply cut off midway
                 time.sleep(min(wait, 60))         # front door unreachable: back off, up to a minute
                 wait *= 2
 
 
-HOLD_RESTART_MAX_S = 2 * 3600   # hub runs hold a restart for new code at most this long
-_HOLDS = []                     # callables: true while a restart now would lose work (HubClient.busy)
+HOLD_RESTART_MAX_S = 2 * 3600   # hub runs and open calls hold a restart for new code at most this long
+_HOLDS = []                     # callables: true while a restart now would lose work (HubClient.busy, Worker.busy)
+
+
+def code_files():
+    """The project's own files this process has loaded (remote_calls.py holds the rules for callers, for one)."""
+    here = os.path.dirname(os.path.realpath(__file__))
+    paths = {os.path.realpath(m.__file__) for m in list(sys.modules.values()) if getattr(m, "__file__", None)}
+    return sorted(p for p in paths if os.path.dirname(p) == here)
 
 
 def _restart_on_change():
-    first = ms._code_times()
-    mine = os.stat(os.path.realpath(__file__)).st_mtime_ns
-    changed = None
+    times = lambda: [os.stat(p).st_mtime_ns for p in files]
+    files = code_files()
+    first, changed = times(), None
     while True:
         time.sleep(30)
         try:
-            if changed is None and (ms._code_times() != first or os.stat(os.path.realpath(__file__)).st_mtime_ns != mine):
+            if changed is None and times() != first:
                 changed = time.time()
             if changed is not None and (not any(h() for h in _HOLDS) or time.time() - changed > HOLD_RESTART_MAX_S):
                 sys.stderr.write("code changed: restarting\n")
@@ -580,7 +607,9 @@ def main():
         except (OSError, ValueError) as e:
             sys.stderr.write(f"worker: hub not started ({type(e).__name__})\n")
     sys.stderr.write(f"worker: connecting to {base}\n")
-    Worker(base, token).loop()
+    worker = Worker(base, token)
+    _HOLDS.append(worker.busy)
+    worker.loop()
     return 0
 
 

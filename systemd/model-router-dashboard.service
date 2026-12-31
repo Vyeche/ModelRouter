@@ -6,7 +6,7 @@ Wants=network-online.target
 [Service]
 # If Tailscale isn't up yet at login, the dashboard adds the tailnet address within 30 s of it coming up.
 # Where your checkout is: the README's install line writes it in for you.
-ExecStart=/usr/bin/python3 -I %h/ModelRouter/dashboard.py
+ExecStart=/usr/bin/python3 -I "%h/ModelRouter/dashboard.py"
 Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
 Restart=on-failure
 RestartSec=10

@@ -464,7 +464,9 @@ class RemotePC:
                 continue
             if (self.last is None and now - self.born >= bq.MACHINE_LEASE_S) or \
                     (self.last is not None and attempt not in running and now - self.started[attempt] >= 30):
-                self._end(attempt, -1, lost=True)
+                self._take()                           # its end may have arrived since the look above
+                if attempt not in self.ended:
+                    self._end(attempt, -1, lost=True)
         if self.last is None:
             return dict(DOWN)
         out = {k: v for k, v in self.last.items() if k not in ("running", "servers")}

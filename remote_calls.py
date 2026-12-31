@@ -59,6 +59,8 @@ def run(item, hub=False):
         return {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "invalid request"}}
     if "params" in msg and not isinstance(msg["params"], dict):
         return {"jsonrpc": "2.0", "id": msg.get("id"), "error": {"code": -32602, "message": "params must be an object"}}
+    if msg.get("id") is None and not str(msg.get("method") or "").startswith("notifications/"):
+        return {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "a request needs an id"}}
     if msg.get("method") not in METHODS:                # only what the MCP tools need, whatever handle() grows
         return {"jsonrpc": "2.0", "id": msg.get("id"),
                 "error": {"code": -32601, "message": "method not available remotely"}}

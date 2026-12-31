@@ -2,8 +2,10 @@
 made-up tokens and a throwaway queue. Nothing real is contacted.
     python3 -I -m unittest tests.test_remote
 """
+import http.client
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import threading
@@ -12,6 +14,7 @@ import unittest
 import urllib.error
 import urllib.parse
 import urllib.request
+from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 os.environ["MODEL_ROUTER_CONFIG"] = os.devnull         # never the machine's own config, even run alone
@@ -245,6 +248,65 @@ class FrontDoor(unittest.TestCase):
             ms.TOOLS = orig
         self.assertFalse(r["result"]["isError"], r)
         self.assertEqual(seen, ["second-box"])
+
+    def test_a_worker_that_goes_away_with_a_call_leaves_nobody_waiting(self):
+        hub, got = fd.Hub(), []
+        msg = {"jsonrpc": "2.0", "id": 7, "method": "tools/list"}
+        hub.last_seen = time.time()
+        with mock.patch.object(fd, "CONNECTED_S", 0.5), mock.patch.object(fd, "KEEPALIVE_S", 0.1):
+            t = threading.Thread(target=lambda: got.append(hub.ask("x", False, msg)), daemon=True)
+            t.start()
+            item = hub.next_item(timeout=5)
+            hub.put_back(item)                              # its line broke: the next poll gets the same request
+            self.assertEqual(hub.next_item(timeout=5)["rid"], item["rid"])
+            t.join(timeout=5)
+        self.assertEqual((got[0]["id"], got[0]["error"]["message"]), (7, fd.LOST))
+        self.assertEqual((hub.taken, hub.open), ({}, set()))
+
+    def test_a_reply_cut_off_midway_doesnt_stop_the_worker(self):
+        w, stop = rw.Worker("http://127.0.0.1:1", WORKER_TOKEN), threading.Event()
+        def cut():
+            stop.set()
+            raise http.client.IncompleteRead(b"x")
+        with mock.patch.object(w, "poll_once", cut), mock.patch.object(rw.time, "sleep", lambda s: None):
+            w.loop(stop)
+
+    def test_a_restart_waits_for_open_calls_and_sees_every_loaded_file(self):
+        w, going = rw.Worker("http://127.0.0.1:1", WORKER_TOKEN), threading.Event()
+        with mock.patch.object(w, "_req", lambda *a, **k: (200, {"rid": 1, "msg": {}})), \
+                mock.patch.object(w, "_answer_it", lambda item, slot: going.wait(5)):
+            self.assertFalse(w.busy())
+            w.poll_once()
+            self.assertTrue(w.busy())
+            going.set()
+            for _ in range(100):
+                if not w.busy():
+                    break
+                time.sleep(0.02)
+        self.assertFalse(w.busy())
+        names = {os.path.basename(p) for p in rw.code_files()}
+        self.assertLessEqual({"remote_worker.py", "remote_calls.py", "mcp_server.py", "version.py"}, names)
+
+    def test_odd_input_is_answered_and_never_stops_the_mcp_server(self):
+        lines = [b'{"jsonrpc":"2.0","id":1,"method":"initialize","params":[1]}', b'{"jsonrpc":"2.0","id":2,"method":"tools/call","params":"x"}',
+                 b"[" * 100000, b'\xff\xfe', b'{"jsonrpc":"2.0","id":3,"method":"ping"}']
+        p = subprocess.run([sys.executable, "-I", os.path.join(ROOT, "mcp_server.py")], input=b"\n".join(lines) + b"\n",
+                           capture_output=True, timeout=60)
+        got = [json.loads(x) for x in p.stdout.splitlines()]
+        self.assertEqual((p.returncode, len(got)), (0, 5), p.stderr[-500:])
+        self.assertEqual({r["id"]: r.get("error", {}).get("code") for r in got if r["id"]}, {1: -32602, 2: -32602, 3: None})
+
+    def test_false_as_text_never_allows_the_cloud(self):
+        seen = []
+        fake = [dict(t, fn=lambda a: seen.append(a) or "ok") if t["name"] == "submit" else t for t in ms.TOOLS]
+        with mock.patch.object(ms, "TOOLS", fake):
+            for given, want in (("false", False), ("True", True), (True, True), (None, None)):
+                ms.call_tool("submit", {"prompt": "p", "description": "d", "cloud_ok": given})
+                self.assertIs(seen[-1]["cloud_ok"], want)
+            for bad in ("no", 0, 1, []):
+                r = ms.call_tool("submit", {"prompt": "p", "description": "d", "cloud_ok": bad})
+                self.assertIn("cloud_ok must be true or false", r["content"][0]["text"])
+        self.assertEqual(len(seen), 4)
 
     def test_no_worker_means_a_plain_answer_not_a_hang(self):
         hub = fd.Hub()
