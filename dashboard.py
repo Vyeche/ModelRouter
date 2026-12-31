@@ -2239,7 +2239,7 @@ pre .nh.first { margin-top: 0; }
 .rule .rule-act { grid-column: 2; grid-row: 1 / span 4; align-self: start; display: flex; align-items: center; gap: 8px; font-size: .86rem; } .rule-act .sw { min-width: 4.2em; }
 .rules + .side { margin-top: 12px; }
 #rules-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr)); gap: 16px 24px; }
-#rules-form .fld { align-content: start; } #rules-form > p { grid-column: 1 / -1; margin: 0; } #rules-form input[type=checkbox] { width: 20px; height: 20px; justify-self: start; }
+#rules-form .fld { align-content: start; } #rules-form > p { grid-column: 1 / -1; margin: 0; } #rules-form .fld .sw input { width: 20px; height: 20px; min-height: 0; }
 .rule-save { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; } .rule-save [role=status] { flex: 1 1 240px; font-size: .86rem; }
 input[type=checkbox], input[type=radio] { accent-color: var(--accent); }
 @media (max-width: 760px) { .rule { grid-template-columns: minmax(0, 1fr); } .rule .rule-act { grid-column: 1; grid-row: auto; margin-top: 6px; } }
@@ -4188,7 +4188,7 @@ function renderAll(force) {
 }
 
 // ---------------------------------------------------------------- rules ----
-const RULE_SERVERS = [["strata", "this PC (Strata)"], ["lemonade", "a turn on the other model"],
+const RULE_SERVERS = [["strata", "this PC (Strata)"], ["lemonade", "Lemonade"],
                       ["ollama", "the Ollama box"], ["provider", "an added server"], ["cloud", "the cloud"]];
 const RULE_TASKS = ["code", "reasoning", "long", "vision", "chat", "agent", "review"];
 let ruleEditing = null;      // the rule being edited, or null when adding
@@ -4264,12 +4264,11 @@ function openRule(r) {
     server: sel("server", [["", "any server"]].concat(RULE_SERVERS.map(([v, t]) => [v, "only on " + t])), w.server),
     busy: sel("Strata in use", [["", "any"], ["1", "yes"], ["0", "no"]], yn(w.strata_busy)),
     cloud: sel("cloud allowed", [["", "any"], ["1", "yes"], ["0", "no"]], yn(w.cloud_ok)),
-    deny: el("select", {multiple: true, size: 4}),
+    deny: RULE_SERVERS.map(([v, t]) => ({v, t, box: el("input", {type: "checkbox", checked: (th.deny_server || []).includes(v)})})),
     noturn: el("input", {type: "checkbox", checked: !!th.no_turn}),
     hold: el("input", {type: "number", min: 0, max: 3600, step: 30, value: th.hold_s != null ? th.hold_s : "", placeholder: "0"}),
     batch: el("input", {type: "number", min: 1, max: 99, value: th.turn_batch_min != null ? th.turn_batch_min : "", placeholder: "the usual number"}),
   };
-  for (const [v, t] of RULE_SERVERS) f.deny.append(el("option", {value: v, text: t, selected: (th.deny_server || []).includes(v)}));
   for (const k of ["task", "server"]) f[k].dataset.was = f[k].value;
   ruleFields = f;
   $("rules-form").replaceChildren(
@@ -4277,8 +4276,11 @@ function openRule(r) {
     ruleField("Name", f.name), ruleField("Why", f.why),
     ruleField("Kind of job", f.task), ruleField("Server", f.server),
     ruleField("Strata in use", f.busy), ruleField("Cloud allowed", f.cloud),
-    ruleField("Keep the job off", f.deny, el("span", {class: "side"}, "Ctrl (Cmd) and click picks more than one; the job then goes to another server")),
-    ruleField("No turn on the other model", f.noturn),
+    el("div", {class: "fld", role: "group", "aria-labelledby": "rf-deny"}, el("span", {class: "lbl", id: "rf-deny"}, "Keep the job off"),
+      ...f.deny.map((d) => el("label", {class: "sw"}, d.box, el("span", {text: d.t[0].toUpperCase() + d.t.slice(1)}))),
+      el("span", {class: "side"}, "It goes to another server, or waits for one.")),
+    el("div", {class: "fld", role: "group", "aria-labelledby": "rf-turn"}, el("span", {class: "lbl", id: "rf-turn"}, "Lemonade turns"),
+      el("label", {class: "sw"}, f.noturn, el("span", {text: "Start no turn while this is so"}))),
     ruleField("Let the job wait, seconds", f.hold),
     ruleField("Jobs needed before a turn", f.batch),
     el("p", {class: "rule-save"}, el("button", {class: "btn primary", type: "button", text: "Save the rule", onclick: submitRule}),
@@ -4298,7 +4300,9 @@ async function submitRule() {
   const yn = (k, s) => { if (s.value === "1") w[k] = true; else if (s.value === "0") w[k] = false; else delete w[k]; };
   yn("strata_busy", f.busy);
   yn("cloud_ok", f.cloud);
-  const off = Array.from(f.deny.selectedOptions).map((o) => o.value);
+  const off = f.deny.filter((d) => d.box.checked).map((d) => d.v);
+  // names the form has no box for stay as they were ("nvidia", the cloud's older name, goes with the cloud's box)
+  for (const v of th.deny_server || []) if (!RULE_SERVERS.some(([k]) => k === v) && (v !== "nvidia" || off.includes("cloud"))) off.push(v);
   if (off.length) th.deny_server = off; else delete th.deny_server;
   if (f.noturn.checked) th.no_turn = true; else delete th.no_turn;
   const num = (k, inp) => { const v = inp.value === "" ? null : Number(inp.value); if (v !== null && !Number.isNaN(v)) th[k] = v; else delete th[k]; };
