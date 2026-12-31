@@ -1152,7 +1152,7 @@ def activity(jobs, st, have, providers, nas, settings, gate=None, maint=None, cl
                      pc if on == "strata" else ("off", "Off")))
     if have["lemonade"]:
         tabs.append(("lemonade", "Lemonade", ("down", "Not connected") if away else pc if on == "lemonade" else
-                     ("down", "Not answering") if st.get("lemonade") == "down" else ("off", "Off")))
+                     ("off", {"down": "Not running", "idle": "No model loaded"}.get(st.get("lemonade"), "Off"))))
     if nas:
         # A box busy answering the queue can be slow for the page's 2-second probe: only call it "not answering"
         # when nothing has come from it for NAS_QUIET_S, the way the queue itself still uses it meanwhile.
@@ -1704,7 +1704,7 @@ button { margin-top: 14px; width: 100%; padding: 9px; border: 0; border-radius: 
 button:hover { background: #ff9216; }
 .err { color: #f07a6e; margin: 12px 0 0; }
 .where { margin-left: 6px; padding: 1px 8px; border: 1px solid #464646; border-radius: 999px; color: #a9a9a9;
-  font-size: .74rem; font-weight: 600; vertical-align: 2px; }
+  font-size: .76rem; font-weight: 600; vertical-align: 2px; }
 .where.hub { border-color: rgba(230,126,0,.55); background: rgba(230,126,0,.14); color: #ffa53d; }
 .page-foot { position: fixed; left: 0; right: 0; bottom: 12px; margin: 0; text-align: center; color: #7a7a7a;
   font: .72rem ui-monospace, SFMono-Regular, Consolas, monospace; }
@@ -1756,7 +1756,7 @@ h1 { margin: 0; font-size: 1.2rem; font-weight: 600; letter-spacing: -.01em; }
 .sgroup { display: flex; align-items: center; gap: 8px 10px; flex-wrap: wrap; min-width: 0; max-width: 100%; }
 .sgroup[hidden] { display: none; }
 .sg-c { display: contents; }
-.sg-l { font-size: .72rem; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--faint);
+.sg-l { font-size: .76rem; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--faint);
   white-space: nowrap; }   /* its own row under the tabs and switches: the chips get the full width; a long chip shrinks, not the page */
 .srv { display: flex; align-items: center; gap: 8px; padding: 5px 12px 5px 10px; border: 1px solid var(--line);
   border-radius: 999px; background: var(--panel); font-size: .87rem; color: var(--muted); }
@@ -1842,17 +1842,17 @@ h2 { margin: 0 0 10px; font-size: .95rem; font-weight: 600; color: var(--text); 
 .btn.icon { padding: 4px 6px; line-height: 0; }
 .btn.icon svg { width: 14px; height: 14px; stroke: currentColor; fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .acts { display: flex; gap: 6px; } .acts .danger:not(:first-child) { margin-left: 6px; }
-.place { font-size: .74rem; color: var(--faint); font-variant-numeric: tabular-nums; margin-top: 4px; }
+.place { font-size: .76rem; color: var(--faint); font-variant-numeric: tabular-nums; margin-top: 4px; }
 .title { font-weight: 500; }
 button.title { display: block; max-width: 100%; padding: 0; border: 0; background: none; text-align: left; cursor: pointer; font: inherit; font-weight: 500; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-h3.h { margin: 0 0 10px; font-size: .95rem; font-weight: 600; color: var(--text); }
+h3.h, h4.h { margin: 0 0 10px; font-size: .95rem; font-weight: 600; color: var(--text); }
 .title.from-prompt { font-weight: 400; color: var(--muted); }
 .meta .chain { color: var(--accent-text); }
 .meta .mark { font-variant-numeric: tabular-nums; font-weight: 600; }
 .meta .m-good { color: var(--ok); } .meta .m-mixed { color: var(--switch); } .meta .m-poor { color: var(--bad); }
 .row-err { margin-top: 4px; font-size: .8rem; color: var(--bad); overflow-wrap: anywhere; }
-.jobs h3.day { margin: 0; padding: 10px 16px 6px; font-size: .74rem; font-weight: 600; color: var(--muted);
+.jobs h3.day { margin: 0; padding: 10px 16px 6px; font-size: .76rem; font-weight: 600; color: var(--muted);
   text-transform: uppercase; letter-spacing: .05em; background: var(--panel-2); border-top: 1px solid var(--line); }
 .jobs h3.day:first-child { border-top: 0; }
 .ans-tools { display: inline-flex; gap: 14px; }
@@ -2004,7 +2004,7 @@ details.more[open] > summary { margin-bottom: 10px; }
 .track { height: 6px; background: var(--panel-2); border-radius: 3px; margin-top: 5px; overflow: hidden; }
 .fill { height: 100%; background: var(--wait); border-radius: 3px; transition: width .25s ease-out; }
 .loaded .fill { background: var(--accent); }
-.tag { font-size: .72rem; color: var(--accent-text); margin-left: 6px; font-family: var(--sans); }
+.tag { font-size: .76rem; color: var(--accent-text); margin-left: 6px; font-family: var(--sans); }
 .tag.kind { color: var(--muted); }
 .mark { min-width: 0; }
 .st-marks { margin-top: 16px; }
@@ -2052,7 +2052,7 @@ a.srv { color: inherit; text-decoration: none; } a.srv:hover { border-color: var
 .tl b { flex: 1; min-width: 0; border-radius: 2px 2px 0 0; }
 .tl b.idle { height: 2px; background: var(--line); border-radius: 1px; }
 .tl b.live, .kd.holds { background-image: repeating-linear-gradient(135deg, rgba(0,0,0,.38) 0 2px, transparent 2px 5px); }
-.tl-axis { display: flex; justify-content: space-between; margin-top: 4px; font-size: .72rem; color: var(--faint);
+.tl-axis { display: flex; justify-content: space-between; margin-top: 4px; font-size: .76rem; color: var(--faint);
   font-variant-numeric: tabular-nums; }
 .legend { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 8px 0 14px; padding: 0; list-style: none; font-size: .76rem; color: var(--muted); }
 .legend li { display: flex; align-items: center; gap: 6px; }
@@ -2061,7 +2061,7 @@ a.srv { color: inherit; text-decoration: none; } a.srv:hover { border-color: var
 .k-fail { background: var(--bad); } .k-live { background: var(--accent); }
 .list .who { display: flex; align-items: center; gap: 8px; min-width: 0; overflow: hidden; }
 .list .who .mono, .list li > .mono { min-width: 0; }
-.list .x { color: var(--faint); font-size: .74rem; font-variant-numeric: tabular-nums; }
+.list .x { color: var(--faint); font-size: .76rem; font-variant-numeric: tabular-nums; }
 .list .t .ran { color: var(--faint); }
 .list .t .when { color: var(--muted); }
 
@@ -2089,7 +2089,7 @@ pre .nh.first { margin-top: 0; }
 .empty .last { margin: 14px 0 0; font-size: .84rem; color: var(--faint); }
 .empty .last .link { color: var(--muted); text-decoration-color: var(--line-2); }
 .nbadge { display: inline-block; min-width: 18px; margin-left: 6px; padding: 0 5px; border-radius: 9px; background: var(--accent);
-  color: var(--on-accent); font-size: .72rem; font-weight: 700; line-height: 18px; text-align: center; font-variant-numeric: tabular-nums; }
+  color: var(--on-accent); font-size: .76rem; font-weight: 700; line-height: 18px; text-align: center; font-variant-numeric: tabular-nums; }
 .qbadge { background: var(--wait-soft); color: var(--wait); }   /* jobs in hand: calmer than a new notice */
 [hidden] { display: none !important; }   /* hidden always wins over a display rule (grid, flex) */
 .set-sec { margin-top: 16px; }
@@ -2108,7 +2108,7 @@ pre .nh.first { margin-top: 0; }
 .rm-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 4px 18px; }
 .rm-list label { display: flex; gap: 10px; align-items: flex-start; padding: 6px 0; font-size: .86rem; cursor: pointer; }
 .rm-list label .side { display: block; font-size: .8rem; margin-top: 1px; }
-.rm-tag { font-size: .7rem; color: var(--muted); border: 1px solid var(--line-2); border-radius: 999px; padding: 0 6px;
+.rm-tag { font-size: .76rem; color: var(--muted); border: 1px solid var(--line-2); border-radius: 999px; padding: 0 6px;
   white-space: nowrap; margin-left: 6px; font-weight: 500; vertical-align: 1px; }
 .rm-tag.rm-live { color: var(--ok, #3fb950); border-color: currentColor; }
 .rm-now { margin: 0 0 6px; }
@@ -2124,7 +2124,7 @@ pre .nh.first { margin-top: 0; }
 .flow { list-style: none; margin: 16px 0 0; padding: 0; display: flex; flex-wrap: wrap; align-items: center; row-gap: 14px; }
 .flow .node { border: 1px dashed var(--line-2); border-radius: 10px; padding: 10px 12px; display: grid; gap: 2px; max-width: 200px; font-size: .86rem; }
 .flow .node.start { border-color: var(--accent-line); }
-.flow .conn { display: flex; flex-direction: column; align-items: center; min-width: 64px; color: var(--faint); font-size: .7rem; text-align: center; padding: 0 4px; }
+.flow .conn { display: flex; flex-direction: column; align-items: center; min-width: 64px; color: var(--faint); font-size: .76rem; text-align: center; padding: 0 4px; }
 .flow .conn::before { content: ""; display: block; width: 100%; min-width: 48px; height: 2px; margin: 4px 0;
   background: linear-gradient(90deg, var(--line-2), var(--line-2)) left / calc(100% - 7px) 2px no-repeat; clip-path: none; }
 .flow .conn::after { content: ""; position: relative; top: -9px; align-self: flex-end; width: 0; height: 0;
@@ -2153,10 +2153,10 @@ pre .nh.first { margin-top: 0; }
 .prow.off { background: none; border-style: dashed; } .prow.off b { color: var(--muted); } .prow.empty { display: block; }
 .pmain { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: baseline; min-width: 0; }
 .pmain .side { flex-basis: 100%; font-size: .8rem; overflow-wrap: anywhere; }
-.tag { font-size: .7rem; padding: 1px 7px; border-radius: 999px; border: 1px solid var(--line-2); color: var(--muted); }
+.tag { font-size: .76rem; padding: 1px 7px; border-radius: 999px; border: 1px solid var(--line-2); color: var(--muted); }
 .paddr { font-size: .8rem; color: var(--muted); min-width: 0; overflow-wrap: anywhere; }
 .pright { display: flex; gap: 8px; align-items: center; }
-.pbadge { font-size: .74rem; padding: 2px 9px; border-radius: 999px; background: var(--line); color: var(--muted); }
+.pbadge { font-size: .76rem; padding: 2px 9px; border-radius: 999px; background: var(--line); color: var(--muted); }
 .pbadge.ok { background: var(--ok-soft); color: var(--ok); } .pbadge.bad { background: var(--bad-soft); color: var(--bad-text); }
 .dlg { width: min(560px, calc(100vw - 32px)); max-height: calc(100vh - 48px); max-height: calc(100dvh - 48px); padding: 0; border: 1px solid var(--line-2);
   border-radius: 14px; background: var(--panel); color: var(--text); }
@@ -2175,7 +2175,7 @@ pre .nh.first { margin-top: 0; }
 .fld .row { display: flex; gap: 8px; padding: 0; cursor: auto; } .fld .row:hover { background: none; }
 .fld .row > input, .keybox { flex: 1; min-width: 0; }
 .keybox { position: relative; display: flex; } .keybox input { padding-right: 62px; }
-.keybox .eye { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); font-size: .74rem; padding: 2px 8px; }
+.keybox .eye { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); font-size: .76rem; padding: 2px 8px; }
 .fld .link { justify-self: start; font-size: .78rem; }
 .mlist { list-style: none; margin: 0; padding: 4px; border: 1px solid var(--line); border-radius: 8px; max-height: 190px; overflow: auto; }
 .mlist li { padding: 4px 6px; } .mlist label { display: flex; gap: 8px; align-items: center; font-size: .82rem; cursor: pointer; }
@@ -2201,7 +2201,7 @@ pre .nh.first { margin-top: 0; }
 .spread input { margin-top: 3px; accent-color: var(--accent); }
 .node .after { display: flex; gap: 6px; align-items: center; margin: 4px 0 2px; }
 .node .spill { display: block; width: max-content; margin-top: 4px; }
-.step-rec { font-size: .74rem; color: var(--faint); }
+.step-rec { font-size: .76rem; color: var(--faint); }
 .rec { margin-top: 14px; border: 1px solid var(--accent-line); border-radius: 10px; background: var(--accent-soft); padding: 12px 14px; display: grid; gap: 8px; }
 .rec[hidden] { display: none; }
 .rec-head { display: flex; gap: 10px; flex-wrap: wrap; align-items: baseline; }
@@ -2218,6 +2218,13 @@ pre .nh.first { margin-top: 0; }
 .step-ctl { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font-size: .8rem; }
 .step-ctl select { font-size: .78rem; }
 .sw { display: inline-flex; gap: 6px; align-items: center; cursor: pointer; }
+.rules { list-style: none; margin: 6px 0 0; padding: 0; }
+.rule { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 28px; row-gap: 4px; padding: 14px 0; border-top: 1px solid var(--line); }
+.rule:first-child { border-top: 0; } .rule > * { grid-column: 1; } .rule h4 { margin: 0; font-size: .95rem; font-weight: 600; }
+.rule-do { margin: 0; font-size: .9rem; max-width: 100ch; text-wrap: pretty; } .rule p.side { max-width: 100ch; } .rule.off :is(h4, .rule-do) { color: var(--muted); }
+.rule .rule-act { grid-column: 2; grid-row: 1 / span 4; align-self: start; display: flex; align-items: center; gap: 8px; font-size: .86rem; } .rule-act .sw { min-width: 4.2em; }
+.rules + .side { margin-top: 12px; }
+@media (max-width: 760px) { .rule { grid-template-columns: minmax(0, 1fr); } .rule .rule-act { grid-column: 1; grid-row: auto; margin-top: 6px; } }
 .moves { margin-left: auto; display: inline-flex; gap: 4px; }
 .btn.step-mv { padding: 2px 8px; line-height: 1.2; font-size: .9rem; }
 .set-row select, .step-ctl select, .spread select, .node select { font: inherit; font-size: .8rem; color: var(--text); background: var(--panel-2); border: 1px solid var(--line-2);
@@ -2298,7 +2305,7 @@ details.sv-more { margin-top: 14px; padding-top: 8px; } .sv-more ul { list-style
 .brand img { display: block; border-radius: 7px; }
 /* until the first answer arrives: what it will fill is kept out of sight, so nothing is seen jumping into place */
 body.boot #servers, body.boot main { visibility: hidden; }
-.where { padding: 1px 8px; border: 1px solid var(--line); border-radius: 999px; color: var(--muted); font-size: .74rem;
+.where { padding: 1px 8px; border: 1px solid var(--line); border-radius: 999px; color: var(--muted); font-size: .76rem;
   font-weight: 600; letter-spacing: .02em; white-space: nowrap; }
 .where.hub { border-color: var(--accent-line); background: var(--accent-soft); color: var(--accent-text); }
 .page-foot { margin: 26px 0 22px; text-align: center; color: var(--faint);
@@ -2418,7 +2425,7 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
 .chart { display: grid; grid-template-columns: 34px minmax(0, 1fr); gap: 0 8px; margin-top: 8px; }
 .right .long { color: var(--accent-text); }
 .busy-line { margin: 10px 0 0; } .busy-line b { color: var(--text); font-weight: 500; }
-.chart .y { display: flex; flex-direction: column; justify-content: space-between; height: 170px; font-size: .72rem;
+.chart .y { display: flex; flex-direction: column; justify-content: space-between; height: 170px; font-size: .76rem;
   color: var(--muted); text-align: right; font-variant-numeric: tabular-nums; }
 .chart .plot { position: relative; height: 170px; display: flex; align-items: flex-end; gap: 3px; border-bottom: 1px solid var(--line-2);
   background: repeating-linear-gradient(to top, transparent 0 calc(25% - 1px), var(--line) calc(25% - 1px) 25%); }
@@ -2427,7 +2434,7 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
 .chart .col i { display: block; width: 100%; min-height: 0; }
 .chart .col i.ok { background: var(--wait); } .chart .col i.fail { background: var(--bad); } .chart .col i.ref { background: var(--line-2); }
 .chart .col i:last-child { border-radius: 3px 3px 0 0; }
-.chart .x { grid-column: 2; display: flex; justify-content: space-between; margin-top: 4px; font-size: .7rem; color: var(--faint);
+.chart .x { grid-column: 2; display: flex; justify-content: space-between; margin-top: 4px; font-size: .76rem; color: var(--faint);
   font-variant-numeric: tabular-nums; }
 .mixbar { display: flex; height: 8px; gap: 2px; border-radius: 4px; overflow: hidden; margin: 10px 0 10px; }
 .mixbar i { display: block; min-width: 3px; }
@@ -2634,14 +2641,14 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
       <h3 class="h" style="margin-top:18px">Reminded to use the queue</h3>
       <p class="side">Times an agent's hook suggested a side job could go to the queue. Many reminders and few jobs
         above means a chat keeps doing side jobs itself.</p><div id="mix-nudge"></div>
-      <h4 class="h" style="margin-top:12px">Reminders by agent</h4><div id="mix-nudge-agent"></div>
-      <h4 class="h" style="margin-top:12px">Jobs by agent</h4>
+      <h4 class="h" style="margin-top:20px">Reminders by agent</h4><div id="mix-nudge-agent"></div>
+      <h4 class="h" style="margin-top:20px">Jobs by agent</h4>
       <p class="side">Jobs the queue was told an agent sent. Reminders and jobs by the same agent sit beside each
         other, so many reminders and few jobs above shows a chat still doing side jobs itself.</p><div id="mix-job-agent"></div>
-      <h3 class="h" style="margin-top:18px">Where done jobs ran</h3><div id="mix-srv"></div></section>
+      <h3 class="h" style="margin-top:24px">Where done jobs ran</h3><div id="mix-srv"></div></section>
   </div>
   <section class="box st-marks" id="st-marks">
-    <div class="box-head"><h3 class="h">Marks <button class="info" type="button" data-tip="The average mark chats gave each model's answers, from 1 (useless) to 10 (used as it was), by kind of job. A helper model held back from a kind of job has averaged under 4 over at least 5 marks; Learn from marks under Limits turns that off." aria-label="About Marks: The average mark chats gave each model's answers, from 1 (useless) to 10 (used as it was), by kind of job. A helper model held back from a kind of job has averaged under 4 over at least 5 marks; Learn from marks under Limits turns that off."><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M8 7.2v4M8 4.9v.1"/></svg></button></h3><p class="side" id="mk-sub"></p></div>
+    <div class="box-head"><h3 class="h">Marks <button class="info" type="button" data-tip="The average mark chats gave each model's answers, from 1 (useless) to 10 (used as it was), by kind of job. A helper model held back from a kind of job has averaged under 4 over at least 5 marks; Learn from marks under Limits turns that off." aria-label="About Marks: The average mark chats gave each model's answers, from 1 (useless) to 10 (used as it was), by kind of job. A helper model held back from a kind of job has averaged under 4 over at least 5 marks; Learn from marks under Limits turns that off."><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M8 7.2v4M8 4.9v.1"/></svg></button></h3><p class="side" id="mk-sub" style="max-width:none"></p></div>
     <div class="mk-held" id="mk-held" hidden><h4 class="h mk-h">Also held back now</h4><div class="bars" id="mk-held-rows"></div></div>
     <div class="st-grid mk-grid" id="mk-grid">
       <div><h4 class="h mk-h">How answers were marked</h4><div id="mix-band"></div>
@@ -2839,7 +2846,7 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
   <section class="box set-sec">
     <div class="box-head"><h3 class="h">The rules</h3>
       <button class="btn primary" type="button" id="rules-add">+ Add a rule</button></div>
-    <div id="rules-list"></div>
+    <ul class="rules" id="rules-list"></ul>
     <p class="side"><button class="btn" type="button" id="rules-reset">Restore the built-in rules</button>
       <span id="rules-note" role="status"></span></p>
   </section>
@@ -4184,22 +4191,25 @@ async function saveRules(body, ok) {
     data.rules = await postRules(body);
     renderRules();
     if (ok) ruleNote(ok);
-  } catch (e) { ruleNote(e.message, true); }
+    return true;
+  } catch (e) { ruleNote(e.message, true); return false; }
 }
 function ruleRow(r) {
-  const hit = r.hits ? `stopped things ${r.hits}\u00d7` + (r.last ? `, last ${ago(r.last)}` : "")
-                     : "has not stopped anything yet";
-  return el("div", {class: "set-row" + (r.on ? "" : " off")},
-    el("div", {class: "top"}, el("b", {text: r.name || "a rule"}),
+  const hit = r.hits ? `Stopped things ${r.hits}\u00d7` + (r.last ? `, last ${ago(r.last)}` : "")
+                     : "Has not stopped anything yet";
+  const name = r.name || "a rule";
+  return el("li", {class: "rule" + (r.on ? "" : " off")},
+    el("h4", {text: name}),
+    el("p", {class: "rule-do", text: (r.lines || []).join("  \u2192  ")}),
+    r.why ? el("p", {class: "side", text: r.why}) : null,
+    el("p", {class: "side rule-hit", text: hit}),
+    el("div", {class: "rule-act"},
       el("label", {class: "sw"},
-        el("input", {type: "checkbox", checked: r.on, "aria-label": "Switch for " + (r.name || "the rule"),
+        el("input", {type: "checkbox", checked: r.on, "aria-label": "Switch for " + name,
           onchange: (e) => saveRules({action: "on", id: r.id, on: e.target.checked})}),
-        el("span", {text: r.on ? "On" : "Off"}))),
-    el("div", {class: "why"}, (r.lines || []).join("  \u2192  ")),
-    r.why ? el("div", {class: "why sub", text: r.why}) : null,
-    el("div", {class: "why sub"}, hit, " \u00b7 ",
-      el("button", {class: "btn", type: "button", text: "Edit", onclick: () => openRule(r)}),
-      el("button", {class: "btn", type: "button", text: "Remove", onclick: () => {
+        el("span", {text: r.on ? "On" : "Off"})),
+      el("button", {class: "btn", type: "button", text: "Edit", "aria-label": "Edit the rule " + name, onclick: () => openRule(r)}),
+      el("button", {class: "btn", type: "button", text: "Remove", "aria-label": "Remove the rule " + name, onclick: () => {
         if (!confirm(`Remove the rule \u201c${r.name || "a rule"}\u201d?`)) return;
         saveRules({action: "remove", id: r.id}, "Removed.");
       }})));
@@ -4250,7 +4260,7 @@ function openRule(r) {
       el("button", {class: "btn", type: "button", text: "Cancel", onclick: closeRule})));
   f.name.focus();
 }
-function submitRule() {
+async function submitRule() {
   const f = ruleFields, e = ruleEditing || {};
   const w = {...(e.when || {})}, th = {...(e.then || {})};
   const one = (k, v) => { if (v) w[k] = [v]; else delete w[k]; };
@@ -4267,8 +4277,10 @@ function submitRule() {
   num("turn_batch_min", f.batch);
   const body = {action: ruleEditing ? "save" : "add", name: f.name.value, why: f.why.value, when: w, then: th};
   if (ruleEditing) body.id = ruleEditing.id;
-  closeRule();
-  saveRules(body, "Saved.");
+  const save = $("rules-form").querySelector(".btn.primary");
+  save.disabled = true;                       // one press, one rule
+  if (await saveRules(body, "Saved.")) { closeRule(); renderRules(); $("rules-add").focus(); }
+  else save.disabled = false;                 // refused: what was typed stays, to be corrected
 }
 function renderRules() {
   if (ruleFields) return;      // the form is open: don't redraw it under the person typing
@@ -4797,7 +4809,8 @@ function renderFlow() {
         onchange: (ev) => saveSettings({cloud_spill: Number(ev.target.value)}, "going to the cloud sooner")},
       ...(data.cloud_spills || [0]).map(n => el("option", {value: String(n), text: n ? n + " jobs" : "never",
         selected: n === data.settings.cloud_spill ? "" : null})))));
-  if (!c.length) flow.append(el("li", {class: "node", text: "No cloud models are set up: list them in config.json's \"cloud\"."}));
+  if (!c.length) flow.append(el("li", {class: "conn", "aria-hidden": "true"}, el("span")),
+    el("li", {class: "node", text: "No cloud models yet. Add one below."}));
   const waits = data.cloud_waits || [];
   c.forEach((e, i) => {
     const [st, why] = stepState(e), cut = e.model.indexOf("/"), prov = e.model.slice(0, cut), name = e.model.split("/").pop();

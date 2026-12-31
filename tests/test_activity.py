@@ -143,10 +143,10 @@ class Tabs(unittest.TestCase):
         self.assertEqual([r["ok"] for r in t["strata"]["recent"]], [True, False])
 
 
-    def test_a_guided_runs_review_and_a_lemonade_that_doesnt_answer(self):
+    def test_a_guided_runs_review_and_a_lemonade_that_rests(self):
         self.assertEqual(tabs([job("strata", 60, 30, external=True)], have=ALL)["strata"]["recent"], [])
-        self.assertEqual(tabs(st={"server": None, "lemonade": "down"}, have=ALL)["lemonade"]["state"], "Not answering")
-        self.assertEqual(tabs(st={"server": None, "lemonade": "idle"}, have=ALL)["lemonade"]["state"], "Off")
+        self.assertEqual(tabs(st={"server": None, "lemonade": "down"}, have=ALL)["lemonade"]["state"], "Not running")   # it rests between turns: no alarm
+        self.assertEqual(tabs(st={"server": None, "lemonade": "idle"}, have=ALL)["lemonade"]["state"], "No model loaded")
 
 
 class ThePage(unittest.TestCase):
