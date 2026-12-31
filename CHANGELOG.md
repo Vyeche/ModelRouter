@@ -6,6 +6,9 @@
 - **The numbers per model need a sign-in.** `/api/field-stats` gave model names, job counts and marks (never prompts or
   answers) to anyone who could reach the dashboard's address.
 
+### Docs
+- The README shows the HOL scan result beside the Blood add-on.
+
 ### Fixed
 - **A Lemonade turn follows your rules.** A rule such as "Lemonade for everyday jobs, not for code" kept those jobs off
   Lemonade only outside a turn. Now it holds there too, and the job goes to another server without waiting for a turn.

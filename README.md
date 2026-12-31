@@ -693,6 +693,8 @@ shows its own queue folder, starts nothing on the PC (no job, no Lemonade turn) 
 
 Every caller should treat the router as optional: if it's missing, slow (over 4 s) or fails, run the job without a hint.
 
+[![HOL Blood scan](https://img.shields.io/endpoint?url=https%3A%2F%2Fhol.org%2Fapi%2Fregistry%2Fbadges%2Fblood%2Fawesome-model-router-for-blood)](https://hol.org/registry/blood-lang/awesome-model-router-for-blood/trust)
+
 **For an app that should get less:** the optional [Blood add-on](blood/README.md) offers only `advise`, `queue`, `submit` and
 `result`, takes text jobs only, and gives the app no way to send one to the cloud. You build it yourself; nothing else needs it.
 
