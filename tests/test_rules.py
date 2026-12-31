@@ -143,6 +143,24 @@ class Rules(unittest.TestCase):
         self.assertIsNone(rules.blocked_by([r], {"server": "strata"}, 11.0))
         self.assertEqual(r["hits"], 1)
 
+    def test_a_job_that_stays_stopped_counts_once(self):
+        r = a_rule("stays", then={"deny_server": ["lemonade"], "no_turn": True})
+        for t in range(0, 900, 5):
+            rules.blocked_by([r], rules.job_ctx({"id": "j1"}, {"server": "lemonade"}), 1000.0 + t)
+            rules.blocked_turn([r], {"server": "lemonade"}, 1000.0 + t)
+        self.assertEqual(r["hits"], 2)                                      # one job, one turn
+        rules.blocked_by([r], rules.job_ctx({"id": "j2"}, {"server": "lemonade"}), 2000.0)
+        self.assertEqual(r["hits"], 3)
+
+    def test_the_size_rule_reads_the_size_a_job_really_has(self):
+        ctx = lambda n: rules.job_ctx({"id": "x", "task": "chat", "context": n}, {"server": "lemonade"})
+        self.assertEqual(rules.blocks_server(rules.default_rules(), ctx(54000))["id"], "small-models-not-for-long-text")
+        self.assertIsNone(rules.blocks_server(rules.default_rules(), ctx(9000)))
+
+    def test_odd_values_in_a_rule_stop_nothing(self):
+        self.assertIsNone(rules.blocks_turn([a_rule("odd", then={"deny_server": 1})], {"server": "lemonade"}))
+        self.assertTrue(rules.as_page([a_rule("hours", when={"hour_between": [1.0, 7.0]}, then={"no_turn": True})]))
+
     def test_turn_batch_min_takes_the_smallest_of_matching_rules(self):
         many = [
             a_rule("five", then={"turn_batch_min": 5}),

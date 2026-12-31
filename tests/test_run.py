@@ -32,7 +32,7 @@ class RunOutcomes(unittest.TestCase):
         j.update(kw)
         return td.tb.BatchUnits.job(self, **j)
 
-    def run_job(self, where="strata", model="m", answer=("an answer", "m-used"), raises=None, during=None):
+    def run_job(self, where="strata", model="m", answer=("an answer", "m-used"), raises=None, during=None, cloud=("nvidia/x",)):
         """Run JID on `where` with the model call stood in: it returns `answer`, or raises `raises`, after calling
         `during` (to change the job meanwhile). Returns (the job as saved, prompts the model was sent)."""
         bq = self.bq
@@ -51,7 +51,8 @@ class RunOutcomes(unittest.TestCase):
         with mock.patch.object(bq, names[where], model_call), \
                 mock.patch.object(bq, "write_note", lambda job, answer, *a, **k: {"note": "the note", "by": "m"}), \
                 mock.patch.object(bq, "look_over", lambda *a, **k: None), \
-                mock.patch.object(bq, "cloud_skips", lambda: {}):
+                mock.patch.object(bq, "cloud_skips", lambda: {}), \
+                mock.patch.object(bq, "cloud_models", lambda *a, **k: list(cloud)):
             bq._run(JID, where, model, False)
         return bq.load(JID), sent
 
@@ -116,6 +117,24 @@ class RunOutcomes(unittest.TestCase):
         j, _ = self.run_job(answer=(self.bq.Cut("half an ans"), "m-used"))
         self.assertEqual((j["status"], j["ran_on"]["truncated"]), ("done", True))
         self.assertIn(self.bq.CUT_NOTE, j["ran_on"]["notes"])
+
+    def test_a_job_the_cloud_cant_take_is_never_handed_to_it(self):
+        """No cloud model, the cloud lane at 0, its rounds used up, or a named local model: handed over, no lane at all
+        could take the job and it waited until it expired."""
+        named = {"override": {"model": "iq3s", "where": "strata"}, "fits": {"iq3s": False}}
+        for job, cloud, settings in (({}, (), {}), ({}, ("nvidia/x",), {"cloud_parallel": 0}),
+                                     ({"cloud_given_up": True}, ("nvidia/x",), {}), (named, ("nvidia/x",), {}),
+                                     ({"tool_groups": ["web"]}, ("nvidia/x",), {})):
+            self.settings(**{"cloud_parallel": 1, **settings})
+            for answer, want in ((self.bq.Cut("half an ans"), "done"), ("", "failed")):
+                self.running(cloud_ok=True, **job)
+                j, _ = self.run_job(answer=(answer, "m-used"), cloud=cloud)
+                self.assertEqual(j["status"], want, (job, cloud, settings))
+
+    def test_a_chain_that_used_tools_never_runs_in_the_cloud(self):
+        self.running(cloud_ok=True, tool_groups=["web"])
+        j, sent = self.run_job("nvidia")
+        self.assertEqual((j["status"], sent), ("failed", []))
 
     def test_not_now_waits_with_a_pause(self):
         self.running()
@@ -282,6 +301,9 @@ class RunOutcomesForTheHub(RunOutcomes):
         self.assertIs(j["provider_down"], True)                         # it says so, and the hub counts it
         self.running(task="chat")
         self.assertIs(self.run_job("provider", "lms/small", raises=self.bq.NotThere("off"))[0]["provider_down"], False)
+
+    # The hub knows its own cloud, and sends no job of a chain that used tools to another machine at all.
+    test_a_job_the_cloud_cant_take_is_never_handed_to_it = test_a_chain_that_used_tools_never_runs_in_the_cloud = None
 
     def run_job(self, where="strata", model="m", answer=("an answer", "m-used"), raises=None, during=None):
         bq = self.bq

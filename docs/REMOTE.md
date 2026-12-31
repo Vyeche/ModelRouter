@@ -17,7 +17,8 @@ GPU PC: remote_worker.py --dials out, takes requests, answers----+   (the GPU PC
 - **The tailnet encrypts the traffic** (plain HTTP inside WireGuard, so tokens never cross the wire in the clear).
   The port is published on the home server's tailnet address only, never the LAN or
   the internet.
-- **If the GPU PC is asleep or off,** callers get a plain "isn't connected right now" answer at once, never a hang.
+- **If the GPU PC is asleep or off,** callers get a plain "isn't connected right now" answer at once. If it goes away in
+  the middle of a call, the caller hears that within about a minute, and that the call may have been done.
 
 ## Rules for remote callers
 
@@ -49,13 +50,25 @@ GPU PC: remote_worker.py --dials out, takes requests, answers----+   (the GPU PC
    as stack variables. The sync service fetches the code every two minutes, and the front door restarts itself when
    it changes. It comes from the public GitHub repository's `main`. To stay on one release (0.2.0 or later), set
    `MR_REPO_REF` to its tag; to use your own copy, set `MR_REPO_URL` to any git address that needs no sign-in.
+   The stack file also holds the hub's settings, and they must have a value even while the hub is off. Without a hub,
+   set these as they are; nothing uses them until you turn the hub on ([HUB-SETUP.md](HUB-SETUP.md)):
+   ```
+   MR_HUB_USER=65534:65534
+   MR_HUB_MACHINE=none
+   MR_JOBS_DIR=/hub-not-set-up/jobs
+   MR_HUB_SECRETS=/hub-not-set-up/secrets
+   MR_HUB_PUB_PORT=8181
+   MR_DASH_PUB_PORT=8182
+   MR_DASH_HOSTS=none
+   ```
 4. **On the GPU PC:** put the worker token in `~/.config/model-router/worker-token` (mode 600), and
    `MR_FRONT_DOOR_URL=http://<server tailnet address>:<port>` in `~/.config/model-router/worker.env`. Then:
    ```
+   mkdir -p ~/.config/systemd/user
    sed "s|%h/ModelRouter|$PWD|" systemd/model-router-worker.service > ~/.config/systemd/user/model-router-worker.service
    systemctl --user daemon-reload && systemctl --user enable --now model-router-worker
    ```
-5. **Check:** `curl http://<server tailnet address>:<port>/health` says `{"ok": true, "worker": true}`.
+5. **Check:** `curl http://<server tailnet address>:<port>/health` says `"ok": true` and `"worker": true`, with the version it runs.
 
 ## Connect a chat
 
@@ -79,6 +92,5 @@ moved, so nothing else changes. To stop the front door, stop the `model-router` 
 
 ## What's not there yet
 
-- Images and files from remote callers.
 - An OpenAI-style `/v1/chat/completions` route for other apps (see the plan).
 - Per-client rate limits: each client still has the queue's per-caller limit.

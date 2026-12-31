@@ -18,6 +18,7 @@ Actions: cancel, move a waiting job (run next, up, down) and run a finished job 
 Standard library only.
 """
 import argparse
+import bisect
 import collections
 import concurrent.futures
 import contextlib
@@ -398,6 +399,11 @@ def rules_action(body):
     if not isinstance(body, dict):
         raise ValueError("bad request")
     where = bq.jobs_dir()
+    with rules.locked(where):
+        return _rules_change(body, where)
+
+
+def _rules_change(body, where):
     rs = rules.load(where)
     act = body.get("action")
     if act == "on":
@@ -489,8 +495,8 @@ def provider_action(body):
             if a == "ollama":
                 mr.refresh_config()
                 _forget_ollama()
-        bq.notify("changed", name, (f"Address changed to {urllib.parse.urlsplit(url).netloc}" if url
-                                    else "Address back to the default") + " on the Settings page")
+            bq.notify("changed", name, (f"Address changed to {urllib.parse.urlsplit(url).netloc}" if url
+                                        else "Address back to the default") + " on the Settings page")
         return {"ok": True}
     raise ValueError("unknown action")
 
@@ -689,13 +695,14 @@ def _buckets(rs, now, span, since):
         start = (now // step + 1) * step - n * step
     else:   # calendar days on this PC's clock, so a bar labelled Dec 8 holds Dec 8's jobs
         lt = time.localtime(now)
-        start = time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday - (n - 1), 0, 0, 0, 0, 0, -1))
+        starts = [time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday - i, 0, 0, 0, 0, 0, -1)) for i in range(n - 1, -1, -1)]
+        start = starts[0]          # one by one: a day is 23 or 25 hours long when the clocks change
     rows = [[0, 0, 0, 0.0] for _ in range(n)]
     for r in rs:
         t = r.get("finished") or r.get("created")
         if not t or t < start:
             continue
-        i = min(n - 1, int((t - start) // step))
+        i = min(n - 1, int((t - start) // step)) if step == 3600 else bisect.bisect_right(starts, t) - 1
         st = r.get("status")
         if st == "done":
             rows[i][0] += 1
@@ -704,7 +711,10 @@ def _buckets(rs, now, span, since):
             rows[i][1] += 1
         elif st == "refused":
             rows[i][2] += 1
-    return {"step": step, "start": start, "rows": rows}
+    out = {"step": step, "start": start, "rows": rows}
+    if step != 3600:               # the dates themselves: a browser in another time zone would name the day before
+        out["days"] = [time.strftime("%Y-%m-%d", time.localtime(t)) for t in starts]
+    return out
 
 
 _nas = {"t": 0, "v": None}
@@ -1152,7 +1162,7 @@ def activity(jobs, st, have, providers, nas, settings, gate=None, maint=None, cl
                      pc if on == "strata" else ("off", "Off")))
     if have["lemonade"]:
         tabs.append(("lemonade", "Lemonade", ("down", "Not connected") if away else pc if on == "lemonade" else
-                     ("down", "Not answering") if st.get("lemonade") == "down" else ("off", "Off")))
+                     ("off", {"down": "Not running", "idle": "No model loaded"}.get(st.get("lemonade"), "Off"))))
     if nas:
         # A box busy answering the queue can be slow for the page's 2-second probe: only call it "not answering"
         # when nothing has come from it for NAS_QUIET_S, the way the queue itself still uses it meanwhile.
@@ -1298,7 +1308,7 @@ def state():
     policy = bq._policy()            # with the cloud models from config.json
     hub = hub_machine()
     st = hub["state"] if hub else mr.live_state(timeout=2)      # the hub never reads the home server as if it were the PC
-    jobs = [bq._settle(j) for j in bq.all_jobs()]
+    jobs = bq.all_jobs() if bq.look_only() else [bq._settle(j) for j in bq.all_jobs()]     # looking changes nothing
     per_model = {}
     for j in jobs:
         if j.get("status") == "waiting" and j.get("fits"):
@@ -1420,6 +1430,7 @@ def state():
 
 class Handler(BaseHTTPRequestHandler):
     server_version = f"model-router-dashboard/{mr.VERSION_ID}"
+    timeout = 30        # a line that says nothing this long is closed; it held a thread for good, before any sign-in
 
     def log_message(self, format, *args):  # noqa: A002 (quiet: no access log)
         pass
@@ -1482,13 +1493,13 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/api/field-stats":
             try:
                 return self._send(200, json.dumps(bq.field_stats()))
-            except Exception as e:
-                return self._send(500, json.dumps({"error": f"{type(e).__name__}: {e}"}))
+            except Exception:              # anyone may ask this one, so the reason stays here
+                return self._send(500, '{"error": "the numbers could not be read"}')
         if not self._authed():
             if self.path.startswith("/api/"):
                 return self._send(401, '{"error": "sign in again"}')
             return self._redirect("/login")
-        if self.path == "/":
+        if self.path.split("?")[0] == "/":
             return self._send(200, page_html(), "text/html")
         if self.path == "/api/state":
             try:
@@ -1501,7 +1512,10 @@ class Handler(BaseHTTPRequestHandler):
         if not self._host_ok() or not self._origin_ok():
             return self._send(403, '{"error": "refused"}')
         if self.path == "/login":
-            n = max(0, min(int(self.headers.get("Content-Length") or 0), 2000))
+            try:
+                n = max(0, min(int(self.headers.get("Content-Length") or 0), 2000))
+            except ValueError:
+                return self._send(400, '{"error": "bad request"}')
             got = (parse_qs(self.rfile.read(n).decode("utf-8", "replace")).get("token") or [""])[0].strip()
             if got and hmac.compare_digest(got.encode(), self.server.token.encode()):
                 return self._redirect("/", f"{COOKIE}={self.server.token}; Path=/; Max-Age={30 * 86400}; "
@@ -1512,8 +1526,8 @@ class Handler(BaseHTTPRequestHandler):
                              "/api/rules") or self.headers.get("X-Batch-Dashboard") != "1" \
                 or not self._authed():
             return self._send(403, '{"error": "refused"}')
-        if bq.look_only():             # a copy for pictures: its buttons do nothing (#269)
-            return self._send(403, json.dumps({"error": bq.LOOK_ONLY_WHY[0].upper() + bq.LOOK_ONLY_WHY[1:] + "."}))
+        if bq.look_only():             # a copy for pictures: its buttons do nothing (#269). Not 403: the page takes that for signed out
+            return self._send(409, json.dumps({"error": bq.LOOK_ONLY_WHY[0].upper() + bq.LOOK_ONLY_WHY[1:] + "."}))
         try:
             n = max(0, min(int(self.headers.get("Content-Length") or 0),
                            20000 if self.path in ("/api/settings", "/api/providers", "/api/rules") else 1000))
@@ -1704,7 +1718,7 @@ button { margin-top: 14px; width: 100%; padding: 9px; border: 0; border-radius: 
 button:hover { background: #ff9216; }
 .err { color: #f07a6e; margin: 12px 0 0; }
 .where { margin-left: 6px; padding: 1px 8px; border: 1px solid #464646; border-radius: 999px; color: #a9a9a9;
-  font-size: .74rem; font-weight: 600; vertical-align: 2px; }
+  font-size: .76rem; font-weight: 600; vertical-align: 2px; }
 .where.hub { border-color: rgba(230,126,0,.55); background: rgba(230,126,0,.14); color: #ffa53d; }
 .page-foot { position: fixed; left: 0; right: 0; bottom: 12px; margin: 0; text-align: center; color: #7a7a7a;
   font: .72rem ui-monospace, SFMono-Regular, Consolas, monospace; }
@@ -1756,7 +1770,7 @@ h1 { margin: 0; font-size: 1.2rem; font-weight: 600; letter-spacing: -.01em; }
 .sgroup { display: flex; align-items: center; gap: 8px 10px; flex-wrap: wrap; min-width: 0; max-width: 100%; }
 .sgroup[hidden] { display: none; }
 .sg-c { display: contents; }
-.sg-l { font-size: .72rem; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--faint);
+.sg-l { font-size: .76rem; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--faint);
   white-space: nowrap; }   /* its own row under the tabs and switches: the chips get the full width; a long chip shrinks, not the page */
 .srv { display: flex; align-items: center; gap: 8px; padding: 5px 12px 5px 10px; border: 1px solid var(--line);
   border-radius: 999px; background: var(--panel); font-size: .87rem; color: var(--muted); }
@@ -1842,17 +1856,17 @@ h2 { margin: 0 0 10px; font-size: .95rem; font-weight: 600; color: var(--text); 
 .btn.icon { padding: 4px 6px; line-height: 0; }
 .btn.icon svg { width: 14px; height: 14px; stroke: currentColor; fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .acts { display: flex; gap: 6px; } .acts .danger:not(:first-child) { margin-left: 6px; }
-.place { font-size: .74rem; color: var(--faint); font-variant-numeric: tabular-nums; margin-top: 4px; }
+.place { font-size: .76rem; color: var(--faint); font-variant-numeric: tabular-nums; margin-top: 4px; }
 .title { font-weight: 500; }
 button.title { display: block; max-width: 100%; padding: 0; border: 0; background: none; text-align: left; cursor: pointer; font: inherit; font-weight: 500; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-h3.h { margin: 0 0 10px; font-size: .95rem; font-weight: 600; color: var(--text); }
+h3.h, h4.h { margin: 0 0 10px; font-size: .95rem; font-weight: 600; color: var(--text); }
 .title.from-prompt { font-weight: 400; color: var(--muted); }
 .meta .chain { color: var(--accent-text); }
 .meta .mark { font-variant-numeric: tabular-nums; font-weight: 600; }
 .meta .m-good { color: var(--ok); } .meta .m-mixed { color: var(--switch); } .meta .m-poor { color: var(--bad); }
 .row-err { margin-top: 4px; font-size: .8rem; color: var(--bad); overflow-wrap: anywhere; }
-.jobs h3.day { margin: 0; padding: 10px 16px 6px; font-size: .74rem; font-weight: 600; color: var(--muted);
+.jobs h3.day { margin: 0; padding: 10px 16px 6px; font-size: .76rem; font-weight: 600; color: var(--muted);
   text-transform: uppercase; letter-spacing: .05em; background: var(--panel-2); border-top: 1px solid var(--line); }
 .jobs h3.day:first-child { border-top: 0; }
 .ans-tools { display: inline-flex; gap: 14px; }
@@ -2004,7 +2018,7 @@ details.more[open] > summary { margin-bottom: 10px; }
 .track { height: 6px; background: var(--panel-2); border-radius: 3px; margin-top: 5px; overflow: hidden; }
 .fill { height: 100%; background: var(--wait); border-radius: 3px; transition: width .25s ease-out; }
 .loaded .fill { background: var(--accent); }
-.tag { font-size: .72rem; color: var(--accent-text); margin-left: 6px; font-family: var(--sans); }
+.tag { font-size: .76rem; color: var(--accent-text); margin-left: 6px; font-family: var(--sans); }
 .tag.kind { color: var(--muted); }
 .mark { min-width: 0; }
 .st-marks { margin-top: 16px; }
@@ -2052,7 +2066,7 @@ a.srv { color: inherit; text-decoration: none; } a.srv:hover { border-color: var
 .tl b { flex: 1; min-width: 0; border-radius: 2px 2px 0 0; }
 .tl b.idle { height: 2px; background: var(--line); border-radius: 1px; }
 .tl b.live, .kd.holds { background-image: repeating-linear-gradient(135deg, rgba(0,0,0,.38) 0 2px, transparent 2px 5px); }
-.tl-axis { display: flex; justify-content: space-between; margin-top: 4px; font-size: .72rem; color: var(--faint);
+.tl-axis { display: flex; justify-content: space-between; margin-top: 4px; font-size: .76rem; color: var(--faint);
   font-variant-numeric: tabular-nums; }
 .legend { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 8px 0 14px; padding: 0; list-style: none; font-size: .76rem; color: var(--muted); }
 .legend li { display: flex; align-items: center; gap: 6px; }
@@ -2061,7 +2075,7 @@ a.srv { color: inherit; text-decoration: none; } a.srv:hover { border-color: var
 .k-fail { background: var(--bad); } .k-live { background: var(--accent); }
 .list .who { display: flex; align-items: center; gap: 8px; min-width: 0; overflow: hidden; }
 .list .who .mono, .list li > .mono { min-width: 0; }
-.list .x { color: var(--faint); font-size: .74rem; font-variant-numeric: tabular-nums; }
+.list .x { color: var(--faint); font-size: .76rem; font-variant-numeric: tabular-nums; }
 .list .t .ran { color: var(--faint); }
 .list .t .when { color: var(--muted); }
 
@@ -2089,7 +2103,7 @@ pre .nh.first { margin-top: 0; }
 .empty .last { margin: 14px 0 0; font-size: .84rem; color: var(--faint); }
 .empty .last .link { color: var(--muted); text-decoration-color: var(--line-2); }
 .nbadge { display: inline-block; min-width: 18px; margin-left: 6px; padding: 0 5px; border-radius: 9px; background: var(--accent);
-  color: var(--on-accent); font-size: .72rem; font-weight: 700; line-height: 18px; text-align: center; font-variant-numeric: tabular-nums; }
+  color: var(--on-accent); font-size: .76rem; font-weight: 700; line-height: 18px; text-align: center; font-variant-numeric: tabular-nums; }
 .qbadge { background: var(--wait-soft); color: var(--wait); }   /* jobs in hand: calmer than a new notice */
 [hidden] { display: none !important; }   /* hidden always wins over a display rule (grid, flex) */
 .set-sec { margin-top: 16px; }
@@ -2108,7 +2122,7 @@ pre .nh.first { margin-top: 0; }
 .rm-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 4px 18px; }
 .rm-list label { display: flex; gap: 10px; align-items: flex-start; padding: 6px 0; font-size: .86rem; cursor: pointer; }
 .rm-list label .side { display: block; font-size: .8rem; margin-top: 1px; }
-.rm-tag { font-size: .7rem; color: var(--muted); border: 1px solid var(--line-2); border-radius: 999px; padding: 0 6px;
+.rm-tag { font-size: .76rem; color: var(--muted); border: 1px solid var(--line-2); border-radius: 999px; padding: 0 6px;
   white-space: nowrap; margin-left: 6px; font-weight: 500; vertical-align: 1px; }
 .rm-tag.rm-live { color: var(--ok, #3fb950); border-color: currentColor; }
 .rm-now { margin: 0 0 6px; }
@@ -2124,7 +2138,7 @@ pre .nh.first { margin-top: 0; }
 .flow { list-style: none; margin: 16px 0 0; padding: 0; display: flex; flex-wrap: wrap; align-items: center; row-gap: 14px; }
 .flow .node { border: 1px dashed var(--line-2); border-radius: 10px; padding: 10px 12px; display: grid; gap: 2px; max-width: 200px; font-size: .86rem; }
 .flow .node.start { border-color: var(--accent-line); }
-.flow .conn { display: flex; flex-direction: column; align-items: center; min-width: 64px; color: var(--faint); font-size: .7rem; text-align: center; padding: 0 4px; }
+.flow .conn { display: flex; flex-direction: column; align-items: center; min-width: 64px; color: var(--faint); font-size: .76rem; text-align: center; padding: 0 4px; }
 .flow .conn::before { content: ""; display: block; width: 100%; min-width: 48px; height: 2px; margin: 4px 0;
   background: linear-gradient(90deg, var(--line-2), var(--line-2)) left / calc(100% - 7px) 2px no-repeat; clip-path: none; }
 .flow .conn::after { content: ""; position: relative; top: -9px; align-self: flex-end; width: 0; height: 0;
@@ -2153,10 +2167,10 @@ pre .nh.first { margin-top: 0; }
 .prow.off { background: none; border-style: dashed; } .prow.off b { color: var(--muted); } .prow.empty { display: block; }
 .pmain { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: baseline; min-width: 0; }
 .pmain .side { flex-basis: 100%; font-size: .8rem; overflow-wrap: anywhere; }
-.tag { font-size: .7rem; padding: 1px 7px; border-radius: 999px; border: 1px solid var(--line-2); color: var(--muted); }
+.tag { font-size: .76rem; padding: 1px 7px; border-radius: 999px; border: 1px solid var(--line-2); color: var(--muted); }
 .paddr { font-size: .8rem; color: var(--muted); min-width: 0; overflow-wrap: anywhere; }
 .pright { display: flex; gap: 8px; align-items: center; }
-.pbadge { font-size: .74rem; padding: 2px 9px; border-radius: 999px; background: var(--line); color: var(--muted); }
+.pbadge { font-size: .76rem; padding: 2px 9px; border-radius: 999px; background: var(--line); color: var(--muted); }
 .pbadge.ok { background: var(--ok-soft); color: var(--ok); } .pbadge.bad { background: var(--bad-soft); color: var(--bad-text); }
 .dlg { width: min(560px, calc(100vw - 32px)); max-height: calc(100vh - 48px); max-height: calc(100dvh - 48px); padding: 0; border: 1px solid var(--line-2);
   border-radius: 14px; background: var(--panel); color: var(--text); }
@@ -2168,14 +2182,14 @@ pre .nh.first { margin-top: 0; }
 @media (pointer: coarse) { .icon-x { min-width: 44px; min-height: 44px; } }
 .dlg-body { padding: 8px 20px; overflow: auto; display: grid; gap: 14px; }
 .fld { display: grid; gap: 6px; font-size: .86rem; } .fld .lbl { font-weight: 500; }
-.fld input[type=text], .fld input[type=password], .fld input[type=search] { width: 100%; min-width: 0; font: inherit; font-size: .86rem;
+.fld select, .fld input[type=number], .fld input[type=text], .fld input[type=password], .fld input[type=search] { width: 100%; min-width: 0; font: inherit; font-size: .86rem;
   color: var(--text); background: var(--panel-2); border: 1px solid var(--line-2); border-radius: 8px; padding: 7px 9px; }
-.fld input:focus { border-color: var(--accent); }
+.fld :is(input, select):focus { border-color: var(--accent); }
 /* .fld .row is not a job row: drop the job row's padding, hover and pointer */
-.fld .row { display: flex; gap: 8px; padding: 0; cursor: auto; } .fld .row:hover { background: none; }
+.fld .row { display: flex; align-items: stretch; gap: 8px; padding: 0; cursor: auto; } .fld .row:hover { background: none; }
 .fld .row > input, .keybox { flex: 1; min-width: 0; }
 .keybox { position: relative; display: flex; } .keybox input { padding-right: 62px; }
-.keybox .eye { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); font-size: .74rem; padding: 2px 8px; }
+.keybox .eye { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); font-size: .76rem; padding: 2px 8px; }
 .fld .link { justify-self: start; font-size: .78rem; }
 .mlist { list-style: none; margin: 0; padding: 4px; border: 1px solid var(--line); border-radius: 8px; max-height: 190px; overflow: auto; }
 .mlist li { padding: 4px 6px; } .mlist label { display: flex; gap: 8px; align-items: center; font-size: .82rem; cursor: pointer; }
@@ -2201,7 +2215,7 @@ pre .nh.first { margin-top: 0; }
 .spread input { margin-top: 3px; accent-color: var(--accent); }
 .node .after { display: flex; gap: 6px; align-items: center; margin: 4px 0 2px; }
 .node .spill { display: block; width: max-content; margin-top: 4px; }
-.step-rec { font-size: .74rem; color: var(--faint); }
+.step-rec { font-size: .76rem; color: var(--faint); }
 .rec { margin-top: 14px; border: 1px solid var(--accent-line); border-radius: 10px; background: var(--accent-soft); padding: 12px 14px; display: grid; gap: 8px; }
 .rec[hidden] { display: none; }
 .rec-head { display: flex; gap: 10px; flex-wrap: wrap; align-items: baseline; }
@@ -2218,6 +2232,17 @@ pre .nh.first { margin-top: 0; }
 .step-ctl { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font-size: .8rem; }
 .step-ctl select { font-size: .78rem; }
 .sw { display: inline-flex; gap: 6px; align-items: center; cursor: pointer; }
+.rules { list-style: none; margin: 6px 0 0; padding: 0; }
+.rule { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 28px; row-gap: 4px; padding: 14px 0; border-top: 1px solid var(--line); }
+.rule:first-child { border-top: 0; } .rule > * { grid-column: 1; } .rule h4 { margin: 0; font-size: .95rem; font-weight: 600; }
+.rule-do { margin: 0; font-size: .9rem; max-width: 100ch; text-wrap: pretty; } .rule p.side { max-width: 100ch; } .rule.off :is(h4, .rule-do) { color: var(--muted); }
+.rule .rule-act { grid-column: 2; grid-row: 1 / span 4; align-self: start; display: flex; align-items: center; gap: 8px; font-size: .86rem; } .rule-act .sw { min-width: 4.2em; }
+.rules + .side { margin-top: 12px; }
+#rules-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr)); gap: 16px 24px; }
+#rules-form .fld { align-content: start; } #rules-form > p { grid-column: 1 / -1; margin: 0; } #rules-form .fld .sw input { width: 20px; height: 20px; min-height: 0; }
+.rule-save { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; } .rule-save [role=status] { flex: 1 1 240px; font-size: .86rem; }
+input[type=checkbox], input[type=radio] { accent-color: var(--accent); }
+@media (max-width: 760px) { .rule { grid-template-columns: minmax(0, 1fr); } .rule .rule-act { grid-column: 1; grid-row: auto; margin-top: 6px; } }
 .moves { margin-left: auto; display: inline-flex; gap: 4px; }
 .btn.step-mv { padding: 2px 8px; line-height: 1.2; font-size: .9rem; }
 .set-row select, .step-ctl select, .spread select, .node select { font: inherit; font-size: .8rem; color: var(--text); background: var(--panel-2); border: 1px solid var(--line-2);
@@ -2298,7 +2323,7 @@ details.sv-more { margin-top: 14px; padding-top: 8px; } .sv-more ul { list-style
 .brand img { display: block; border-radius: 7px; }
 /* until the first answer arrives: what it will fill is kept out of sight, so nothing is seen jumping into place */
 body.boot #servers, body.boot main { visibility: hidden; }
-.where { padding: 1px 8px; border: 1px solid var(--line); border-radius: 999px; color: var(--muted); font-size: .74rem;
+.where { padding: 1px 8px; border: 1px solid var(--line); border-radius: 999px; color: var(--muted); font-size: .76rem;
   font-weight: 600; letter-spacing: .02em; white-space: nowrap; }
 .where.hub { border-color: var(--accent-line); background: var(--accent-soft); color: var(--accent-text); }
 .page-foot { margin: 26px 0 22px; text-align: center; color: var(--faint);
@@ -2418,7 +2443,7 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
 .chart { display: grid; grid-template-columns: 34px minmax(0, 1fr); gap: 0 8px; margin-top: 8px; }
 .right .long { color: var(--accent-text); }
 .busy-line { margin: 10px 0 0; } .busy-line b { color: var(--text); font-weight: 500; }
-.chart .y { display: flex; flex-direction: column; justify-content: space-between; height: 170px; font-size: .72rem;
+.chart .y { display: flex; flex-direction: column; justify-content: space-between; height: 170px; font-size: .76rem;
   color: var(--muted); text-align: right; font-variant-numeric: tabular-nums; }
 .chart .plot { position: relative; height: 170px; display: flex; align-items: flex-end; gap: 3px; border-bottom: 1px solid var(--line-2);
   background: repeating-linear-gradient(to top, transparent 0 calc(25% - 1px), var(--line) calc(25% - 1px) 25%); }
@@ -2427,7 +2452,7 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
 .chart .col i { display: block; width: 100%; min-height: 0; }
 .chart .col i.ok { background: var(--wait); } .chart .col i.fail { background: var(--bad); } .chart .col i.ref { background: var(--line-2); }
 .chart .col i:last-child { border-radius: 3px 3px 0 0; }
-.chart .x { grid-column: 2; display: flex; justify-content: space-between; margin-top: 4px; font-size: .7rem; color: var(--faint);
+.chart .x { grid-column: 2; display: flex; justify-content: space-between; margin-top: 4px; font-size: .76rem; color: var(--faint);
   font-variant-numeric: tabular-nums; }
 .mixbar { display: flex; height: 8px; gap: 2px; border-radius: 4px; overflow: hidden; margin: 10px 0 10px; }
 .mixbar i { display: block; min-width: 3px; }
@@ -2634,14 +2659,14 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
       <h3 class="h" style="margin-top:18px">Reminded to use the queue</h3>
       <p class="side">Times an agent's hook suggested a side job could go to the queue. Many reminders and few jobs
         above means a chat keeps doing side jobs itself.</p><div id="mix-nudge"></div>
-      <h4 class="h" style="margin-top:12px">Reminders by agent</h4><div id="mix-nudge-agent"></div>
-      <h4 class="h" style="margin-top:12px">Jobs by agent</h4>
+      <h4 class="h" style="margin-top:20px">Reminders by agent</h4><div id="mix-nudge-agent"></div>
+      <h4 class="h" style="margin-top:20px">Jobs by agent</h4>
       <p class="side">Jobs the queue was told an agent sent. Reminders and jobs by the same agent sit beside each
         other, so many reminders and few jobs above shows a chat still doing side jobs itself.</p><div id="mix-job-agent"></div>
-      <h3 class="h" style="margin-top:18px">Where done jobs ran</h3><div id="mix-srv"></div></section>
+      <h3 class="h" style="margin-top:24px">Where done jobs ran</h3><div id="mix-srv"></div></section>
   </div>
   <section class="box st-marks" id="st-marks">
-    <div class="box-head"><h3 class="h">Marks <button class="info" type="button" data-tip="The average mark chats gave each model's answers, from 1 (useless) to 10 (used as it was), by kind of job. A helper model held back from a kind of job has averaged under 4 over at least 5 marks; Learn from marks under Limits turns that off." aria-label="About Marks: The average mark chats gave each model's answers, from 1 (useless) to 10 (used as it was), by kind of job. A helper model held back from a kind of job has averaged under 4 over at least 5 marks; Learn from marks under Limits turns that off."><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M8 7.2v4M8 4.9v.1"/></svg></button></h3><p class="side" id="mk-sub"></p></div>
+    <div class="box-head"><h3 class="h">Marks <button class="info" type="button" data-tip="The average mark chats gave each model's answers, from 1 (useless) to 10 (used as it was), by kind of job. A helper model held back from a kind of job has averaged under 4 over at least 5 marks; Learn from marks under Limits turns that off." aria-label="About Marks: The average mark chats gave each model's answers, from 1 (useless) to 10 (used as it was), by kind of job. A helper model held back from a kind of job has averaged under 4 over at least 5 marks; Learn from marks under Limits turns that off."><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M8 7.2v4M8 4.9v.1"/></svg></button></h3><p class="side" id="mk-sub" style="max-width:none"></p></div>
     <div class="mk-held" id="mk-held" hidden><h4 class="h mk-h">Also held back now</h4><div class="bars" id="mk-held-rows"></div></div>
     <div class="st-grid mk-grid" id="mk-grid">
       <div><h4 class="h mk-h">How answers were marked</h4><div id="mix-band"></div>
@@ -2839,7 +2864,7 @@ h2.page { margin: 0 0 4px; font-size: 1.35rem; font-weight: 600; letter-spacing:
   <section class="box set-sec">
     <div class="box-head"><h3 class="h">The rules</h3>
       <button class="btn primary" type="button" id="rules-add">+ Add a rule</button></div>
-    <div id="rules-list"></div>
+    <ul class="rules" id="rules-list"></ul>
     <p class="side"><button class="btn" type="button" id="rules-reset">Restore the built-in rules</button>
       <span id="rules-note" role="status"></span></p>
   </section>
@@ -3377,7 +3402,7 @@ function modelChoice(j) {
     waitNote,
     needCloud ? el("label", {class: "ov-cloud"}, el("input", {type: "checkbox", "data-k": "allow-cloud:" + j.id, checked: p.cloud ? "" : null,
         onchange: (ev) => { p.cloud = ev.target.checked; render(true); }}),
-      el("span", {}, el("b", {text: "Allow the cloud for this job. "}), "Its sender didn't; this sends the prompt and files off this PC.")) : null,
+      el("span", {}, el("b", {text: "Allow the cloud for this job. "}), "Its sender didn't; this sends the prompt and files off this PC, and for a follow-up the earlier job's answer too.")) : null,
     el("p", {class: "note", text: cur ? "Now set to " + cur + (j.status === "running" ? "; this try carries on, the next one uses it." : ".")
       : j.task === "review" ? "Reviews run only in the cloud." : j.tools_job ? "Tools jobs run on Strata only." : "Automatic: the lab's picks and the chains on the Settings page."}));
 }
@@ -3698,11 +3723,14 @@ function renderJobs(force) {
   const scrolls = {};
   for (const n of box.querySelectorAll("pre[data-k], .md[data-k]")) if (n.scrollTop) scrolls[n.dataset.k] = n.scrollTop;
   const focusKey = box.contains(document.activeElement) && document.activeElement.dataset ? document.activeElement.dataset.k : null;
-  if (!force && document.activeElement && document.activeElement.tagName === "SELECT" && box.contains(document.activeElement)) return;  // a list is open
+  if (!force && document.activeElement && document.activeElement.tagName === "SELECT" && !document.activeElement.dataset.changed && box.contains(document.activeElement)) return;  // a list may be open
   fillJobs(box);
   for (const [k, top] of Object.entries(scrolls)) { const n = box.querySelector('[data-k="' + CSS.escape(k) + '"]'); if (n) n.scrollTop = top; }
-  if (focusKey) { const n = box.querySelector('[data-k="' + CSS.escape(focusKey) + '"]'); if (n) n.focus({preventScroll: true}); }
+  if (focusKey) { const n = box.querySelector('[data-k="' + CSS.escape(focusKey) + '"]'); if (n) { n.focus({preventScroll: true}); if (n.tagName === "SELECT") n.dataset.changed = "1"; } }      // put back closed
 }
+// A list keeps the focus after a choice. Marked as changed it no longer holds up redraws; opening it again takes the mark off.
+document.addEventListener("change", (e) => { if (e.target.tagName === "SELECT") e.target.dataset.changed = "1"; }, true);
+for (const ev of ["pointerdown", "keydown"]) document.addEventListener(ev, (e) => { if (e.target.tagName === "SELECT") delete e.target.dataset.changed; }, true);
 function fillJobs(box) {
   box.replaceChildren();
   const list = data.jobs.filter(inTab);
@@ -4160,7 +4188,7 @@ function renderAll(force) {
 }
 
 // ---------------------------------------------------------------- rules ----
-const RULE_SERVERS = [["strata", "this PC (Strata)"], ["lemonade", "a turn on the other model"],
+const RULE_SERVERS = [["strata", "this PC (Strata)"], ["lemonade", "Lemonade"],
                       ["ollama", "the Ollama box"], ["provider", "an added server"], ["cloud", "the cloud"]];
 const RULE_TASKS = ["code", "reasoning", "long", "vision", "chat", "agent", "review"];
 let ruleEditing = null;      // the rule being edited, or null when adding
@@ -4174,7 +4202,7 @@ async function postRules(body) {
   return d;
 }
 function ruleNote(t, bad) {
-  const n = $("rules-note");
+  const n = $("rule-err") || $("rules-note");      // beside Save while the form is open
   n.textContent = t || "";
   n.className = bad ? "err" : "side";
 }
@@ -4184,22 +4212,25 @@ async function saveRules(body, ok) {
     data.rules = await postRules(body);
     renderRules();
     if (ok) ruleNote(ok);
-  } catch (e) { ruleNote(e.message, true); }
+    return true;
+  } catch (e) { ruleNote(e.message, true); return false; }
 }
 function ruleRow(r) {
-  const hit = r.hits ? `stopped things ${r.hits}\u00d7` + (r.last ? `, last ${ago(r.last)}` : "")
-                     : "has not stopped anything yet";
-  return el("div", {class: "set-row" + (r.on ? "" : " off")},
-    el("div", {class: "top"}, el("b", {text: r.name || "a rule"}),
+  const hit = r.hits ? `Stopped things ${r.hits}\u00d7` + (r.last ? `, last ${ago(r.last)}` : "")
+                     : "Has not stopped anything yet";
+  const name = r.name || "a rule";
+  return el("li", {class: "rule" + (r.on ? "" : " off")},
+    el("h4", {text: name}),
+    el("p", {class: "rule-do", text: (r.lines || []).join("  \u2192  ")}),
+    r.why ? el("p", {class: "side", text: r.why}) : null,
+    el("p", {class: "side rule-hit", text: hit}),
+    el("div", {class: "rule-act"},
       el("label", {class: "sw"},
-        el("input", {type: "checkbox", checked: r.on, "aria-label": "Switch for " + (r.name || "the rule"),
+        el("input", {type: "checkbox", checked: r.on, "data-k": "rule-on:" + r.id, "aria-label": "Switch for " + name,
           onchange: (e) => saveRules({action: "on", id: r.id, on: e.target.checked})}),
-        el("span", {text: r.on ? "On" : "Off"}))),
-    el("div", {class: "why"}, (r.lines || []).join("  \u2192  ")),
-    r.why ? el("div", {class: "why sub", text: r.why}) : null,
-    el("div", {class: "why sub"}, hit, " \u00b7 ",
-      el("button", {class: "btn", type: "button", text: "Edit", onclick: () => openRule(r)}),
-      el("button", {class: "btn", type: "button", text: "Remove", onclick: () => {
+        el("span", {text: r.on ? "On" : "Off"})),
+      el("button", {class: "btn", type: "button", text: "Edit", "data-k": "rule-edit:" + r.id, "aria-label": "Edit the rule " + name, onclick: () => openRule(r)}),
+      el("button", {class: "btn", type: "button", text: "Remove", "data-k": "rule-rm:" + r.id, "aria-label": "Remove the rule " + name, onclick: () => {
         if (!confirm(`Remove the rule \u201c${r.name || "a rule"}\u201d?`)) return;
         saveRules({action: "remove", id: r.id}, "Removed.");
       }})));
@@ -4211,7 +4242,9 @@ function closeRule() {
   $("rules-form").replaceChildren();
 }
 function ruleField(label, ...controls) {
-  return el("div", {class: "fld"}, el("span", {class: "lbl"}, label), ...controls);
+  const id = "rf-" + label.toLowerCase().replace(/[^a-z]+/g, "-");
+  controls[0].id = id;
+  return el("div", {class: "fld"}, el("label", {class: "lbl", for: id}, label), ...controls);
 }
 function openRule(r) {
   ruleEditing = r || null;
@@ -4219,7 +4252,7 @@ function openRule(r) {
   $("rules-title").textContent = r ? "Edit this rule" : "Add a rule";
   const w = (r && r.when) || {}, th = (r && r.then) || {};
   const sel = (label, opts, have) => {
-    const s = el("select", {"aria-label": label});
+    const s = el("select", {});
     for (const [v, t] of opts) s.append(el("option", {value: v, text: t, selected: (have || []).includes(v)}));
     return s;
   };
@@ -4231,35 +4264,45 @@ function openRule(r) {
     server: sel("server", [["", "any server"]].concat(RULE_SERVERS.map(([v, t]) => [v, "only on " + t])), w.server),
     busy: sel("Strata in use", [["", "any"], ["1", "yes"], ["0", "no"]], yn(w.strata_busy)),
     cloud: sel("cloud allowed", [["", "any"], ["1", "yes"], ["0", "no"]], yn(w.cloud_ok)),
-    deny: el("select", {"aria-label": "keep it off", multiple: true, size: 4}),
+    deny: RULE_SERVERS.map(([v, t]) => ({v, t, box: el("input", {type: "checkbox", checked: (th.deny_server || []).includes(v)})})),
     noturn: el("input", {type: "checkbox", checked: !!th.no_turn}),
     hold: el("input", {type: "number", min: 0, max: 3600, step: 30, value: th.hold_s != null ? th.hold_s : "", placeholder: "0"}),
     batch: el("input", {type: "number", min: 1, max: 99, value: th.turn_batch_min != null ? th.turn_batch_min : "", placeholder: "the usual number"}),
   };
-  for (const [v, t] of RULE_SERVERS) f.deny.append(el("option", {value: v, text: t, selected: (th.deny_server || []).includes(v)}));
+  for (const k of ["task", "server"]) f[k].dataset.was = f[k].value;
   ruleFields = f;
   $("rules-form").replaceChildren(
-    el("p", {class: "side"}, "When a job matches every line here, do this. Leave a line on \u201cany\u201d to ignore it. A few things the queue also knows \u2014 the hour, how many jobs wait, a model's name, pictures, tools \u2014 can only be written in rules.json by hand."),
-    ruleField("name", f.name), ruleField("why", f.why), ruleField("kind of job", f.task), ruleField("server", f.server),
-    ruleField("Strata in use", f.busy), ruleField("cloud allowed", f.cloud),
-    ruleField("keep it off", f.deny, el("span", {class: "side"}, "Ctrl (Cmd) and click picks more than one; the job then goes to another server")),
-    ruleField("no turn on the other model", f.noturn),
-    ruleField("let the job wait, seconds", f.hold),
-    ruleField("jobs needed before a turn", f.batch),
-    el("p", {}, el("button", {class: "btn primary", type: "button", text: "Save the rule", onclick: submitRule}),
-      el("button", {class: "btn", type: "button", text: "Cancel", onclick: closeRule})));
+    el("p", {class: "side"}, "When a job matches every line here, do this. Leave a line on \u201cany\u201d to ignore it. A few things the queue also knows (the hour, how many jobs wait, a model's name, pictures, tools) can only be written in rules.json by hand."),
+    ruleField("Name", f.name), ruleField("Why", f.why),
+    ruleField("Kind of job", f.task), ruleField("Server", f.server),
+    ruleField("Strata in use", f.busy), ruleField("Cloud allowed", f.cloud),
+    el("div", {class: "fld", role: "group", "aria-labelledby": "rf-deny"}, el("span", {class: "lbl", id: "rf-deny"}, "Keep the job off"),
+      ...f.deny.map((d) => el("label", {class: "sw"}, d.box, el("span", {text: d.t[0].toUpperCase() + d.t.slice(1)}))),
+      el("span", {class: "side"}, "It goes to another server, or waits for one.")),
+    el("div", {class: "fld", role: "group", "aria-labelledby": "rf-turn"}, el("span", {class: "lbl", id: "rf-turn"}, "Lemonade turns"),
+      el("label", {class: "sw"}, f.noturn, el("span", {text: "Start no turn while this is so"}))),
+    ruleField("Let the job wait, seconds", f.hold),
+    ruleField("Jobs needed before a turn", f.batch),
+    el("p", {class: "rule-save"}, el("button", {class: "btn primary", type: "button", text: "Save the rule", onclick: submitRule}),
+      el("button", {class: "btn", type: "button", text: "Cancel", onclick: () => { closeRule(); renderRules(); $("rules-add").focus(); }}),
+      el("span", {id: "rule-err", role: "status"})));
   f.name.focus();
 }
-function submitRule() {
+async function submitRule() {
   const f = ruleFields, e = ruleEditing || {};
   const w = {...(e.when || {})}, th = {...(e.then || {})};
-  const one = (k, v) => { if (v) w[k] = [v]; else delete w[k]; };
+  const one = (k, v) => {       // the list shows one value; a rule written by hand may hold more, kept unless another is picked
+    if (Array.isArray(w[k]) && w[k].length > 1 && v === ruleFields[k].dataset.was) return;
+    if (v) w[k] = [v]; else delete w[k];
+  };
   one("task", f.task.value);
   one("server", f.server.value);
   const yn = (k, s) => { if (s.value === "1") w[k] = true; else if (s.value === "0") w[k] = false; else delete w[k]; };
   yn("strata_busy", f.busy);
   yn("cloud_ok", f.cloud);
-  const off = Array.from(f.deny.selectedOptions).map((o) => o.value);
+  const off = f.deny.filter((d) => d.box.checked).map((d) => d.v);
+  // names the form has no box for stay as they were ("nvidia", the cloud's older name, goes with the cloud's box)
+  for (const v of th.deny_server || []) if (!RULE_SERVERS.some(([k]) => k === v) && (v !== "nvidia" || off.includes("cloud"))) off.push(v);
   if (off.length) th.deny_server = off; else delete th.deny_server;
   if (f.noturn.checked) th.no_turn = true; else delete th.no_turn;
   const num = (k, inp) => { const v = inp.value === "" ? null : Number(inp.value); if (v !== null && !Number.isNaN(v)) th[k] = v; else delete th[k]; };
@@ -4267,8 +4310,10 @@ function submitRule() {
   num("turn_batch_min", f.batch);
   const body = {action: ruleEditing ? "save" : "add", name: f.name.value, why: f.why.value, when: w, then: th};
   if (ruleEditing) body.id = ruleEditing.id;
-  closeRule();
-  saveRules(body, "Saved.");
+  const save = $("rules-form").querySelector(".btn.primary");
+  save.disabled = true;                       // one press, one rule
+  if (await saveRules(body)) { closeRule(); renderRules(); ruleNote("Saved."); $("rules-add").focus(); }
+  else save.disabled = false;                 // refused: what was typed stays, to be corrected
 }
 function renderRules() {
   if (ruleFields) return;      // the form is open: don't redraw it under the person typing
@@ -4328,16 +4373,18 @@ function stepState(e) {
     + ", back in " + until(skips[e.model]) + " (at " + new Date(skips[e.model] * 1000).toLocaleTimeString([], {hour: "numeric", minute: "2-digit"}) + ")"];
   return ["on", b ? "Text only: jobs with images skip it" : ""];
 }
+function keepArrow(had) {      // after a move: the same arrow keeps the keyboard, or the step's other one where that arrow is off
+  const m = /^(l?)(left|right):(.*)$/.exec(had || ""); if (!m) return;
+  const at = (way) => document.querySelector('[data-k="' + CSS.escape(m[1] + way + ":" + m[3]) + '"]'), same = at(m[2]);
+  const n = same && !same.disabled ? same : at(m[2] === "left" ? "right" : "left"); if (n) n.focus({preventScroll: true});
+}
 function moveStep(from, to) {
   const had = (document.activeElement && document.activeElement.dataset.k) || "";
   const c = chainDraft || data.chains[chainTask].map(e => ({...e}));
   if (to < 0 || to >= c.length || from === to) return;
   const [e] = c.splice(from, 1); c.splice(to, 0, e);
   chainDraft = c; renderFlow();
-  if (/^(left|right):/.test(had)) {            // at either end that arrow is off: the step's other arrow gets the keyboard
-    const at = (k) => document.querySelector('[data-k="' + CSS.escape(k) + '"]'), same = at(had), other = at(had.startsWith("left:") ? "right:" + had.slice(5) : "left:" + had.slice(6));
-    const n = same && !same.disabled ? same : other; if (n) n.focus({preventScroll: true});
-  }
+  keepArrow(had);
   saveSettings({chains: {[chainTask]: c}}, TASK_NAME[chainTask] + " order");
 }
 const LAB_LABEL = {code: "HumanEval", reasoning: "GPQA", long: "recall", vision: "vision"};
@@ -4572,8 +4619,9 @@ $("pd-form").addEventListener("submit", async (ev) => {
 });
 let localTask = "default", localDraft = null, ldragFrom = null;
 function saveLocal(c, what) {
-  localDraft = c; renderLocal();
-  saveSettings({local: {[localTask]: c.map(e => ({model: e.model, on: e.on}))}}, what).then(() => { if (!chainBusy) { localDraft = null; renderLocal(); } });
+  const had = (document.activeElement && document.activeElement.dataset.k) || "";
+  localDraft = c; renderLocal(); keepArrow(had);
+  saveSettings({local: {[localTask]: c.map(e => ({model: e.model, on: e.on}))}}, what).then(() => { if (!chainBusy) { const at = (document.activeElement && document.activeElement.dataset.k) || ""; localDraft = null; renderLocal(); keepArrow(at); } });
 }
 function moveLocal(from, to) {
   const c = (localDraft || data.local_chains[localTask]).map(e => ({...e}));
@@ -4610,8 +4658,8 @@ function renderLocal() {
           onchange: (ev) => { const d = c.map(x => ({...x})); d[i].on = ev.target.checked; saveLocal(d, name + (ev.target.checked ? " on" : " off")); }}),
           el("span", {text: e.on ? "On" : "Off"})),
         el("span", {class: "moves"},
-          el("button", {class: "btn step-mv", type: "button", "aria-label": "Prefer " + name + " more", disabled: i ? null : "", onclick: () => moveLocal(i, i - 1), text: "←"}),
-          el("button", {class: "btn step-mv", type: "button", "aria-label": "Prefer " + name + " less", disabled: i < c.length - 1 ? null : "", onclick: () => moveLocal(i, i + 1), text: "→"}))));
+          el("button", {class: "btn step-mv", type: "button", "data-k": "lleft:" + name, "aria-label": "Prefer " + name + " more", disabled: i ? null : "", onclick: () => moveLocal(i, i - 1), text: "←"}),
+          el("button", {class: "btn step-mv", type: "button", "data-k": "lright:" + name, "aria-label": "Prefer " + name + " less", disabled: i < c.length - 1 ? null : "", onclick: () => moveLocal(i, i + 1), text: "→"}))));
     card.addEventListener("dragstart", (ev) => { ldragFrom = i; card.classList.add("dragging"); ev.dataTransfer.effectAllowed = "move"; ev.dataTransfer.setData("text/plain", name); });
     card.addEventListener("dragend", () => { ldragFrom = null; for (const n of flow.querySelectorAll(".step")) n.classList.remove("dragging", "drop-before", "drop-after"); });
     card.addEventListener("dragover", (ev) => {
@@ -4648,7 +4696,8 @@ function renderHistory() {
   if (document.activeElement && ul.contains(document.activeElement) && key === histShown) return;
   histShown = key;
   ul.replaceChildren(...(h.length ? h.map(e => el("li", {},
-    el("span", {class: "when", text: new Date(e.time * 1000).toLocaleTimeString([], {hour: "numeric", minute: "2-digit"})}),
+    el("span", {class: "when", text: (dayName(e.time) === "Today" ? "" : new Date(e.time * 1000).toLocaleDateString([], {month: "short", day: "numeric"}) + ", ") +
+      new Date(e.time * 1000).toLocaleTimeString([], {hour: "numeric", minute: "2-digit"})}),
     el("b", {text: e.what}),
     el("span", {class: "chg", text: histValue(e.before) + " → " + histValue(e.after)}),
     e.undoable ? el("button", {class: "link", type: "button", "data-k": "undo:" + e.id, text: "Undo",
@@ -4797,7 +4846,8 @@ function renderFlow() {
         onchange: (ev) => saveSettings({cloud_spill: Number(ev.target.value)}, "going to the cloud sooner")},
       ...(data.cloud_spills || [0]).map(n => el("option", {value: String(n), text: n ? n + " jobs" : "never",
         selected: n === data.settings.cloud_spill ? "" : null})))));
-  if (!c.length) flow.append(el("li", {class: "node", text: "No cloud models are set up: list them in config.json's \"cloud\"."}));
+  if (!c.length) flow.append(el("li", {class: "conn", "aria-hidden": "true"}, el("span")),
+    el("li", {class: "node", text: "No cloud models yet. Add one below."}));
   const waits = data.cloud_waits || [];
   c.forEach((e, i) => {
     const [st, why] = stepState(e), cut = e.model.indexOf("/"), prov = e.model.slice(0, cut), name = e.model.split("/").pop();
@@ -4920,6 +4970,7 @@ async function maintSave(body) {
     if (r.status === 401 || r.status === 403) { location.href = "/login"; return; }
     const d = await r.json();
     if (!r.ok) throw new Error(d.error || r.status);
+    if (body.on) maintDraft = {reason: "", len: ""};      // saved: only now is what was typed let go
     if (note) note.textContent = d.maintenance ? "Maintenance is on." : "Maintenance is off: held jobs start in their usual order.";
   } catch (e) { if (note) note.textContent = "Not saved: " + e.message; else actionError("Couldn't change maintenance: " + e.message); }
   finally { maintBusy = false; await refresh(); renderMaintSet(true); }
@@ -4955,8 +5006,7 @@ function renderMaintSet(force) {
       .map(([v, t]) => el("option", {value: v, text: t, selected: maintDraft.len === v ? "" : null})));
   body.replaceChildren(el("div", {class: "maint-row"}, reason, len,
     el("button", {class: "btn", type: "button", "data-k": "maint-start", text: "Start maintenance",
-      onclick: () => { maintDraft = {reason: "", len: ""};
-        maintSave({on: true, reason: reason.value.trim(), minutes: len.value ? parseInt(len.value, 10) : null}); }})));
+      onclick: () => maintSave({on: true, reason: reason.value.trim(), minutes: len.value ? parseInt(len.value, 10) : null})})));
   refocus();
 }
 const svOpen = new Set(), svLight = new Map();        // folds someone opened, and each light as last drawn
@@ -5115,7 +5165,7 @@ fromHash();
 
 // ---------------------------------------------------------------- stats
 const RANGES = [["day", "24 h"], ["week", "7 days"], ["all", "All time"]];
-let range = localStorage.getItem("mr-range") || "day";
+let range = saved("mr-range") || "day";
 const pct = (x) => x == null ? "–" : (x >= 0.995 || x === 0 ? Math.round(x * 100) : (x * 100).toFixed(1)) + "%";
 const big = (n) => n >= 1e6 ? (n / 1e6).toFixed(1) + "M" : n >= 1e4 ? Math.round(n / 1e3) + "K" : n >= 1e3 ? (n / 1e3).toFixed(1) + "K" : String(n);
 function dur2(s) {
@@ -5136,13 +5186,13 @@ function spark(vals) {
   svg.innerHTML = '<path class="area" d="' + line + ' L100 30 L0 30 Z"/><path class="line" d="' + line + '"/>';
   return svg;
 }
-function lbl(text, tip) { return el("div", {class: "lbl"}, text, el("button", {class: "info", type: "button", title: tip, "aria-label": "About " + text},
+function lbl(text, tip) { return el("div", {class: "lbl"}, text, el("button", {class: "info", type: "button", "data-k": "info:" + text, title: tip, "aria-label": "About " + text},
   svgInfo())); }
 function svgInfo() { const t = document.createElement("template");
   t.innerHTML = '<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M8 7.2v4M8 4.9v.1"/></svg>'; return t.content.firstChild; }
-function stamp(t, step) {
-  const d = new Date(t * 1000);
-  return step === 3600 ? d.toLocaleTimeString([], {hour: "numeric", minute: "2-digit"}) : d.toLocaleDateString([], {month: "short", day: "numeric"});
+function stamp(b, i) {
+  const day = (b.days || [])[i], d = day ? new Date(day + "T12:00:00") : new Date((b.start + i * b.step) * 1000);
+  return b.step === 3600 ? d.toLocaleTimeString([], {hour: "numeric", minute: "2-digit"}) : d.toLocaleDateString([], {month: "short", day: "numeric"});
 }
 function renderStats() {
   const S = data.stats || {}, w = S[range] || {}, b = w.buckets || {rows: []}, rows = b.rows;
@@ -5180,7 +5230,7 @@ function renderStats() {
   const plot = el("div", {class: "plot", role: "img", "aria-label": "Jobs per " + (b.step === 3600 ? "hour" : "day") + ", " + (w.total || 0) + " in all"});
   rows.forEach((r, i) => {
     const h = (n) => (100 * n / nice) + "%";
-    plot.append(el("div", {class: "col", title: stamp(b.start + i * b.step, b.step) + " · " + r[0] + " done" + (r[1] ? ", " + r[1] + " failed" : "") +
+    plot.append(el("div", {class: "col", title: stamp(b, i) + " · " + r[0] + " done" + (r[1] ? ", " + r[1] + " failed" : "") +
         (r[2] ? ", " + r[2] + " refused" : "") + (r[3] ? " · " + dur2(r[3]) + " of work" : "")},
       r[0] ? el("i", {class: "ok", style: "height:" + h(r[0])}) : null, r[1] ? el("i", {class: "fail", style: "height:" + h(r[1])}) : null,
       r[2] ? el("i", {class: "ref", style: "height:" + h(r[2])}) : null));
@@ -5188,8 +5238,8 @@ function renderStats() {
   const xs = rows.length ? [0, Math.floor((rows.length - 1) / 2), rows.length - 1] : [];
   $("act").replaceChildren(el("div", {class: "chart"},
     el("div", {class: "y", "aria-hidden": "true"}, ...[nice, nice * 3 / 4, nice / 2, nice / 4, 0].map(v => el("span", {text: String(Math.round(v))}))),
-    plot, el("div", {class: "x", "aria-hidden": "true"}, ...xs.map(i => el("span", {text: stamp(b.start + i * b.step, b.step)})))),
-    el("ul", {class: "sr-only"}, ...rows.map((r, i) => r[0] + r[1] + r[2] ? el("li", {text: stamp(b.start + i * b.step, b.step) + ": " +
+    plot, el("div", {class: "x", "aria-hidden": "true"}, ...xs.map(i => el("span", {text: stamp(b, i)})))),
+    el("ul", {class: "sr-only"}, ...rows.map((r, i) => r[0] + r[1] + r[2] ? el("li", {text: stamp(b, i) + ": " +
       r[0] + " done, " + r[1] + " failed, " + r[2] + " refused"}) : null)),
     busiest(rows, b));
   // mixes
@@ -5235,11 +5285,11 @@ function busiest(rows, b) {
   let k = -1;
   rows.forEach((r, i) => { if (r[0] + r[1] + r[2] > 0 && (k < 0 || r[0] + r[1] + r[2] > rows[k][0] + rows[k][1] + rows[k][2])) k = i; });
   if (k < 0) return el("p", {class: "side busy-line", text: "No jobs in this range."});
-  const r = rows[k], n = r[0] + r[1] + r[2], when = stamp(b.start + k * b.step, b.step);
+  const r = rows[k], n = r[0] + r[1] + r[2], when = stamp(b, k);
   return el("p", {class: "side busy-line"}, "Busiest " + (b.step === 3600 ? "hour: " : "day: "), el("b", {text: when}), ", " + n + (n === 1 ? " job" : " jobs") +
     " (" + r[0] + " done" + (r[1] ? ", " + r[1] + " failed" : "") + (r[2] ? ", " + r[2] + " refused" : "") + ").");
 }
-function setRange(k) { range = k; try { localStorage.setItem("mr-range", k); } catch (e) {} if (data) renderStats(); }
+function setRange(k) { range = k; save("mr-range", k); if (data) renderStats(); }
 function renderLemonReady() {
   const lr = data.lemonade_ready, lt = data.lemonade_turn || {}, box = $("lemon-ready");
   const rule = data.turn_rule || {batch_min: 4, idle_s: 45, max_s: 600, collect_s: 90, min_gap_s: 1800};

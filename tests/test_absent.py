@@ -239,6 +239,58 @@ class Absent(unittest.TestCase):
         self.assertEqual(bq._model_change(code, "hy4sq64", False, policy, "its sender")["override"]["model"], "hy4sq64")
         self.assertEqual(bq.runnable_here(code, state, policy)[:2], ("strata", "hy4-flash-sq-64"))
 
+    def test_a_job_too_long_for_a_model_never_gets_it(self):
+        """max_ctx_k holds for a job of no clear kind, and for a model someone names."""
+        self.scores("hy4sq64", "iq3s")
+        policy, state = bq._policy(), {"server": "strata", "model_id": "hy4-flash-sq-64"}
+        for size, taken in ((100_000, True), (120_000, False)):
+            job = {"task": None, "fits": None, "context": size}
+            self.assertEqual(bool(bq.runnable_here(job, state, policy)), taken)
+            self.assertEqual(bool(bq.runnable_here(dict(job, fits={}, no_scores=True), state, policy)), taken)
+        with self.assertRaisesRegex(ValueError, "at most 118K tokens"):
+            bq._model_change(job, "hy4sq64", False, policy, "its sender")
+        with mock.patch.object(mr, "ollama_ctx", lambda name: 8192):
+            self.assertIsNone(bq.runnable_on_ollama(job, ["gemma4:e4b"], policy))
+            self.assertEqual(bq.runnable_on_ollama(dict(job, context=2000), ["gemma4:e4b"], policy), "gemma4:e4b")
+
+    def test_what_tools_read_never_leaves_by_the_dashboard(self):
+        with mock.patch.object(bq, "known_cloud_models", lambda policy: ["nvidia/x"]):
+            with self.assertRaisesRegex(ValueError, "chain that used tools"):
+                bq._model_change({"tool_groups": ["web"], "fits": None}, "nvidia/x", True, bq._policy(), "the dashboard")
+
+    def test_a_damaged_settings_file_keeps_everything_here(self):
+        os.makedirs(bq.jobs_dir(), exist_ok=True)
+        path = os.path.join(bq.jobs_dir(), "settings.json")
+        self.assertFalse(bq.queue_settings()["local_only"])
+        for text in ('{"local_only": tr', "[]"):
+            with open(path, "w") as f:
+                f.write(text)
+            self.assertTrue(bq.queue_settings()["local_only"], text)
+        os.remove(path)
+
+    def test_a_server_that_hangs_up_or_answers_oddly(self):
+        import http.client
+        job = {"max_tokens": None, "yesno": False, "images": []}
+        with mock.patch.object(bq, "lemonade_loaded", lambda: "m"):
+            for e in (http.client.RemoteDisconnected("gone"), http.client.IncompleteRead(b"x"), ConnectionResetError()):
+                with mock.patch.object(bq.urllib.request, "urlopen", side_effect=e), self.assertRaises(bq.Retry):
+                    bq._ask_lemonade(job, "m", False, "hi", None, 5)
+        self.assertIsNone(bq._content({"choices": [{"message": None}]}, "x"))
+        self.assertIsNone(bq._content({"choices": [{"message": {"content": ["a"]}}]}, "x"))
+        self.assertEqual(bq._content({"choices": [{"message": {"content": "a"}}]}, "x"), "a")
+        with self.assertRaisesRegex(RuntimeError, "out of memory"):
+            bq._content({"error": {"message": "out of memory"}}, "x")
+
+    def test_a_review_nobody_named_isnt_split_either(self):
+        with self.assertRaisesRegex(ValueError, "isn't split"):
+            bq.submit_split("Do a code review of this diff", "u", False, False, (), (), None, True, "d", None, None, None, None,
+                            None, False, 2, [{"name": "a.diff", "text": "x\n" * 50}], ())
+
+    def test_a_score_of_the_wrong_kind_names_itself(self):
+        for row in ({"id": "a", "memory_ctx_k": "32K"}, {"id": "a", "prefix": 5}, {"id": "a", "humaneval": True}):
+            with mock.patch.object(mr, "load_json", lambda path: {"rows": [row]}), self.assertRaisesRegex(mr.LabFileError, "wrong kind"):
+                mr.load_lab()
+
     def test_a_turn_leaves_a_model_alone_that_is_too_slow_to_load_again(self):
         policy = bq._policy()
         self.assertEqual(bq.restore_command("nemochonk", policy), "strata-model nemochonk")

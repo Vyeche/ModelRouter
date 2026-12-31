@@ -454,6 +454,8 @@ def ask_strata_iq3s(messages, builder_load, builder_id=None):
     fresh session, so no cache is lost; the swaps count toward the 60 minutes."""
     if not strata_free(wait=0):          # swap only when nobody else is using Strata; else the next reviewer
         raise RuntimeError("Strata is busy with someone else's job or hold, so no swap")
+    if not os.path.isfile(IQ3S_LOAD):    # looked for before the builder is stopped, not after
+        raise RuntimeError("IQ3_S isn't set up on this PC, so no swap")
     import batch_queue as bq
     try:
         sid = strata_load(IQ3S_LOAD, "iq3s")

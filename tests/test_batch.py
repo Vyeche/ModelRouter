@@ -1115,7 +1115,8 @@ class BatchUnits(unittest.TestCase):
         ov = {"model": f"prov-{pid}/qwen-7b", "where": "provider", "provider": pid, "by": "its sender"}
         self.job(prompt="Write a long thing", task="code", cloud_ok=True, fits={}, override=ov,
                  ran_on={"server": "provider", "provider": pid, "name": "LM Studio", "model": "qwen-7b"})
-        bq._run("a" * 12, "provider", f"{pid}/qwen-7b", False)
+        with mock.patch.object(bq, "cloud_models", lambda *a, **k: ["nvidia/x"]):
+            bq._run("a" * 12, "provider", f"{pid}/qwen-7b", False)
         j = bq.load("a" * 12)
         self.assertEqual((j["status"], j["fits"], j["override"], j["provider_skipped"]), ("waiting", {}, None, True))
         self.assertIsNone(bq.provider_pick(j, prov.providers()))
@@ -1847,7 +1848,7 @@ class Dashboard(unittest.TestCase):
         self.assertEqual(self.req("POST", "/api/cancel", body, ok)[0], 400)                  # passes checks; no such job
         with mock.patch.dict(os.environ, {"MODEL_ROUTER_LOOK_ONLY": "1"}):                   # a copy for pictures (#269)
             refused = self.req("POST", "/api/cancel", body, ok)
-            self.assertEqual(refused[0], 403)
+            self.assertEqual(refused[0], 409)
             self.assertIn("looking only", refused[3].decode())
             self.assertEqual(self.req("GET", "/api/state", headers=jar)[0], 200)             # looking still works
         self.assertEqual(self.req("POST", "/api/cancel", body, {"X-Batch-Dashboard": "1"})[0], 403)  # not signed in

@@ -4,8 +4,10 @@
 import collections
 import json
 import os
+import socket
 import sys
 import threading
+import time
 import unittest
 from unittest import mock
 
@@ -170,6 +172,55 @@ class LastHour(Clean):
                 mock.patch.object(dashboard, "look_at_servers", side_effect=ValueError("odd")):
             dashboard._watch(stop)
         self.assertEqual(len(looks), 3)
+
+
+class SmallThings(unittest.TestCase):
+    """What a second look at the page found: each of these was wrong once."""
+
+    def test_a_days_jobs_stay_under_their_own_date_when_the_clocks_change(self):
+        with mock.patch.dict(os.environ, {"TZ": "Europe/Berlin"}):
+            time.tzset()
+            try:
+                at = lambda d, h: time.mktime((2026, 10, d, h, 0, 0, 0, 0, -1))
+                got = dashboard._buckets([{"status": "done", "finished": at(d, 0) + 60} for d in range(23, 29)], at(28, 12), 7 * 86400, None)
+            finally:
+                os.environ.pop("TZ")
+                time.tzset()
+        self.assertEqual(got["days"], [f"2026-10-{d}" for d in range(22, 29)])
+        self.assertEqual([r[0] for r in got["rows"]], [0, 1, 1, 1, 1, 1, 1])      # Oct 25 is 25 hours long
+        self.assertNotIn("days", dashboard._buckets([], NOW, 86400, None))
+
+    def test_a_copy_for_looking_leaves_its_jobs_as_they_are(self):
+        with mock.patch.object(dashboard.bq, "_settle", side_effect=AssertionError("a look changed a job")), \
+                mock.patch.object(dashboard.bq, "look_only", lambda: True), \
+                mock.patch.object(dashboard.bq, "all_jobs", lambda *a, **k: []), \
+                mock.patch.object(dashboard.mr, "live_state", lambda timeout=2: {"server": None, "model_id": None, "busy": None, "detail": ""}):
+            dashboard.state()
+
+    def test_saving_the_address_it_already_has_says_nothing(self):
+        for new, told in (("http://a/v1", 0), ("http://b/v1", 1)):
+            with mock.patch.object(dashboard, "_builtin_url", lambda a: "http://a/v1"), \
+                    mock.patch.object(dashboard.prov, "set_builtin_url", lambda a, url, **k: url), \
+                    mock.patch.object(dashboard.bq, "record_setting") as kept, mock.patch.object(dashboard.bq, "notify") as notify:
+                dashboard.provider_action({"action": "lemonade", "url": new})
+            self.assertEqual((notify.call_count, kept.call_count), (told, told))
+
+    def test_a_line_that_says_nothing_is_closed_and_an_odd_length_is_answered(self):
+        self.assertTrue(0 < dashboard.Handler.timeout <= 60)
+        srv = dashboard.make_server("127.0.0.1", 0, ["127.0.0.1"], False, "t")
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        port = srv.server_address[1]
+        with mock.patch.object(dashboard.Handler, "timeout", 0.3):
+            with socket.create_connection(("127.0.0.1", port), timeout=10) as quiet:
+                self.assertEqual(quiet.recv(1), b"")
+        with socket.create_connection(("127.0.0.1", port), timeout=10) as odd:
+            odd.sendall(f"POST /login HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Length: abc\r\n\r\n".encode())
+            got = b""
+            while more := odd.recv(4096):
+                got += more
+            self.assertIn(b" 400 ", got)
 
 
 class SupportLinks(unittest.TestCase):
