@@ -163,6 +163,33 @@ class DispatchRouting(unittest.TestCase):
         started, _ = self.one_pass()
         self.assertEqual(self.lane(started, 2), "strata")  # held long enough: Strata runs it after all
 
+    def test_a_rule_keeps_a_job_out_of_a_turn_while_another_server_can_take_it(self):
+        """#304: "Lemonade for everyday jobs, not for code" didn't hold for a turn."""
+        bq, lem = self.bq, "lemonade-gemma4-e4b-it-nothink"
+        self.waiting(1, task="code", fits={lem: False}, fallback={"iq3s": False}, lemonade_gain=2.2)
+        started, turns = self.one_pass()
+        self.assertEqual((self.lane(started, 1), turns), ("strata", []))       # at once: no turn to be held for
+        policy, sit = bq._policy(), bq.rules.situation()
+        on = {"server": "strata", "model_id": STRATA}
+        rs = bq.rules.default_rules()
+        def kept(job, state=on, qs=None, **k):
+            job = dict({"id": "x", "task": "code", "fits": {lem: False}}, **job)
+            return (bq.kept_off_lemonade(job, state, policy, dict(bq.queue_settings(), **(qs or {})), rs, sit, [], **k) or {}).get("id")
+        rule = "lemonade-for-everyday-jobs-only"
+        self.assertEqual(kept({"fallback": {"iq3s": False}}), rule)
+        self.assertIsNone(kept({}))                                            # only Lemonade can run it: it may come
+        self.assertIsNone(kept({"fallback": {"iq3s": False}}, state={}))       # so may it while Strata is off
+        self.assertIsNone(kept({"task": "chat", "fallback": {"iq3s": False}}))  # no rule about chat jobs
+        self.assertEqual(kept({"task": "chat", "context": 40000, "fallback": {"iq3s": False}}), "small-models-not-for-long-text")
+        self.assertEqual(kept({"fallback": {GEMMA: False}}, state={}, nas_loaded=[OLLAMA]), rule)
+        with mock.patch.object(bq, "cloud_models", lambda *a, **k: ["nvidia/x"]):
+            self.assertEqual(kept({"cloud_ok": True}), rule)
+            self.settings(local_only=True)
+            self.assertIsNone(kept({"cloud_ok": True}))
+        for r in rs:
+            r["on"] = False
+        self.assertIsNone(kept({"fallback": {"iq3s": False}}))                 # switched off: turns as before
+
     def test_with_strata_off_a_turn_waits_from_the_moment_it_went_off(self):
         """Someone who stops Strata may be about to start another model. A queue that had been quiet for a long time
         used to take the PC for Lemonade five seconds later; the two minutes now count from the stop as well."""

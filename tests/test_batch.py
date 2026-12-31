@@ -1436,6 +1436,16 @@ class BatchUnits(unittest.TestCase):
         self.assertTrue(cmds[-1].startswith("strata-model qwen"))
         self.assertLess(turn["held_s"], 15)                                 # not held until the helper exits
 
+    def test_a_running_turn_leaves_a_job_a_rule_keeps_off_lemonade(self):
+        """#304: jobs join a turn while it runs, so it asks the rules too. One only Lemonade can run may come."""
+        bq = self.bq
+        self._turn_rig()
+        chat, code, only = self._chat_jobs(3)
+        bq.update(code["id"], task="code", fallback={"iq3s": False}, guessed_chat=False)
+        bq.update(only["id"], task="code", fallback=None, guessed_chat=False)
+        bq.lemonade_turn(next(iter(chat["fits"])))
+        self.assertEqual([bq.load(j["id"])["status"] for j in (chat, code, only)], ["done", "waiting", "done"])
+
     def _hub_turn(self, jobs, machine_end):
         """The hub's side (hub_lanes.RemotePC) and the machine's joined in-process: machine_end(payload, out) plays
         the machine; what it sends waits until the hub's next pass takes it. (the PC, the turn's run, its item)"""
@@ -1828,6 +1838,7 @@ class Dashboard(unittest.TestCase):
         self.assertEqual(r.getheader("Referrer-Policy"), "same-origin")   # no-referrer makes Chrome send Origin: null
         c.close()
         self.assertEqual(self.req("GET", "/api/state")[0], 401)
+        self.assertEqual(self.req("GET", "/api/field-stats")[0], 401)      # model names and marks: signed in only
         self.assertEqual(self.req("GET", "/login", headers={"Host": "evil.example"})[0], 421)
         form = {"Content-Type": "application/x-www-form-urlencoded"}
         self.assertEqual(self.req("POST", "/login", "token=wrong", form)[0], 401)
@@ -1837,6 +1848,7 @@ class Dashboard(unittest.TestCase):
         self.assertIn("SameSite=Strict", cookie)
         jar = {"Cookie": cookie.split(";")[0]}
         self.assertEqual(self.req("GET", "/api/state", headers=jar)[0], 200)
+        self.assertEqual(self.req("GET", "/api/field-stats", headers=jar)[0], 200)
         # Other apps on the same address (any port) send their cookies too, some of them odd.
         messy = {"Cookie": 'oc_session={"a":1}; theme=dark mode; ' + cookie.split(";")[0] + "; x=1"}
         self.assertEqual(self.req("GET", "/api/state", headers=messy)[0], 200)

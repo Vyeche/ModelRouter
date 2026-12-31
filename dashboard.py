@@ -1489,16 +1489,15 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, login_html(), "text/html")
         if self.path in ("/favicon.svg", "/favicon.ico"):    # no secrets in a logo: no sign-in needed
             return self._send(200, LOGO_SVG, "image/svg+xml")
-        # Public API endpoints (no auth required)
-        if self.path == "/api/field-stats":
-            try:
-                return self._send(200, json.dumps(bq.field_stats()))
-            except Exception:              # anyone may ask this one, so the reason stays here
-                return self._send(500, '{"error": "the numbers could not be read"}')
         if not self._authed():
             if self.path.startswith("/api/"):
                 return self._send(401, '{"error": "sign in again"}')
             return self._redirect("/login")
+        if self.path == "/api/field-stats":
+            try:
+                return self._send(200, json.dumps(bq.field_stats()))
+            except Exception:
+                return self._send(500, '{"error": "the numbers could not be read"}')
         if self.path.split("?")[0] == "/":
             return self._send(200, page_html(), "text/html")
         if self.path == "/api/state":

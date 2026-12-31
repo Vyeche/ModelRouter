@@ -3630,12 +3630,18 @@ def dispatch(pc=None):
         sit = rules.situation(strata_busy=busy_local, gate_held=bool(gate_busy), waiting=len(waiting),
                               strata_idle_s=(now - idle_since) if idle_since else 0, now=now)
         hold_until = {}                # a rule asked one of these jobs to wait: id -> not before this moment
+        off_turn = set()               # jobs a rule keeps out of a Lemonade turn: planned into none, and never held for one
+        for job in waiting if turns else ():
+            kept = kept_off_lemonade(job, state, policy, qs, rs, sit, jobs, provs, nas_loaded)
+            if kept:
+                rules.note_hit(kept, now, job["id"])
+                off_turn.add(job["id"])
         if qs["pc"] and not busy_local and waiting and turns and not sw_pc_held:
             tctx = dict(sit, server="lemonade", on_a_turn=True)
             if rules.blocked_turn(rs, tctx, now):
                 pass                   # a rule says no to the turn; the page shows which one, and how often
             else:
-                plan = lemonade_plan(jobs, state, policy, now, idle_for=now - idle_since if idle_since else 0,
+                plan = lemonade_plan([j for j in jobs if j["id"] not in off_turn], state, policy, now, idle_for=now - idle_since if idle_since else 0,
                                      last=last, batch_min=rules.turn_batch_min(rs, tctx),
                                      off_for=now - off_since if off_since else 0)
                 if plan:
@@ -3722,7 +3728,7 @@ def dispatch(pc=None):
                 if not nas_loaded and not loads:
                     return False
                 waited = now - job.get("created", now)
-                hold = (turns and state.get("server") == "strata" and not job.get("lemonade_skipped") and waited < t["collect_s"]
+                hold = (turns and job["id"] not in off_turn and state.get("server") == "strata" and not job.get("lemonade_skipped") and waited < t["collect_s"]
                         and now - (last.get("ended") or 0) >= t["min_gap_s"])
                 name = runnable_on_ollama(job, nas_loaded, policy, fallback=not hold)
                 if not name and (job.get("fits") == {} or waited >= PROVIDER_AFTER_S):
@@ -3749,7 +3755,7 @@ def dispatch(pc=None):
                 # Hold a Lemonade-preferring job up to collect_s for a batch to form, but only while a turn could
                 # happen at all (Strata has the model and no turn is on its way out); otherwise run it now.
                 waited = now - job.get("created", now)
-                hold_for_turn = (turns and state.get("server") == "strata" and not job.get("lemonade_skipped")
+                hold_for_turn = (turns and job["id"] not in off_turn and state.get("server") == "strata" and not job.get("lemonade_skipped")
                                  and waited < t["collect_s"]
                                  and now - (last.get("ended") or 0) >= t["min_gap_s"])
                 here = runnable_here(job, state, policy, fallback=not hold_for_turn)
@@ -5655,6 +5661,30 @@ def _median_run_s(default):
     return runs[len(runs) // 2] if runs else default
 
 
+def kept_off_lemonade(job, state, policy, qs, rs, sit, jobs=None, provs=(), nas_loaded=()):
+    """The rule (the Rules page) that keeps this job out of a Lemonade turn, or None (#304). It holds only while another
+    server can take the job: Strata's loaded model, the Ollama box, an added server or the cloud. With none of them the
+    job may come along, or it would wait until it expired. state: Strata as it is, or as the turn found it."""
+    lemon = [k for k in (job.get("fits") or {}) if (policy["models"].get(k) or {}).get("server") == "lemonade"]
+    if not lemon:
+        return None
+    name = (policy["models"][lemon[0]].get("health_ids") or lemon)[0]
+    at = lambda server, model=None, **k: rules.blocks_server(rs, rules.job_ctx(job, dict(sit, server=server, model=model, **k)))
+    rule = at("lemonade", name, on_a_turn=True)
+    if not rule:
+        return None
+    if state.get("server") == "strata" and qs.get("pc") and chain_pc(job, jobs) != "lemonade":
+        here = runnable_here(job, state, policy, fallback=True)
+        if here and here[0] == "strata" and not at("strata", here[1]):
+            return rule
+    nas = runnable_on_ollama(job, nas_loaded, policy, fallback=True)
+    if nas and not at("ollama", nas):
+        return rule
+    if provider_could_take(job, provs, qs.get("spare")) and not at("provider"):
+        return rule
+    return rule if cloud_could(job) and not at("cloud") else None
+
+
 def lemonade_plan(jobs, state, policy, now=None, idle_for=0, last=None, batch_min=None, off_for=None):
     """Whether to take a Lemonade turn now, from the lab scores and the queue's own stats, or None.
     Jobs that only Lemonade models fit vote for their best one. Go when either
@@ -5986,6 +6016,12 @@ def lemonade_turn(key, wait=True):
                         raise RuntimeError(f"Lemonade did not load {load_name}")
                     rec["ready_after_s"] = round(time.time() - begun)
                     tried = set()
+                    before = {} if plain else {"server": "strata", "model_id": rec["strata_had"]}   # back after the turn
+                    nas_loaded = None if _GIVEN is not None or not ollama_settings(policy, queue_settings())["enabled"] \
+                        else mr.ollama_loaded()
+                    def kept_off(j, qs, now):       # a turn for the hub: the hub's own rules chose its jobs already
+                        return _GIVEN is None and kept_off_lemonade(j, before, policy, qs, rules.cached(jobs_dir()),
+                                                                    rules.situation(now=now), None, _providers(), nas_loaded)
                     while time.time() < stop_at:
                         now = time.time()
                         if strata_maintenance():           # switched on meanwhile: finish, take no more jobs
@@ -5995,7 +6031,7 @@ def lemonade_turn(key, wait=True):
                         nxt = [j for j in sorted((local_view(x, policy, qs) for x in all_jobs()), key=order_of)
                                if j.get("status") == "waiting" and key in (j.get("fits") or {}) and j["id"] not in tried
                                and j.get("not_before", 0) <= now and not parent_hold(j)
-                               and chain_pc(j) != "strata"]
+                               and chain_pc(j) != "strata" and not kept_off(j, qs, now)]
                         if not nxt:
                             break
                         j = nxt[0]
