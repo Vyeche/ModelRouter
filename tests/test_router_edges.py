@@ -88,6 +88,18 @@ class Reviews(unittest.TestCase):
         self.assertEqual(mr.classify("Review this essay for grammar.\n" + essay)[0], "long")
         for ask in ("Review the wording of this module.", "Look for bugs."):           # a code word in the line, or a sure ask
             self.assertEqual(mr.classify(essay + ask + "\n" + essay)[0], "review", ask)
+        # what comes after a long row of signs is not in the order's line, however the row is read
+        row = "Review this essay for grammar. " + "-" * 400 + "The server brought dessert.\n"
+        self.assertEqual(mr.classify(essay + row + essay)[0], "long")
+        row = "Review this essay for grammar. " + ". " * 200 + "The server brought dessert.\n"
+        self.assertEqual(mr.classify(essay + row + essay)[0], "long")
+
+    def test_a_long_job_that_starts_with_writing_may_still_order_a_review(self):
+        mail = "The garden was watered and the shed was painted.\n" * 3000
+        for ask in ("Now review this module.", "Then do a code review of the part below.", "Review the function above."):
+            self.assertEqual(mr.classify("Summarize the notes.\n" + mail + ask + "\n" + mail)[0], "review", ask)
+        for line in ("Please review the attached budget.", "Review my holiday plans."):       # in a mail it only sums up
+            self.assertEqual(mr.classify("Summarize the notes.\n" + mail + line + "\n" + mail)[0], "long", line)
 
     def test_a_long_row_of_signs_is_read_quickly_and_hides_no_review(self):
         filler = "The garden was watered and the shed was painted.\n" * 3000
@@ -113,8 +125,40 @@ class Reviews(unittest.TestCase):
                   "Write up a code review for this patch:" + CODE,
                   "Write a very thorough code review of src/app.py." + CODE,
                   "Draft a quick, honest security review for the function below",
-                  "Review those files", "Review this module for wording", "Review our retry module for clarity"):
+                  "Review those files", "Review this module for wording", "Review our retry module for clarity",
+                  "Review this Dockerfile for clarity and bugs.", "Review the Makefile for typos", "Review our Helm chart for clarity",
+                  "Review this playbook for wording", "Review the text of this Dockerfile", "Review my dotfiles for clarity"):
             self.assertEqual(mr.classify(p)[0], "review", p)
+
+    def test_code_without_a_code_word_is_still_code(self):
+        plain = "\n\ndef add(a, b):\n    return a - b\n"
+        for p in ("Review this statement for clarity: SELECT id FROM users WHERE name = 'a'", "Review this page for clarity:\n<div>hi</div>",
+                  "Review my draft:" + plain, "Please review:" + plain, "Hi, could you please review:" + plain,
+                  "Review it.\n\nint main(void) { return 0; }\n", "Find bugs:" + plain, "Review PR #412", "Review pull request 45",
+                  "Review commit abc123", "Review src/app.py", "Can you review app.py?", "Review that diff", "Review  this diff",
+                  "Find bugs in these functions", "Audit the last three commits", "Audit these PRs",
+                  "Write a review for this PR", "Can I get a review on this PR"):
+            self.assertEqual(mr.classify(p)[0], "review", p)
+        mail = "Dear Bob <bob@example.com>,\n=======\nThe garden was watered and the shed was painted.\n"
+        self.assertNotEqual(mr.classify("Review my email for tone.\n" + mail)[0], "review")
+
+    def test_reviews_as_a_thing_to_build_or_to_read_about(self):
+        for p in ("I need a review endpoint in python", "I want a review workflow added to this script",
+                  "Add a field called review: str to this python class", "Python: parse lines like 'review: 5 stars'",
+                  "Build a form where users submit a review: name, rating, text. Use python.",
+                  "Implement a function to perform a sentiment review count", "Summarise these customer reviews of our app",
+                  "Translate these reviews of our hotel", "Write a python script to scrape reviews of our products"):
+            self.assertNotEqual(mr.classify(p)[0], "review", p)
+
+    def test_orders_in_the_middle_of_a_very_long_prompt(self):
+        mail = "The garden was watered and the shed was painted.\n" * 3000
+        for line in ("- Review the budget with finance", "Review my holiday plans.", '"Review the troops," said the general.',
+                     "The shed was painted; review this essay for grammar."):
+            self.assertEqual(mr.classify("List the decisions.\n" + mail + line + "\n" + mail)[0], "long", line)
+        diff = "@@ -10,4 +10,4 @@\n-    return a - b\n+    return a + b\n" * 3000
+        for ask in ("Please carefully review the diff above.", "Audit this diff.", "Find bugs in the diff above.", "Review that diff.",
+                    "Please do a quick review of this code.", "Review it."):
+            self.assertEqual(mr.classify(diff + ask + "\n" + "Answer in short points.\n" * 200)[0], "review", ask)
 
     def test_what_still_isnt_a_review(self):
         for p in ("Write a note about code review practices", "Write a short guide to code reviews",
@@ -124,6 +168,7 @@ class Reviews(unittest.TestCase):
                   "Please review our project proposal for grammar. We plan to plant trees next spring.",
                   "Review my short story", "Review our holiday plans for spelling and tone",
                   "Review these labels for tone", "Please review our announcement", "Review those paragraphs for grammar",
+                  "Review this report for typos", "Review my wedding invitation for tone", "Review the meeting minutes for clarity",
                   "Here is my essay. Review it and tell me what is weak.", "Please review: my cover letter is below.",
                   "Give this essay a thorough review.", "Here is my essay; review it and tell me what is weak.",
                   "Please review: my cover letter for the server admin job is below.",
