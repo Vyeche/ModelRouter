@@ -185,6 +185,8 @@ class DispatchRouting(unittest.TestCase):
             return (bq.kept_off_lemonade(job, state, policy, dict(bq.queue_settings(), **(qs or {})), rs, sit, [], **k) or {}).get("id")
         rule = "lemonade-for-everyday-jobs-only"
         self.assertEqual(kept({"fallback": {"iq3s": False}}), rule)
+        self.assertEqual(kept({"fallback": {"iq3s": False}, "created": time.time() - 3000}), rule)
+        self.assertIsNone(kept({"fallback": {"iq3s": False}, "created": time.time() - 3700}))    # an hour is enough
         self.assertIsNone(kept({}))                                            # only Lemonade can run it: it may come
         self.assertIsNone(kept({"fallback": {"iq3s": False}}, state={}))       # so may it while Strata is off
         self.assertIsNone(kept({"task": "chat", "fallback": {"iq3s": False}}))  # no rule about chat jobs
@@ -204,12 +206,13 @@ class DispatchRouting(unittest.TestCase):
         seen = lambda on: {"box": {"models": {"m": {"loaded": on}}}}
         self.assertIsNone(kept({}, sw_states=seen(False), **sw))
         self.assertEqual(kept({}, sw_states=seen(True), **sw), rule)
-        self.assertEqual(kept({"prov_on": ["prov-box/m"]}, sw_states=seen(False), **sw), rule)
+        self.assertIsNone(kept({"prov_on": ["prov-box/m"]}, sw_states=seen(False), **sw))
         self.assertIsNone(kept({}, **sw))                                     # in a running turn: not read there
         sw["qs"]["switching"] = False
         self.assertEqual(kept({}, **sw), rule)
         with mock.patch.object(bq, "cloud_models", lambda *a, **k: ["nvidia/x"]):
             self.assertEqual(kept({"cloud_ok": True}), rule)
+            self.assertIsNone(kept({"cloud_ok": True}, cloud_room=0))          # the hub's PC has its cloud off or full
             self.assertIsNone(kept({"cloud_ok": True, "cloud_not_before": time.time() + 3600}))
             self.settings(local_only=True)
             self.assertIsNone(kept({"cloud_ok": True}))
