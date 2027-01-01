@@ -806,29 +806,39 @@ def render_named(n):
 
 # ---------- automatic task guess (no model involved) ----------
 
-_REVIEW = re.compile(r"\b(code review|review (this|the|my|these|those|our)\b|reviews? of (this|the|my|your|these|those|our)\b|security review|"
+_REVIEW = re.compile(r"\b(code[- ]review|review[ \t]+(this|the|my|these|those|our|that)\b|reviews? of (this|the|my|your)\b|"
+                     r"review of (these|those|our)\b|security review|"
                      r"look for bugs)", re.I)
 # "Review the wording of these labels" is not a code review. Only when what is reviewed is plainly prose and no code
-# word is anywhere in the prompt; anything unsure stays a review (reviews never run on a local model).
-_REVIEW_SURE = re.compile(r"\b(code review|security review|look for bugs)", re.I)
-_REVIEW_PROSE = re.compile(r"\breview (this|the|my|these|those|our) (\w+ ){0,2}(wording|text|copy|labels?|grammar|spelling|tone|"
+# word is anywhere in the prompt; anything unsure stays a review (reviews never run on a local model). So the kinds of
+# writing are named here, the less sure ones only with what to look for ("this report for typos"), and a thing that is
+# not named ("this Dockerfile for clarity") is a review.
+_REVIEW_SURE = re.compile(r"\b(code[- ]review|security review|look for bugs)", re.I)
+_REVIEW_PROSE = re.compile(r"\breview[ \t]+(this|the|my|these|those|our|that) ((?!for )\w+ ){0,2}(wording|text|copy|labels?|grammar|spelling|tone|"
                            r"e-?mail|letter|essay|draft|post|announcement|sentences?|paragraphs?|translation|proposal|article|story|"
                            r"poem|speech|chapter|resume|cv|newsletter|manuscript|"
-                           r"(\w+ ){1,3}for (its |the )?(grammar|spelling|typos|tone|wording|clarity))"
+                           r"(plans?|reports?|documents?|notes|summary|memo|books?|novel|blog|page|minutes|agenda|invitation|menu|bio|"
+                           r"statement|abstract|thesis|paper|journal|brochure|flyer|leaflet|presentation|slides|message|reply|answers?|"
+                           r"recipe|lyrics|dialogue|caption|slogan|title|headline|introduction|conclusion|words|writing) "
+                           r"for (its |the )?(grammar|spelling|typos|tone|wording|clarity))"
                            r"(?=\s*(?:$|[.,:;!?]|(?:of|for|in|on|and|to|below|above|here)\b))", re.I)
 # ...and none of these is in the prompt either: "review the wording of this module" may be about code
 _MAYBE_CODE = re.compile(r"\b(files?|modules?|class(es)?|methods?|config\w*|sql|quer(y|ies)|html|css|js|json|yaml|"
-                         r"schema|api|endpoint|librar(y|ies)|repo\w*|branch|changes?|merge|tests?|build|pipeline|"
+                         r"schema|api|endpoint|librar(y|ies)|repos?|repositor(y|ies)|branch|changes?|merge|tests?|build|pipeline|"
                          r"workflow|migration|template|constructor|handler|parser|server|database|implementation|program|"
-                         r"snippet|source|algorithm|java\w*|golang|kotlin|swift|php|ruby|shell)\b|c\+\+|[{};]|\(\)|==|=>", re.I)
+                         r"snippet|source|algorithm|bugs|vulnerabilit\w+|(docker|make|jenkins|gem|proc|vagrant)files?|terraform|ansible|"
+                         r"kubernetes|systemd|nginx|cron(tab|job)?s?|back-?end|front-?end|firmware|deployment|java\w*|golang|kotlin|swift|php|ruby|shell)\b|c\+\+|[{};]|\(\)|(?<!=)==(?!=)|=>", re.I)
 # "audit" and "find bugs" alone also fit non-code work ("audit the backup snapshots"): review only with code nearby
 _REVIEW_WEAK = re.compile(r"\b(audit|find (the |any )?bugs?)\b", re.I)
-_CODE_NEAR = re.compile(r"\b(diff|patch|pull request|PR|commit|code|codebase)\b", re.I)
+_CODE_NEAR = re.compile(r"\b(diffs?|patch(es)?|pull requests?|PRs?|commits?|code|codebase)\b", re.I)
 # Bare asks: "Review it", "Please review:", "Give this pull request a thorough review", "Do a careful review". They fit
-# an essay as well, so they count only with code or a code word in the prompt ("a review score" is not an ask).
-_REVIEW_BARE = re.compile(r"\breview (it|them)\b|\breview\s*:|"
-                          r"\b(give\b[^.!?\n]{0,60}?|(do|perform|conduct|need|want) )\ban? (\w+ ){0,2}review\b"
-                          r"(?! (scores?|ratings?|page|form|queue|status|button|field|system|site|app|table)\b)", re.I)
+# an essay as well, so they count only with code or a code word in the prompt. "A review score", "a review endpoint" and
+# "a field called review: str" are things to build, not asks.
+_REVIEW_BARE = re.compile(r"\breview[ \t]+(it|them)\b|(?:^|[\n.!?,]\s{0,5}|\b(?:please|kindly|to|you|and|then|now)\s{1,5})review\s*:|"
+                          r"(?:^|[\n.!?:;,]\s{0,5})(?:(?:please|now|then|can you|could you)\s{1,5})?review[ \t]+"
+                          r"(?:PRs?|pull requests?|commits?|[\w/.-]{1,200}\.\w{1,4})\b|"
+                          r"\b(give\b[^.!?\n]{0,60}?|(do|perform|conduct|need|want|run|make|write|get|have|like) )\ban? (\w+ ){0,2}review\b"
+                          r"(?=\s*(?:$|[.,:;!?]|(?:of|on|for|please|and|before)\b))", re.I)
 # A job that asks for writing ("Write a PR description...", "Draft release notes...") may mention reviews as
 # content ("code reviews stay off local models"). Its review words count only when one asks for a review: "review
 # this/the/my", "look for bugs", "do a code review". "Write a code review" is not a writing ask: the lookahead keeps it,
@@ -838,12 +848,19 @@ _WRITE_ASK = re.compile(r"^\W*(?:please\s+)?(?:write|draft|compose|summari[sz]e|
                         r"(?!\s+(?:up\s+)?(?:me\s+)?(?:(?:a|an|the|my|this|your)\s+)?"
                         r"(?:(?!(?:about|on|for|of|to|in|from|with|that|how|why|when|where|which|and|or|then)\b)\w+,?\s+){0,3}(?:code\s+|security\s+)?"
                         r"(?:reviews?|audit)\b)", re.I)
-_REVIEW_ASK = re.compile(r"\breview (this|the|my|it|them|these|those|our)\b|\breview\s*:|\breviews? of (this|the|my|your|these|those|our)\b|\blook for bugs|\bfind (the |any )?bugs?\b|\baudit\b|"
+_REVIEW_ASK = re.compile(r"\breview[ \t]+(this|the|my|it|them|these|those|our|that)\b|\breview\s*:|\breviews? of (this|the|my|your)\b|"
+                         r"\breview of (these|those|our)\b|\blook for bugs|\bfind (the |any )?bugs?\b|\baudit\b|"
                          r"\b(do|run|perform|give|make|write)( me)? (a |an |the )?(\w+ )?(code |security )?review\b", re.I)
 _REASON = re.compile(r"\b(prove|proof|derive|derivation|probability|theorem|equation|explain why|why does|why is|"
                      r"logic puzzle|step by step|calculate|solve for)\b", re.I)
-_CODE = re.compile(r"```|\b(refactor|stack ?trace|traceback|compile|implement|function|regex|unit tests?|"
-                   r"script|bug|exception|python|typescript|rust|bash)\b", re.I)
+_CODE = re.compile(r"```|\b(refactor|stack ?trace|traceback|compile|implement|functions?|regex|unit tests?|"
+                   r"scripts?|bugs?|exception|python|typescript|rust|bash)\b", re.I)
+# Code that holds none of those words. It only helps to tell a review of code from one of writing. Kept narrow: "let",
+# "import" or a bare "(" also start lines of ordinary text. "<bob@example.com>" and "=====" are not code.
+_CODE_SHAPE = re.compile(r"^[ \t]*(?:def \w+\(|class \w+[(:]|from [\w.]+ import |#include|@@ |diff --git )|[{}]|;[ \t]*$|\w\(\)|"
+                         r"(?<!=)==(?!=)|=>|</?\w{1,40}[^<>\n@:]{0,200}>|"
+                         r"\b(?:SELECT\b.{1,200}\bFROM|INSERT INTO|DELETE FROM|CREATE TABLE)\b|"
+                         r"\w\.(?:py|js|ts|tsx|jsx|go|rs|java|kt|c|h|cc|cpp|cs|rb|php|sh|sql|ya?ml|json|toml|html|css)\b", re.M)
 LONG_TOKENS = 64000
 
 
@@ -852,23 +869,29 @@ ASK_CHARS = 6000             # in a very long prompt, loose review words count o
 # prompt; "we finished the review of the budget" in a pasted text is not one.
 _REVIEW_ORDER = re.compile(r"(?:^|[.!?:;]\s)[^\w\n]*(?:(?:now|then|next|and|also|please|kindly|your task is to|your job is to|i want you to|"
                            r"i need you to|i'd like you to|(?:can|could|would|will) you),?\s+){0,4}"
-                           r"(?:review (?:this|the|my|it|them|these|those|our)\b|look for bugs|(?:code|security) review (?:this|the|my|these|our)\b|"
+                           r"(?:(?:\w+ly[ \t]+)?review[ \t]+(?:this|the|my|it|them|these|those|our|that)\b|look for bugs|"
+                           r"(?:audit|find (?:the |any |all )?bugs? in|(?:do|give me) a (?:\w+ ){0,2}review of) (?:this|the|my|these|those|our|that) "
+                           r"(?:\w+ ){0,2}(?:diffs?|patch(?:es)?|code|codebase|pull requests?|PRs?|commits?|modules?|functions?|scripts?|files?)\b|"
+                           r"(?:code|security) review (?:this|the|my|these|our)\b|"
                            r"(?:do|run|perform|conduct|give(?: me)?|make|write)\s+(?:me\s+)?(?:a|an|the)\s+(?:\w+\s+){0,2}(?:code|security) review\b)",
                            re.I | re.M)
 
 _SIGN_RUN = re.compile(r"[^\w\n]{41,}")      # a long row of signs or spaces: a divider, a table, padding
 
 
-def _review_ordered(p, codey):
-    """Whether a very long prompt holds a plain order to review anywhere. "Review this essay for grammar" is about prose,
-    as in a short prompt, unless there is code in the prompt or a code word in the same line."""
-    # _REVIEW_ORDER reads a row of signs again from every full stop in it, so long rows are cut short first (one that
-    # held the end of a sentence still does).
-    p = _SIGN_RUN.sub(lambda m: m.group(0)[:20] + (". " if re.search(r"[.!?:;]\s", m.group(0)) else " "), p)
-    for m in _REVIEW_ORDER.finditer(p):
+def _review_ordered(p, codey, writing=False):
+    """Whether a very long prompt holds a plain order to review code anywhere: any order when there is code in the prompt,
+    else one with a code word in its line ("Review the budget with finance" in the minutes of a meeting is none).
+    writing: the job itself asks for writing ("Summarise this"), so the code word is needed there too."""
+    # _REVIEW_ORDER reads a row of signs again from every full stop in it, so a long row with full stops is filled up
+    # first, as one word that ends a sentence. The length stays the same: the line is then read from the real text.
+    filled = _SIGN_RUN.sub(lambda m: m.group(0)[0] + "x" * (len(m.group(0)) - 3) + ". "
+                           if re.search(r"[.!?:;]\s", m.group(0)) else m.group(0), p)
+    for m in _REVIEW_ORDER.finditer(filled):
         end = p.find("\n", m.end(), m.end() + 300)
-        line = p[m.start():end if end >= 0 else m.end() + 300]
-        if codey or _REVIEW_SURE.search(m.group(0)) or _MAYBE_CODE.search(line) or not _REVIEW_PROSE.search(line):
+        line = p[m.start() + (m.group(0)[0] in ".!?:;"):end if end >= 0 else m.end() + 300]
+        if (codey and not writing) or _REVIEW_SURE.search(m.group(0)) or _MAYBE_CODE.search(line) or _CODE.search(line) \
+                or _CODE_NEAR.search(line):
             return True
     return False
 
@@ -880,15 +903,16 @@ def classify(prompt, images=0, extra_chars=0):
     Short chat is never guessed (speed-only advice would nag on every question)."""
     tokens = (len(prompt or "") + extra_chars) // 4
     p = prompt or ""
-    codey = _CODE.search(p) or _CODE_NEAR.search(p)
+    codey = _CODE.search(p) or _CODE_NEAR.search(p) or _CODE_SHAPE.search(p)
     # In a very long pasted text the words "review of the ..." somewhere in the middle of a changelog or an article don't
     # make the job a review; a plain order to review does, wherever it is. Shorter prompts are read whole.
     q = p if len(p) < LONG_TOKENS * 4 else p[:ASK_CHARS * 2 // 3] + "\n" + p[-ASK_CHARS // 3:]
     prose = _REVIEW_PROSE.search(q) and not codey and not _MAYBE_CODE.search(q) and not _REVIEW_SURE.search(q) \
         and len(_REVIEW.findall(q)) == len(_REVIEW_PROSE.findall(q))       # every "review the ..." is about prose
     about_reviews = _WRITE_ASK.match(q) and not _REVIEW_ASK.search(q)   # writing that only mentions reviews
-    review = not about_reviews and ((_REVIEW.search(q) and not prose) or ((_REVIEW_WEAK.search(q) or _REVIEW_BARE.search(q)) and codey)
-                                    or (q is not p and _review_ordered(p, codey)))
+    review = (not about_reviews and ((_REVIEW.search(q) and not prose)
+                                     or ((_REVIEW_WEAK.search(q) or _REVIEW_BARE.search(q)) and codey))) \
+        or (q is not p and _review_ordered(p, codey, writing=bool(about_reviews)))
     # With a picture, "review this" is most often about the picture ("Review this screenshot"): a review only when
     # code is plainly meant.
     if review and (not images or codey or _REVIEW_SURE.search(q)):
