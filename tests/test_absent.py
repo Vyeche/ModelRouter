@@ -362,7 +362,8 @@ class Absent(unittest.TestCase):
     def test_a_machine_without_strata_gate_offers_the_hub_no_model(self):
         self.live = dict(DOWN, server="strata", model_id="m")
         runner = SimpleNamespace(running_on=lambda *a: 0, turn_running=lambda: False, running=lambda: [])
-        with mock.patch.object(rw, "offered_servers", lambda: []), mock.patch.object(rw, "turn_refusal", lambda: None):
+        with mock.patch.object(rw, "offered_servers", lambda: []), mock.patch.object(rw, "turn_refusal", lambda: None), \
+                mock.patch.dict(os.environ, {"MR_HUB_LANES": "on"}):
             self.assertEqual(rw.machine_report(runner)["state"], {})
             self.assertEqual(rw.machine_report(runner)["rest"], "no gate")       # and says why (the hub's page shows it)
 

@@ -1,5 +1,60 @@
 # Changelog
 
+## 0.14.3 (2027-01-01)
+
+Fixes from a bug hunt across the queue, the hub, the dashboard and the router.
+
+### Security
+- **A code review is recognised whatever its size or wording.** A review with a large diff or a picture was taken for a
+  "long" or "vision" job and could run on a local model. So could common wording such as "please review these changes".
+- **A follow-up to a tools job stays off the Ollama box too**, as it already stayed off added servers and the cloud.
+- **A blank cloud approval no longer counts** for a guided review, and the guided reviewer leaves the Ollama box alone
+  while it is paused or switched off.
+
+### Fixed
+- **A rule that asks a job to wait lets it run afterwards.** "Let the job wait N seconds longer" started its wait anew
+  every few seconds, so the job waited until it expired.
+- **A job only Lemonade can answer keeps its chance of a turn.** A turn that ended before it reached the job marked it
+  as done with turns, and nothing else could take it.
+- **A job a Lemonade turn has taken or finished is no longer started again** on another server a moment later.
+- **Model switching changes nothing while Spare servers is off.** It used to load a model for jobs that then couldn't go
+  there. A model it had already changed goes back as soon as nothing runs there.
+- **A cut-off answer isn't handed to a cloud that one of your rules forbids**, where it waited for nothing.
+- **Without strata-gate no Lemonade turn is tried.** One was started every few seconds, and a server on the same PC got
+  no jobs meanwhile.
+- **A cancelled job really stops**, also after the Lemonade turn it was in had died.
+- **Hub: a job isn't run twice after the hub restarts.** While the hub's own dispatcher was away, a job still running
+  on a machine was taken back and its answer dropped.
+- **Hub: a machine that runs no hub jobs says so.** It still offered its model and cloud room, so the hub sent it jobs
+  it turned down every two minutes. The Servers page now shows "Hub jobs off".
+- **Hub: after a short outage the machine asks for jobs again within seconds**, not up to a minute later, which cost
+  jobs a try.
+- **Remote callers hear within about a minute when the worker was restarted** in the middle of their call, instead of
+  after eleven.
+- **A Lemonade turn the hub gave up on isn't handed to the machine later**, and a cancel can't overtake a turn's jobs.
+- **Saving a server's settings no longer switches a switched-off server back on.**
+- **Enter in the model search box no longer saves and closes the dialog.**
+- **The page says when it shows only the start of a long prompt or answer**, and how to get all of it.
+- **A save that can't be written says so** (a full disk, a read-only folder) instead of "Failed to fetch".
+- **One damaged job file no longer empties the whole dashboard.** It is left out, and the others show.
+- **Rules page:** the list stays up to date while the form is open, and editing a rule written by hand keeps a condition
+  the form has no choice for.
+- **Notices:** "poor marks" and model-switching notices have a proper title and advice, and a copy for pictures no
+  longer shows an error banner.
+- **Guided runs: a build that hangs fails its checks.** It used to count as passing with no errors.
+- **Advice about a model you name is always given**, also when the answer is "no model fits", and it says what a model
+  on an added server or in the cloud is.
+- **Damaged files name themselves.** A broken `policy.json`, a settings file in the wrong encoding, or an odd value in
+  the scores file gives one line that says which file and what is wrong.
+- **The Ollama box can't be given the address of a server you added**, where two jobs could then run at once.
+- **The checks see more:** an internal file that arrives by a rename, today's key shapes, and every Python file.
+- **Small things on the dashboard:** the Backups lists stay open while you use them, and 59.5 minutes reads "1.0 h",
+  not "60 min".
+
+### Changed
+- **Sign-in page and empty Stats:** the sign-in box keeps a margin on a phone, its build line is easier to read, and
+  with no jobs "Work handed off" reads "0 s".
+
 ## 0.14.2 (2026-12-31)
 
 ### Security

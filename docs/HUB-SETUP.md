@@ -115,7 +115,8 @@ On the GPU PC, give the worker:
 
 - `MR_HUB_URL`: the hub's address;
 - `MR_HUB_TOKEN_FILE`: a file holding its token from `machines`;
-- `MR_HUB_LANES=on`: only then does it run jobs for the hub.
+- `MR_HUB_LANES=on`: only then does it run jobs for the hub. Without it the PC offers the hub nothing, and the
+  hub's page shows Strata and Lemonade as "Hub jobs off".
 
 ### More machines
 

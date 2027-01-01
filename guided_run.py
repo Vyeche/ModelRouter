@@ -145,13 +145,13 @@ def godot_check(folder):
     # --filesystem: the flatpak sees only home by default; this lets it read the build wherever it is
     cmd = GODOT[:2] + [f"--filesystem={folder}"] + GODOT[2:] + ["--headless", "--path", folder] + \
         ([scene] if scene else []) + ["--quit-after", "300"]
-    code = None
+    code, hung = None, None
     try:
         p = subprocess.run(cmd, capture_output=True, text=True, timeout=180, stdin=subprocess.DEVNULL)
         out, code = (p.stdout or "") + "\n" + (p.stderr or ""), p.returncode
-    except subprocess.TimeoutExpired as e:
-        out = (e.stdout or b"").decode("utf-8", "replace") if isinstance(e.stdout, bytes) else (e.stdout or "")
-        out += "\n(the headless run did not quit within 180 s)"
+    except subprocess.TimeoutExpired as e:      # a build that hangs has not passed: its own error, and what it printed
+        out = "\n".join(x.decode("utf-8", "replace") if isinstance(x, bytes) else (x or "") for x in (e.stdout, e.stderr))
+        hung = "the headless run did not quit within 180 s"
     lines = out.splitlines()
     errors, warnings = [], []
     for i, line in enumerate(lines):
@@ -172,6 +172,8 @@ def godot_check(folder):
     if code not in (0, None) and not errors:     # it didn't run at all: never report that as "0 errors"
         last = [l for l in out.splitlines() if l.strip()][-1:] or ["no output"]
         errors.append(f"Godot exited with code {code}: {last[0][:200]}")
+    if hung:
+        errors.append(hung)
     lint = tscn_lint(folder)
     if not main:
         try:
@@ -209,12 +211,13 @@ def web_check(folder):
            "--allow-file-access-from-files", "--enable-logging=stderr", "--v=0", "--virtual-time-budget=8000",
            "--window-size=1280,800", f"--screenshot={shot}", "file://" + page]
     env = {k: v for k, v in os.environ.items() if k not in ("DISPLAY", "WAYLAND_DISPLAY")}
+    errors = []
     try:
         p = subprocess.run(cmd, capture_output=True, text=True, timeout=90, env=env, stdin=subprocess.DEVNULL)
         log = (p.stderr or "") + (p.stdout or "")
-    except subprocess.TimeoutExpired:
-        log = "(the browser did not finish within 90 s)"
-    errors = []
+    except subprocess.TimeoutExpired as e:      # a page that hangs the browser has not passed
+        log = "\n".join(x.decode("utf-8", "replace") if isinstance(x, bytes) else (x or "") for x in (e.stderr, e.stdout))
+        errors.append("the browser did not finish within 90 s")
     for line in log.splitlines():
         m = re.search(r'CONSOLE\(\d+\)\] "(.*)", source: (.*)$', line) or re.search(r":CONSOLE:\d+\] (.*)", line)
         if m and re.search(r"error|uncaught|failed|not defined|cannot", m.group(0), re.I):
@@ -319,6 +322,11 @@ def review_files(folder, c):
 
 def ask_nas(messages, max_tokens=900, timeout=300):
     """The Ollama box, its resident model only (asking for another name would swap it under its other users)."""
+    import batch_queue as bq
+    o = bq.ollama_settings(bq._policy())       # the queue's own rules for the box hold here too
+    if not o["enabled"] or o["off"] or o["paused"]:
+        raise RuntimeError("the Ollama box is " + ("paused (the ollama-paused file)" if o["enabled"] and o["paused"] else
+                                                   "off (Spare servers)" if o["enabled"] else "not in use here"))
     loaded = mr.ollama_loaded() or []
     if REVIEWER not in loaded:
         raise RuntimeError(f"the Ollama box has {', '.join(loaded) or 'nothing'} loaded, not {REVIEWER}")
@@ -473,6 +481,7 @@ def review(task_path, folder, c, privacy="privacy-first", builder_load=None, use
            cloud_approved=None):
     """One note, from the first reviewer in the run's order that answers. Records who wrote it and who failed."""
     task = open(task_path).read().strip()
+    cloud_approved = (cloud_approved or "").strip() or None         # a blank approval is none
     REVIEW_LABEL["task"] = os.path.splitext(os.path.basename(task_path))[0] + " in " + os.path.basename(folder.rstrip("/"))
     msgs = [{"role": "system", "content": REVIEW_SYSTEM},
             {"role": "user", "content": REVIEW_ASK.format(task=task, checks=checks_text(c),
@@ -745,7 +754,7 @@ def run(task_path, folder, label, total=TOTAL_S, segment=SEGMENT_S, privacy="pri
         seg["checks"] = {"ok": c.get("ok"), "errors": c.get("error_count"), "changed": len(c.get("changed", []))}
         # Tighten early: no better than last time, a file rewritten 3+ times, or the context ran over.
         why = []
-        if last_errors is not None and c.get("error_count", 0) >= last_errors and not c.get("ok"):
+        if last_errors is not None and c.get("error_count", 0) >= last_errors and c.get("ok") is False:     # None: not checked
             why.append(f"checks did not improve ({last_errors} -> {c.get('error_count')} errors)")
         if any(v >= REWRITES_TIGHTEN for v in seg["rewrites"].values()):
             why.append("rewrote " + ", ".join(k for k, v in seg["rewrites"].items() if v >= REWRITES_TIGHTEN))
@@ -837,7 +846,7 @@ def main(argv=None):
         print(checks_text(c) + "\n")
         if a.only:
             ORDERS["_only"] = (a.only,)
-        if (a.only == "cloud" or (not a.only and a.privacy == "cloud-ok")) and not a.cloud_approved:
+        if (a.only == "cloud" or (not a.only and a.privacy == "cloud-ok")) and not (a.cloud_approved or "").strip():
             raise SystemExit("the cloud needs --cloud-approved \"<who, when, what>\": your OK for this run")
         rv = review(a.task, a.folder, c, "_only" if a.only else a.privacy, None, cloud_approved=a.cloud_approved)
         print(rv["note"])

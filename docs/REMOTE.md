@@ -18,7 +18,8 @@ GPU PC: remote_worker.py --dials out, takes requests, answers----+   (the GPU PC
   The port is published on the home server's tailnet address only, never the LAN or
   the internet.
 - **If the GPU PC is asleep or off,** callers get a plain "isn't connected right now" answer at once. If it goes away in
-  the middle of a call, the caller hears that within about a minute, and that the call may have been done.
+  the middle of a call, the caller hears that within about a minute, and that the call may have been done. If the
+  worker restarts in the middle of a call, the caller hears it as soon as the new worker connects.
 
 ## Rules for remote callers
 

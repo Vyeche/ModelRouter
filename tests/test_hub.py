@@ -584,6 +584,33 @@ class Hub(unittest.TestCase):
         self.assertEqual([x["item"] for x in link.items_after(0)[1]], [{"kind": "cancel", "attempt": attempt}])
         self.assertEqual(self.bq.load(jid)["status"], "waiting")
 
+    def test_a_lost_turn_is_taken_back_from_the_machine(self):
+        """A Lemonade turn the PC hadn't fetched when the hub gave its jobs up isn't handed to it later."""
+        link = hl.SpoolLink(MACHINE)
+        pc = hl.RemotePC(MACHINE, link)
+        ids = [self.job(n, task="chat")["id"] for n in (1, 2)]
+        run = pc.start_turn({"model": "lemonade-gemma4-e4b-it-nothink", "jobs": ids})
+        pc._end(run.attempts[0], -1, lost=True)
+        turn = [x["item"] for x in link.items_after(0)[1] if x["item"]["kind"] == "turn"]
+        self.assertEqual([t["payload"]["attempts"] for t in turn], [{ids[1]: run.attempts[1]}])    # the other job's turn still
+        pc._end(run.attempts[1], -1, lost=True)
+        self.assertEqual([x["item"] for x in link.items_after(0)[1]],
+                         [{"kind": "cancel", "attempt": a} for a in run.attempts])
+        self.assertEqual([self.bq.load(i)["status"] for i in ids], ["waiting", "waiting"])
+
+    def test_the_pc_asks_for_jobs_again_as_soon_as_it_reports_again(self):
+        """After the hub was out of reach, every loop tries again within a few seconds: a poll that slept longer
+        than the hub's lease would have the hub count the jobs it then sends as lost."""
+        c, calls = self.client(), {}
+        c._forever = lambda step, stop, pause, max_wait=60: calls.__setitem__(step.__name__, max_wait)
+        c.loop(threading.Event())
+        t = time.time() + 5
+        while time.time() < t and len(calls) < 4:
+            time.sleep(0.02)
+        self.assertEqual({k: calls.get(k) for k in ("next_once", "report_once", "up_once")},
+                         {"next_once": 5, "report_once": 5, "up_once": 5})
+        self.assertLess(5 + c.REPORT_EVERY_S, self.bq.MACHINE_LEASE_S)
+
     def test_the_spool_is_private(self):
         link = hl.SpoolLink(MACHINE)
         link.send(MACHINE, {"kind": "cancel", "attempt": "d" * 16})
@@ -863,6 +890,16 @@ class TheHubsDashboard(unittest.TestCase):
         d = self.state()
         self.assertEqual(d["hub"], {"machine": MACHINE, "connected": True, "busy": True})
         self.assertEqual((d["server"], d["model_id"]), ("strata", td.STRATA))
+
+    def test_a_pc_that_runs_no_hub_jobs_says_so_on_the_page(self):
+        import dashboard
+        for word in hl.RESTS:                               # every reason a PC can give has words on the page
+            self.assertIn(word, dashboard.PC_RESTS)
+        hl.SpoolLink(MACHINE).put_report(dict(REPORT, state={}, rest="hub lanes off"))
+        with mock.patch.dict(os.environ, {"MODEL_ROUTER_HUB": "on", "MODEL_ROUTER_HUB_MACHINE": MACHINE}):
+            hub_says = dashboard.hub_machine()
+        rows = dashboard._mark_hub_rows([{"id": "strata"}, {"id": "lemonade"}], hub_says)
+        self.assertEqual([(r["word"], "MR_HUB_LANES" in r["why"]) for r in rows], [("Hub jobs off", True)] * 2)
 
     def test_a_pcs_own_dashboard_is_unchanged(self):
         import dashboard

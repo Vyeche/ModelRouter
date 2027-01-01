@@ -3,7 +3,9 @@ state, strata-gate, the Ollama box, memory) stood in and every start recorded in
 contacted. These pin today's routing so the hub work (docs/HUB-PLAN.md) can move code without changing it.
     python3 -I -m unittest discover -s tests -p test_dispatch.py
 """
+import json
 import os
+import subprocess
 import sys
 import time
 import unittest
@@ -51,10 +53,12 @@ class DispatchRouting(unittest.TestCase):
     def settings(self, **kw):
         self.bq._change_settings(kw)
 
-    def one_pass(self, strata=STRATA, ollama=None, gate_busy=False, providers=(), cloud=("nvidia/test-model",)):
-        """Run dispatch() for one pass. Returns (started [(id, where, model)], lemonade turns [model])."""
+    def one_pass(self, strata=STRATA, ollama=None, gate_busy=False, providers=(), cloud=("nvidia/test-model",), passes=1,
+                 pause=0.0, no_gate=False, lemonade="not checked"):
+        """Run dispatch() for one pass (or a few, pause seconds apart). Returns (started [(id, where, model)],
+        lemonade turns and other processes [last argument])."""
         bq, mr = self.bq, self.mr
-        started, turns = [], []
+        started, turns, count, real_sleep = [], [], [0], time.sleep
 
         def spawn(job_id, where, model_id="", think=False, ran_on=None):
             bq.update(job_id, status="running", pid=None, started=time.time(),
@@ -67,11 +71,17 @@ class DispatchRouting(unittest.TestCase):
             return _Proc()
 
         def stop(_s):
-            raise _EndOfPass
+            count[0] += 1
+            if count[0] >= passes:
+                raise _EndOfPass
+            real_sleep(pause)
+
+        def no_gate_here():
+            raise bq.NoGate("strata-gate is not installed here")
 
         state = {"server": "strata" if strata else None, "model_id": strata, "busy": False, "detail": "",
-                 "lemonade": "not checked"}
-        gate = SimpleNamespace(status=lambda: {"gate": {"who": "someone"} if gate_busy else None})
+                 "lemonade": lemonade}
+        gate = SimpleNamespace(status=no_gate_here if no_gate else lambda: {"gate": {"who": "someone"} if gate_busy else None})
         env = {"MODEL_ROUTER_OLLAMA": "on"} if ollama else {}
         with mock.patch.dict(os.environ, env), \
                 mock.patch.object(bq, "_spawn", spawn), \
@@ -95,6 +105,125 @@ class DispatchRouting(unittest.TestCase):
 
     def waiting_for(self, n):
         return self.bq.load(f"{n:012x}").get("waiting_for") or ""
+
+    # ------------------------------------------------------------------ found in the bug hunt of 2027-01-01
+
+    def a_rule(self, **then_when):
+        import rules
+        rule = {"id": "r1", "on": True, "name": "r", "why": "", "hits": 0, "last": None,
+                "when": then_when.get("when") or {}, "then": then_when.get("then") or {}}
+        os.makedirs(self.bq.jobs_dir(), exist_ok=True)
+        with open(os.path.join(self.bq.jobs_dir(), "rules.json"), "w") as f:
+            json.dump([rule], f)
+        rules._cache.update(path=None, mtime=None)
+        self.addCleanup(lambda: rules._cache.update(path=None, mtime=None))
+
+    def test_a_rule_that_asks_a_job_to_wait_lets_it_run_afterwards(self):
+        """The hold was made anew on every pass: the job waited until it expired."""
+        self.a_rule(when={"task": ["chat"]}, then={"hold_s": 1})
+        self.waiting(1, task="chat", fits=None)
+        self.assertEqual(self.one_pass()[0], [])                            # held at first
+        self.assertEqual(self.bq.load(f"{1:012x}")["status"], "waiting")
+        started, _ = self.one_pass(passes=4, pause=0.5)
+        self.assertEqual([w for _, w, _ in started], ["strata"])            # ...and started once the second is over
+
+    def test_a_job_only_lemonade_can_answer_keeps_its_chance_of_a_turn(self):
+        """A turn that never reached it (no gate turn, out of time) marked it skipped, and no turn took it again."""
+        bq = self.bq
+        lemon = "lemonade-gemma4-e4b-it-nothink"
+
+        class Busy(Exception):
+            pass
+
+        class Turn:
+            def __init__(self, *a, **k):
+                pass
+
+            def __enter__(self):
+                raise Busy("someone else holds Strata")
+
+            def __exit__(self, *a):
+                return False
+        self.waiting(1, task="chat", fits={lemon: False})                                  # no other way
+        self.waiting(2, task="chat", fits={lemon: False}, fallback={"iq3s": False})
+        self.waiting(3, task="chat", fits={lemon: False}, cloud_ok=True)
+        self.waiting(4, task="chat", fits={lemon: False}, fallback={"iq3s": False}, override={"model": lemon, "where": "lemonade"})
+        with mock.patch.object(bq, "gate", lambda: SimpleNamespace(Busy=Busy, Turn=Turn)), \
+                mock.patch.object(bq.subprocess, "run", side_effect=AssertionError("nothing may be run")):
+            self.assertIn("no gate turn", bq.lemonade_turn(lemon)["outcome"])
+        self.assertEqual([bool(bq.load(f"{n:012x}").get("lemonade_skipped")) for n in (1, 2, 3, 4)], [False, True, True, False])
+
+    def test_a_job_taken_since_the_list_was_read_is_not_started_again(self):
+        bq = self.bq
+        for n, status in ((1, "done"), (2, "running")):
+            self.waiting(n, status=status, answer="the turn's answer", ran_on={"server": "lemonade", "model": "Lem"})
+            with mock.patch.object(bq.subprocess, "Popen", side_effect=AssertionError("no second worker")):
+                self.assertEqual(bq._spawn(f"{n:012x}", "ollama", OLLAMA).poll(), 0)
+            j = bq.load(f"{n:012x}")
+            self.assertEqual((j["status"], j["ran_on"]["server"], j["answer"]), (status, "lemonade", "the turn's answer"))
+
+    def test_a_job_put_back_from_a_turn_that_died_can_be_stopped(self):
+        bq = self.bq
+        dead = subprocess.Popen(["true"])
+        dead.wait()
+        self.waiting(1, status="running", in_turn=True, pid=dead.pid, started=time.time() - 120,
+                     ran_on={"server": "lemonade", "model": "Lem"})
+        self.assertEqual((bq._settle(bq.load(f"{1:012x}"))["status"], bq.load(f"{1:012x}")["in_turn"]), ("waiting", False))
+        bq.update(f"{1:012x}", in_turn=True)
+        with mock.patch.object(bq.subprocess, "Popen", lambda *a, **k: SimpleNamespace(pid=None, poll=lambda: None)):
+            bq._spawn(f"{1:012x}", "strata", STRATA)
+        self.assertIs(bq.load(f"{1:012x}")["in_turn"], False)
+
+    def test_model_switching_changes_nothing_while_spare_servers_is_off(self):
+        bq = self.bq
+        desk = {"id": "lms", "name": "Desk", "base_url": "http://192.168.1.50:1234/v1", "models": ["coder", "vision"],
+                "on": True, "kind": "local", "jobs": True, "switch": True, "ctx": {}}
+        states = {"way": "lmstudio", "models": {"vision": {"loaded": True, "loading": False, "instances": ["vision"]},
+                                                "coder": {"loaded": False, "loading": False, "instances": []}}}
+        order = {"code": [{"model": "prov-lms/coder", "on": True}, {"model": "prov-lms/vision", "on": False}]}
+        for spare, want in ((False, []), (True, ["coder"])):
+            with mock.patch.object(bq, "_providers", lambda: [dict(desk)]):
+                self.settings(switching=True, spare=spare, local=order)
+            for n in (1, 2, 3):
+                self.waiting(n, task="code", fits={}, created=time.time() - 400)
+            with mock.patch.object(bq.prov, "model_states", lambda p, timeout=6: states):
+                self.assertEqual(self.one_pass(strata=None, providers=[desk], cloud=())[1], want, spare)
+        with mock.patch.object(bq, "_providers", lambda: [dict(desk)]):
+            self.settings(spare=False)
+            self.assertIs(bq.switch_to("lms", "coder", load=lambda *a: self.fail("loaded"), unload=lambda *a: self.fail("unloaded")), False)
+
+    def test_a_cut_answer_is_not_handed_to_a_cloud_that_a_rule_forbids(self):
+        bq = self.bq
+        self.a_rule(when={"task": ["code"], "server": ["cloud"]}, then={"deny_server": ["cloud"]})
+        job = {"id": "a" * 12, "task": "code", "cloud_ok": True}
+        with mock.patch.object(bq, "cloud_models", lambda *a, **k: ["nvidia/test-model"]):
+            self.assertFalse(bq.cloud_could(job))
+            self.assertTrue(bq.cloud_could(dict(job, task="chat")))
+
+    def test_without_strata_gate_no_lemonade_turn_is_started(self):
+        """The turn's process died before it logged anything, so one was started on every pass, and a server on this
+        PC never got a job."""
+        bq = self.bq
+        self.settings(spare=True)
+        added = {"id": "o", "name": "Ollama here", "base_url": "http://127.0.0.1:11434/v1", "models": ["m"], "on": True,
+                 "kind": "local"}
+        real = bq.turn_settings
+        self.waiting(1, task="chat", fits={"lemonade-gemma4-e4b-it-nothink": False}, created=time.time() - 600)
+        self.waiting(2, task="chat", fits={}, no_scores=True, created=time.time() - 600)
+        with mock.patch.object(bq, "turn_settings", lambda policy: dict(real(policy), off_wait_s=0, idle_s=0)):
+            started, turns = self.one_pass(strata=None, lemonade="down", no_gate=True, providers=[added], cloud=())
+        self.assertEqual(turns, [])
+        self.assertEqual([w for _, w, _ in started], ["provider"])       # the server on this PC gets a job
+
+    def test_a_follow_up_to_a_tools_job_stays_off_the_ollama_box(self):
+        bq = self.bq
+        job = {"id": "a" * 12, "task": "chat", "fits": {GEMMA: False}, "tool_groups": ["web"]}
+        self.assertIsNone(bq.runnable_on_ollama(job, [OLLAMA], bq._policy(), fallback=True))
+        self.assertIsNone(bq.ollama_load_pick(job, [], [OLLAMA], bq._policy()))
+        self.assertIsNotNone(bq.runnable_on_ollama(dict(job, tool_groups=None), [OLLAMA], bq._policy(), fallback=True))
+        with mock.patch.object(bq, "local_models", lambda policy: {GEMMA: "ollama"}), \
+                self.assertRaisesRegex(ValueError, "stays on this PC"):     # naming the box's model would only make it wait
+            bq._model_change(job, GEMMA, False, bq._policy(), "its sender")
 
     # ------------------------------------------------------------------ this PC
 

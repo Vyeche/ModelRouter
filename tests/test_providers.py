@@ -340,6 +340,23 @@ class Providers(unittest.TestCase):
         self.assertEqual(ids, [])
         self.assertIn("no models", why)
 
+    def test_a_built_in_server_cant_move_to_where_an_added_server_is(self):
+        p, _ = prov.save({"name": "Spare Ollama", "base_url": "http://192.168.1.60:11434/v1", "models": ["some-model"]})
+        self.addCleanup(lambda: [prov.remove(x["id"]) for x in prov.public() if x["id"] == p["id"]])
+        self.addCleanup(prov.set_ollama_url, "")
+        with self.assertRaisesRegex(ValueError, "Spare Ollama, already set up as an added server"):
+            prov.set_ollama_url("http://192.168.1.60:11434")
+        with self.assertRaises(ValueError):
+            prov.set_builtin_url("ollama", "http://192.168.1.60:11434/v1/")      # the same address, written another way
+        with open(CFG) as f:
+            self.assertNotIn("ollama_url", json.load(f))                        # nothing was saved
+        with mock.patch.object(mr, "gate_here", lambda: True):                  # Lemonade too, where the queue takes its turns
+            with self.assertRaises(ValueError):
+                prov.set_builtin_url("lemonade", "http://192.168.1.60:11434")
+        self.assertEqual(prov.set_ollama_url("http://192.168.1.60:11435"), "http://192.168.1.60:11435")   # another port is another server
+        prov.remove(p["id"])
+        self.assertEqual(prov.set_ollama_url("http://192.168.1.60:11434"), "http://192.168.1.60:11434")   # free again once it is removed
+
     def test_ollama_address_and_config_reload(self):
         prov.set_ollama_url("http://192.168.1.70:11434")
         mr.refresh_config()

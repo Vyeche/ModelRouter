@@ -99,7 +99,8 @@ def tool_advise(args):
     think = args.get("think")
     want = str(args.get("model") or "").strip() or None
     hub = os.environ.get("MODEL_ROUTER_HUB", "").strip().lower() == "on"     # the hub doesn't know what a machine has loaded
-    res = mr.advise(task, args.get("context_tokens"), thinking=None if think is None else bool(think), want=want, here=not hub)
+    res = mr.advise(task, args.get("context_tokens"), thinking=None if think is None else bool(think), want=want, here=not hub,
+                    cloud=bq.known_cloud_models(bq._policy()) if want else None)    # the names submit takes as cloud models
     mr.log_decision(res, caller=who())
     maint = bq.maint_text()                 # advice about switching would be followed by hand: say it's resting
     return mr.render(res) + ("\n" + maint + ": don't switch or load a model on this PC now." if maint else "")

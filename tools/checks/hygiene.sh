@@ -13,7 +13,9 @@ fail=0
 
 # Names as they are, not quoted (git quotes non-ASCII names by default,
 # and a quoted name fails every test below).
-added=$(git -c core.quotepath=off diff --name-only --diff-filter=AM "$MB" HEAD)
+# --no-renames: a renamed file is a new file under its new name (git would
+# list it as R, and an internal file could arrive that way).
+added=$(git -c core.quotepath=off diff --no-renames --name-only --diff-filter=AM "$MB" HEAD)
 
 # 1. Internal files: .github/internal-paths.txt. The working repo on Gitea
 # keeps some of them on purpose and doesn't run this workflow; on GitHub a
@@ -61,6 +63,8 @@ secrets=$(git diff -U0 "$MB" HEAD | grep -E '^\+' | grep -nE \
     -e 'xox[abpr]-[A-Za-z0-9-]{10,}' \
     -e 'AKIA[0-9A-Z]{16}' \
     -e 'sk-[A-Za-z0-9]{32,}' \
+    -e '(^|[^A-Za-z0-9])sk-(proj|svcacct|admin|or-v1|ant-[a-z0-9]+)-[A-Za-z0-9_-]{32,}' \
+    -e '(^|[^A-Za-z0-9])nvapi-[A-Za-z0-9_-]{32,}' \
     -e '[a-z]+://[^/[:space:]:@]+:[^/[:space:]@]+@' | head -5)
 if [ -n "$secrets" ]; then
     echo "hygiene: something that looks like a secret in the added lines:" >&2

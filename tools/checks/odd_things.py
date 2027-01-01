@@ -112,7 +112,7 @@ own = {Path(f).stem for mode, f in files if re.match(r"^(tests/)?[^/]+\.py$", f)
 allowed = set(sys.stdlib_module_names) | own
 hits = []
 for mode, f in files:
-    if not re.match(r"^(tests/|tools/checks/)?[^/]+\.py$", f):
+    if not f.endswith(".py"):           # every tracked Python file, whatever its folder
         continue
     try:
         tree = ast.parse(data(f).decode("utf-8", "replace"))
