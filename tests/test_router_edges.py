@@ -79,6 +79,13 @@ class Reviews(unittest.TestCase):
         diff = "+    return a + b\n-    return a - b\n" * 12000
         self.assertEqual(mr.classify("Please do a code review of this diff.\n\n" + diff)[0], "review")
         self.assertEqual(mr.classify(diff + "\n\nLook for bugs in the diff above.")[0], "review")
+        for ask in ("Please do a code review of the code below.", "Now review this module.", "- Look for bugs."):
+            self.assertEqual(mr.classify(filler + ask + "\n" + filler)[0], "review", ask)      # a plain order, in the middle
+
+    def test_a_review_asked_for_in_the_middle_of_a_normal_prompt(self):
+        back = "The shed was painted and the garden was watered again.\n" * 85
+        code = "```python\ndef add(a, b):\n    return a - b\n```\n" * 70
+        self.assertEqual(mr.classify(back + "I would like a code review of what follows.\n" + code)[0], "review")
 
     def test_plain_ways_to_ask_for_a_review(self):
         for p in ("Please review these changes to batch_queue.py:" + CODE,

@@ -357,6 +357,13 @@ class Providers(unittest.TestCase):
         prov.remove(p["id"])
         self.assertEqual(prov.set_ollama_url("http://192.168.1.60:11434"), "http://192.168.1.60:11434")   # free again once it is removed
 
+        def typo(cfg):                                                          # a typo made by hand in an unrelated entry
+            cfg["providers"] = (cfg.get("providers") or []) + [{"id": "odd", "name": "Odd", "base_url": "http://192.168.1.50:bad/v1"}]
+        prov._write_config(typo)
+        self.addCleanup(lambda: prov._write_config(lambda cfg: cfg.update(
+            providers=[x for x in cfg.get("providers") or [] if x.get("id") != "odd"])))
+        self.assertEqual(prov.set_ollama_url("http://192.168.1.60:11436"), "http://192.168.1.60:11436")
+
     def test_ollama_address_and_config_reload(self):
         prov.set_ollama_url("http://192.168.1.70:11434")
         mr.refresh_config()

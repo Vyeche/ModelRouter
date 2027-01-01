@@ -310,7 +310,7 @@ def set_builtin_url(which, url, only_if=_ANY):
             # The same rule as for adding a server at a built-in's address (_builtin_clash), the other way round:
             # one server set up twice would get two jobs at once, and be asked for models by name.
             for x in cfg.get("providers") if isinstance(cfg.get("providers"), list) else []:
-                if isinstance(x, dict) and isinstance(x.get("base_url"), str) and same_address(x["base_url"], url):
+                if _clean(x) and same_address(x["base_url"], url):       # an odd entry (a typo by hand) is no server at all
                     raise ValueError(f"that is the address of {x.get('name') or 'an added server'}, already set up as an "
                                      f"added server: remove it there first, or give {BUILTIN_NAMES[which]} another address")
         if url:
