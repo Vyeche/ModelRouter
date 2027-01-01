@@ -239,6 +239,14 @@ class Absent(unittest.TestCase):
         self.assertEqual(bq._model_change(code, "hy4sq64", False, policy, "its sender")["override"]["model"], "hy4sq64")
         self.assertEqual(bq.runnable_here(code, state, policy)[:2], ("strata", "hy4-flash-sq-64"))
 
+    def test_advice_only_promises_what_the_queue_does(self):
+        policy = {"models": {"hy": {"server": "strata", "not_for": ["vision"]}}}
+        says = lambda task, rows: mr.named_advice("hy", task, 0, {"rows": rows}, policy, {})["say"][0]
+        with mock.patch.object(mr, "model_key", lambda r: r["k"]), mock.patch.object(mr, "candidates", lambda *a, **k: []):
+            self.assertIn("the queue refuses it", says("vision", [{"k": "hy"}]))
+            self.assertIn("refuses it by name", says("code", [{"k": "other"}]))
+            self.assertIn("still sends it there", says("code", [{"k": "hy"}]))
+
     def test_a_job_too_long_for_a_model_never_gets_it(self):
         """max_ctx_k holds for a job of no clear kind, and for a model someone names."""
         self.scores("hy4sq64", "iq3s")

@@ -199,6 +199,15 @@ class DispatchRouting(unittest.TestCase):
         spare = {"qs": {"spare": True}, "provs": [small, dict(box, backup_for="small")]}
         self.assertIsNone(kept({"context": 20000}, **spare))
         self.assertEqual(kept({"context": 20000, "prov_down": {"small": time.time() + 600}}, **spare), rule)
+        # A server whose model the queue may change counts only while the model is loaded, or is in the job's own chain.
+        sw = {"qs": {"spare": True, "switching": True}, "provs": [dict(box, switch=True)]}
+        seen = lambda on: {"box": {"models": {"m": {"loaded": on}}}}
+        self.assertIsNone(kept({}, sw_states=seen(False), **sw))
+        self.assertEqual(kept({}, sw_states=seen(True), **sw), rule)
+        self.assertEqual(kept({"prov_on": ["prov-box/m"]}, sw_states=seen(False), **sw), rule)
+        self.assertIsNone(kept({}, **sw))                                     # in a running turn: not read there
+        sw["qs"]["switching"] = False
+        self.assertEqual(kept({}, **sw), rule)
         with mock.patch.object(bq, "cloud_models", lambda *a, **k: ["nvidia/x"]):
             self.assertEqual(kept({"cloud_ok": True}), rule)
             self.assertIsNone(kept({"cloud_ok": True, "cloud_not_before": time.time() + 3600}))

@@ -553,7 +553,14 @@ def code_files():
 
 
 def _restart_on_change():
-    times = lambda: [os.stat(p).st_mtime_ns for p in files]
+    def times():
+        out = []
+        for p in files:
+            try:
+                out.append(os.stat(p).st_mtime_ns)
+            except OSError:
+                out.append(None)          # gone: an update that removes or renames a file is a change too
+        return out
     files = code_files()
     first, changed = times(), None
     while True:
