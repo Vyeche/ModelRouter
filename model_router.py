@@ -812,7 +812,9 @@ _REVIEW = re.compile(r"\b(code review|review (this|the|my|these|those|our)\b|rev
 # word is anywhere in the prompt; anything unsure stays a review (reviews never run on a local model).
 _REVIEW_SURE = re.compile(r"\b(code review|security review|look for bugs)", re.I)
 _REVIEW_PROSE = re.compile(r"\breview (this|the|my|these|those|our) (\w+ ){0,2}(wording|text|copy|labels?|grammar|spelling|tone|"
-                           r"e-?mail|letter|essay|draft|post|announcement|sentences?|paragraphs?|translation)"
+                           r"e-?mail|letter|essay|draft|post|announcement|sentences?|paragraphs?|translation|proposal|article|story|"
+                           r"poem|speech|chapter|resume|cv|newsletter|manuscript|"
+                           r"(\w+ ){1,3}for (its |the )?(grammar|spelling|typos|tone|wording|clarity))"
                            r"(?=\s*(?:$|[.,:;!?]|(?:of|for|in|on|and|to|below|above|here)\b))", re.I)
 # ...and none of these is in the prompt either: "review the wording of this module" may be about code
 _MAYBE_CODE = re.compile(r"\b(files?|modules?|class(es)?|methods?|config\w*|sql|quer(y|ies)|html|css|js|json|yaml|"
@@ -859,8 +861,8 @@ def _review_ordered(p, codey):
     """Whether a very long prompt holds a plain order to review anywhere. "Review this essay for grammar" is about prose,
     as in a short prompt, unless there is code in the prompt or a code word in the same line."""
     for m in _REVIEW_ORDER.finditer(p):
-        end = p.find("\n", m.end())
-        line = p[m.start():end if 0 <= end < m.end() + 300 else m.end() + 300]
+        end = p.find("\n", m.end(), m.end() + 300)
+        line = p[m.start():end if end >= 0 else m.end() + 300]
         if codey or _REVIEW_SURE.search(m.group(0)) or _MAYBE_CODE.search(line) or not _REVIEW_PROSE.search(line):
             return True
     return False

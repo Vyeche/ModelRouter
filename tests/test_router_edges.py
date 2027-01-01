@@ -1,6 +1,6 @@
 """Edge cases from a bug hunt in the router: reviews that looked like something else, odd values in the scores file,
 a damaged policy.json or config.json, and advice about a named model. No server, no home folder.
-    python3 -I -m unittest tests.test_router_edges
+    python3 -I -m unittest discover -s tests -p test_router_edges.py
 """
 import contextlib
 import io
@@ -104,7 +104,7 @@ class Reviews(unittest.TestCase):
                   "Write up a code review for this patch:" + CODE,
                   "Write a very thorough code review of src/app.py." + CODE,
                   "Draft a quick, honest security review for the function below",
-                  "Review those files"):
+                  "Review those files", "Review this module for wording", "Review our retry module for clarity"):
             self.assertEqual(mr.classify(p)[0], "review", p)
 
     def test_what_still_isnt_a_review(self):
@@ -112,6 +112,8 @@ class Reviews(unittest.TestCase):
                   "Write about code reviews", "Write up a summary of the code review meeting",
                   "Draft a thorough guide on how to review a pull request",
                   "Write a short product review for this kettle", "Write a very short story",
+                  "Please review our project proposal for grammar. We plan to plant trees next spring.",
+                  "Review my short story", "Review our holiday plans for spelling and tone",
                   "Review these labels for tone", "Please review our announcement", "Review those paragraphs for grammar",
                   "Here is my essay. Review it and tell me what is weak.", "Please review: my cover letter is below.",
                   "Give this essay a thorough review.", "Here is my essay; review it and tell me what is weak.",

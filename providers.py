@@ -123,8 +123,9 @@ def _clean(p):
         kind = kind_of(p["base_url"])
     except ValueError:
         return None
-    models = p.get("models") if isinstance(p.get("models"), list) else []
-    models = [m for m in models if isinstance(m, str) and MODEL.fullmatch(m)][:MAX_MODELS]
+    if not isinstance(p.get("models") or [], list):
+        return None
+    models = [m for m in p.get("models") or [] if isinstance(m, str) and MODEL.fullmatch(m)][:MAX_MODELS]
     out = {"id": p["id"], "name": str(p.get("name") or p["id"])[:40], "base_url": p["base_url"].rstrip("/"),
            "models": models, "on": p.get("on") is not False, "kind": kind,
            "jobs": p.get("jobs") is True and kind == "local",     # queue jobs: local only, and only when ticked

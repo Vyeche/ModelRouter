@@ -262,6 +262,22 @@ class DispatchRouting(unittest.TestCase):
             started, _ = self.one_pass(passes=5)
         self.assertEqual([w for _, w, _ in started], ["strata"])
 
+    def test_a_hold_ends_when_its_rule_is_changed(self):
+        """The hold was kept by the rule's id: one changed to be about other jobs held this one for the whole hour."""
+        import rules
+        self.a_rule(when={"task": ["chat"]}, then={"hold_s": 3600})
+        for changed, ran in ((dict(when={"task": ["code"]}), ["strata"]), (dict(hits=7), [])):    # its count alone is no change
+            with self.subTest(changed=changed):
+                self.waiting(1, task="chat", fits=None)
+                on, asked = rules.cached(self.bq.jobs_dir()), []
+
+                def cached(*a):
+                    asked.append(1)
+                    return on if len(asked) < 3 else [dict(on[0], **changed)]
+                with mock.patch.object(rules, "cached", cached):
+                    started, _ = self.one_pass(passes=5)
+                self.assertEqual([w for _, w, _ in started], ran)
+
     def test_a_rule_about_what_isnt_known_here_leaves_the_cloud_open(self):
         """A cut answer was kept because Strata was taken to be idle; the dispatcher would have sent the job on."""
         bq = self.bq
