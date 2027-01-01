@@ -3465,7 +3465,8 @@ class LocalPC:
         """A Lemonade turn (lemonade_turn) in its own process; returns something with .poll()."""
         return subprocess.Popen([sys.executable, "-I", os.path.realpath(__file__), "_lemonade_turn", plan["model"]],
                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                start_new_session=True, env=dict(os.environ, MR_TURN_WHY=plan.get("why") or ""))
+                                start_new_session=True, env=dict(os.environ, MR_TURN_WHY=plan.get("why") or "",
+                                                                 MR_TURN_JOBS=" ".join(plan.get("jobs") or ())))
 
 
 def hub_pc():
@@ -5664,7 +5665,9 @@ def _median_run_s(default):
 def kept_off_lemonade(job, state, policy, qs, rs, sit, jobs=None, provs=(), nas_loaded=()):
     """The rule (the Rules page) that keeps this job out of a Lemonade turn, or None (#304). It holds only while another
     server can take the job: Strata's loaded model, the Ollama box, an added server or the cloud. With none of them the
-    job may come along, or it would wait until it expired. state: Strata as it is, or as the turn found it."""
+    job may come along, or it would wait until it expired. One that turned this job down lately doesn't count until its
+    pause is over. state: Strata as it is, or as the turn found it."""
+    now = time.time()
     lemon = [k for k in (job.get("fits") or {}) if (policy["models"].get(k) or {}).get("server") == "lemonade"]
     if not lemon:
         return None
@@ -5680,9 +5683,12 @@ def kept_off_lemonade(job, state, policy, qs, rs, sit, jobs=None, provs=(), nas_
     nas = runnable_on_ollama(job, nas_loaded, policy, fallback=True)
     if nas and not at("ollama", nas):
         return rule
-    if provider_could_take(job, provs, qs.get("spare")) and not at("provider"):
+    down = job.get("prov_down") if isinstance(job.get("prov_down"), dict) else {}
+    up = [p for p in provs if not (isinstance(down.get(p["id"]), (int, float)) and now < down[p["id"]] < PROVIDER_GAVE_UP)]
+    if (down or job.get("provider_not_before", 0) <= now) and provider_could_take(job, up, qs.get("spare")) \
+            and any(provider_fits(job, p, m) and not at("provider", m) for p, m in provider_choices(job, up)):
         return rule
-    return rule if cloud_could(job) and not at("cloud") else None
+    return rule if cloud_could(job) and job.get("cloud_not_before", 0) <= now and not at("cloud") else None
 
 
 def lemonade_plan(jobs, state, policy, now=None, idle_for=0, last=None, batch_min=None, off_for=None):
@@ -5959,6 +5965,7 @@ def lemonade_turn(key, wait=True):
     if lock is None:                    # wait=False (a turn for the hub): never queue behind this PC's own turn
         return {"model": key, "outcome": TURN_BUSY}
     stopped = None
+    spared = set()                      # jobs a rule kept out of this turn: it wasn't their turn, so nothing to mark
     def on_term(*_):
         raise SystemExit("stopped by SIGTERM")         # so the finally below still puts Strata back
     signal.signal(signal.SIGTERM, on_term)
@@ -6019,8 +6026,12 @@ def lemonade_turn(key, wait=True):
                     before = {} if plain else {"server": "strata", "model_id": rec["strata_had"]}   # back after the turn
                     nas_loaded = None if _GIVEN is not None or not ollama_settings(policy, queue_settings())["enabled"] \
                         else mr.ollama_loaded()
-                    def kept_off(j, qs, now):       # a turn for the hub: the hub's own rules chose its jobs already
-                        return _GIVEN is None and kept_off_lemonade(j, before, policy, qs, rules.cached(jobs_dir()),
+                    planned = set((os.environ.get("MR_TURN_JOBS") or "").split())
+                    def kept_off(j, qs, now):
+                        # Only a job that joins while the turn runs. The dispatcher (or the hub, for a turn of its own)
+                        # asked the rules about the planned ones: asked again with the servers in another state, the
+                        # answer could differ, and Strata would have been stopped for nothing.
+                        return _GIVEN is None and j["id"] not in planned and kept_off_lemonade(j, before, policy, qs, rules.cached(jobs_dir()),
                                                                     rules.situation(now=now), None, _providers(), nas_loaded)
                     while time.time() < stop_at:
                         now = time.time()
@@ -6031,7 +6042,10 @@ def lemonade_turn(key, wait=True):
                         nxt = [j for j in sorted((local_view(x, policy, qs) for x in all_jobs()), key=order_of)
                                if j.get("status") == "waiting" and key in (j.get("fits") or {}) and j["id"] not in tried
                                and j.get("not_before", 0) <= now and not parent_hold(j)
-                               and chain_pc(j) != "strata" and not kept_off(j, qs, now)]
+                               and chain_pc(j) != "strata"]
+                        asked = {j["id"] for j in nxt if kept_off(j, qs, now)}
+                        spared = (spared - {j["id"] for j in nxt}) | asked
+                        nxt = [j for j in nxt if j["id"] not in asked]
                         if not nxt:
                             break
                         j = nxt[0]
@@ -6062,7 +6076,8 @@ def lemonade_turn(key, wait=True):
     except g.Busy as e:
         rec["outcome"] = f"no gate turn: {e}"
     paused = rec.get("paused") or "Strata in maintenance" in str(rec.get("outcome") or "")
-    left = [] if paused else [j for j in all_jobs() if j.get("status") == "waiting" and key in (j.get("fits") or {})]
+    left = [] if paused else [j for j in all_jobs() if j.get("status") == "waiting" and key in (j.get("fits") or {})
+                                  and j["id"] not in spared]
     rec["left"] = [j["id"] for j in left]       # maintenance only paused the rest: they keep their chance of a turn
     for j in left:      # these now run on Strata (or NVIDIA) instead of waiting for another turn
         try:

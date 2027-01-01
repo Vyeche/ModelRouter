@@ -1445,6 +1445,19 @@ class BatchUnits(unittest.TestCase):
         bq.update(only["id"], task="code", fallback=None, guessed_chat=False)
         bq.lemonade_turn(next(iter(chat["fits"])))
         self.assertEqual([bq.load(j["id"])["status"] for j in (chat, code, only)], ["done", "waiting", "done"])
+        self.assertFalse(bq.load(code["id"]).get("lemonade_skipped"))         # it had no turn, so it keeps its chance
+
+    def test_a_turn_runs_the_jobs_it_was_planned_for(self):
+        """The dispatcher said yes with the servers as they were. A turn that asked the rules again could say no to
+        the very job it was started for, and would have stopped Strata for nothing."""
+        bq = self.bq
+        self._turn_rig()
+        code, late = self._chat_jobs(2)
+        for j in (code, late):
+            bq.update(j["id"], task="code", fallback={"iq3s": False}, guessed_chat=False)
+        with mock.patch.dict(os.environ, {"MR_TURN_JOBS": code["id"]}):
+            bq.lemonade_turn(next(iter(code["fits"])))
+        self.assertEqual([bq.load(j["id"])["status"] for j in (code, late)], ["done", "waiting"])
 
     def _hub_turn(self, jobs, machine_end):
         """The hub's side (hub_lanes.RemotePC) and the machine's joined in-process: machine_end(payload, out) plays

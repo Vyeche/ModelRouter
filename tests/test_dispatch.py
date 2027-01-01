@@ -182,8 +182,13 @@ class DispatchRouting(unittest.TestCase):
         self.assertIsNone(kept({"task": "chat", "fallback": {"iq3s": False}}))  # no rule about chat jobs
         self.assertEqual(kept({"task": "chat", "context": 40000, "fallback": {"iq3s": False}}), "small-models-not-for-long-text")
         self.assertEqual(kept({"fallback": {GEMMA: False}}, state={}, nas_loaded=[OLLAMA]), rule)
+        box = {"id": "box", "on": True, "kind": "local", "models": ["m"]}
+        self.assertEqual(kept({}, qs={"spare": True}, provs=[box]), rule)
+        self.assertIsNone(kept({}, qs={"spare": False}, provs=[box]))
+        self.assertIsNone(kept({"prov_down": {"box": time.time() + 600}}, qs={"spare": True}, provs=[box]))    # it just failed this job
         with mock.patch.object(bq, "cloud_models", lambda *a, **k: ["nvidia/x"]):
             self.assertEqual(kept({"cloud_ok": True}), rule)
+            self.assertIsNone(kept({"cloud_ok": True, "cloud_not_before": time.time() + 3600}))
             self.settings(local_only=True)
             self.assertIsNone(kept({"cloud_ok": True}))
         for r in rs:
