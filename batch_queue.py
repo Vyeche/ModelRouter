@@ -1401,7 +1401,7 @@ def _nowhere_to_run(job, provs, qs, policy, cloud):
     if loose:
         box = ollama_settings(policy)["enabled"] and not groups
         here = _here_for("strata", "lemonade", *(["ollama"] if box else []), ollama_on=box)
-        here["ollama"] = here["ollama"] and not job.get("think")          # that box never takes a thinking job
+        here["ollama"] = here["ollama"] and not job.get("think") and not groups    # that box never takes either kind
         if here["gate"] or here["ollama"] and qs["spare"]:
             return None
     if provider_could_take(job, provs, True) or own or loose and here["ollama"]:

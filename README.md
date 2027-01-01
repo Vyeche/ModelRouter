@@ -935,7 +935,7 @@ In the repo: [docs/REMOTE.md](docs/REMOTE.md) (using the queue from other machin
 and [docs/HUB-SETUP.md](docs/HUB-SETUP.md) (setting the hub up on a home server).
 
 ## Tests
-`python3 -W ignore -I -m unittest discover -s tests` (730 tests). They never touch real servers or files in the home
+`python3 -W ignore -I -m unittest discover -s tests` (731 tests). They never touch real servers or files in the home
 folder: `MODEL_ROUTER_CONFIG` points at an empty file, and the lab is a small test lab.
 - `test_router.py` (36): scoring, denylist, context limits, thinking variants, switch target, task guessing, and a check that the router itself never runs commands.
 - `test_batch.py` story (1 ordered end-to-end story with a fake Strata, a fake Lemonade and a fake omp): runs on Strata; refuses a review; waits for the right model while Lemonade is loaded and runs an unplaced job on Lemonade by exact name with thinking off; a guard 503 sends a job back to waiting; cancel; thinking on where the good score needs it; cloud only with `cloud_ok`, skipping a 410 model and remembering it; images never to the cloud; `@` neutralised for omp; bad ids; the per-caller limit; the MCP server.
@@ -955,7 +955,7 @@ folder: `MODEL_ROUTER_CONFIG` points at an empty file, and the lab is a small te
 - `test_rules.py` (26) and `test_rules_page.py` (8): the queue's rules (defaults, matching, blocking, holds) and what the Rules page may save.
 - `test_guided.py` (18): guided runs: the checks, the no-code rule, the levels and the reviewer order, with stand-in reviewers.
 - `test_dash_hunt.py` (16): dashboard bugs found in a bug hunt: a damaged job file, a save that can't be written, cut text that says so, and page-script rules read as text.
-- `test_router_edges.py` (17): a review is one whatever its size or wording, advice about a named model, and damaged scores, rules and settings files that name themselves.
+- `test_router_edges.py` (18): a review is one whatever its size and in many wordings, advice about a named model, and damaged scores, rules and settings files that name themselves.
 - `test_checks.py` (3): the hygiene and odd-things checks on a scratch repo: a renamed internal file, key shapes, every Python file.
 - `test_blood.py` (4): the optional Blood add-on takes, checks and sends only what `mcp_server.py` accepts, and never the cloud. It reads the source as text, so Blood isn't needed.
 - `test_version.py` (12): the numbering rules of `tools/version_bump.py` against `docs/RELEASING.md`.
