@@ -26,6 +26,7 @@ import hmac
 import datetime
 import gzip
 import json
+import math
 import os
 import html
 import re
@@ -294,6 +295,7 @@ def _mark_pc_rows(rows, st):
 PC_RESTS = {"maintenance": ("In maintenance", "Strata is in maintenance on the GPU PC, so it offers the hub no model until that ends"),
             "lane off": ("Lane off", "This PC's lane is switched off on the GPU PC, so it offers the hub no model"),
             "no gate": ("Not offered", "strata-gate isn't installed on the GPU PC, so it offers neither server"),
+            "hub lanes off": ("Hub jobs off", "the GPU PC's worker doesn't run jobs for the hub (set MR_HUB_LANES=on there to turn it on), so it offers the hub no model"),
             "away": ("PC away", "the GPU PC isn't connected to the hub right now"),
             "": ("Not offered", "the GPU PC offers the hub no model right now")}
 
@@ -1304,11 +1306,61 @@ def _safe(fn, fallback):
         return fallback
 
 
+def _job_row(j):
+    """One job as the page shows it, without its place among the others. Raises for a job file of the wrong shape
+    (a hand-edited or half-written one): state() then leaves that job out instead of failing for every job."""
+    for k in ("created", "started", "finished", "order"):      # the lists are sorted by these, and the page counts with them
+        if j.get(k) is not None and not (isinstance(j[k], (int, float)) and math.isfinite(j[k])):
+            raise ValueError(k)
+    if not isinstance(j.get("continue_from"), (str, type(None))) or not all(isinstance(k, str) for k in j.get("fits") or []):
+        raise ValueError("shape")
+    if j.get("status") == "waiting" and not isinstance(bq.order_of(j), (int, float)):     # its place in the line
+        raise ValueError("order")
+    prompt, answer = j.get("prompt") or "", j.get("answer") or ""
+    return {
+        "id": j["id"], "who": j.get("who"), "status": j.get("status"), "task": j.get("task"),
+        "why": j.get("why"), "waiting_for": j.get("waiting_for"), "ran_on": j.get("ran_on"),
+        "created": j.get("created"), "started": j.get("started"), "finished": j.get("finished"),
+        "prompt": prompt[:PROMPT_MAX], "answer": answer[:ANSWER_MAX],
+        # [characters shown, characters in all] when only the start is sent: the page says so
+        "prompt_cut": [PROMPT_MAX, len(prompt)] if len(prompt) > PROMPT_MAX else None,
+        "answer_cut": [ANSWER_MAX, len(answer)] if len(answer) > ANSWER_MAX else None,
+        "error": j.get("error"), "last_retry": j.get("last_retry"), "tried": _tried(j), "cloud_ok": bool(j.get("cloud_ok")),
+        "override": j.get("override"), "no_scores": bool(j.get("no_scores")), "tools_job": bool(j.get("tools")), "has_images": bool(j.get("images")),
+        "difficulty": j.get("difficulty"), "look": [ln.strip("[]") for ln in bq.look_lines(j)],
+        "mark": _mark_of(j),
+        "files": [os.path.basename(p) for p in j.get("files") or []] + [f"{c['name']} (copy)" for c in j.get("copies") or []],
+        "images": [os.path.basename(p) for p in j.get("images") or []],
+        "think": bool(j.get("think")), "yesno": bool(j.get("yesno")),
+        "description": j.get("description") or bq.short_description(None, j.get("prompt")),
+        "described_by": j.get("described_by") or "prompt",
+        "continue_from": j.get("continue_from"), "step": j.get("step"),
+        "split": j.get("split"), "part": j.get("part"), "split_of": j.get("split_of"),
+        "parts": list(j.get("parts") or []),
+        "handoff": {k: (j.get("handoff") or {}).get(k) for k in ("note", "by", "auto")} if j.get("handoff") else None,
+        "handoff_pending": bool(j.get("handoff_pending")),
+        "tools": j.get("tools"),
+        "tool_calls": [{"tool": c.get("tool"), "args": json.dumps(c.get("args"), ensure_ascii=False)[:240],
+                        "refused": c.get("refused"), "error": c.get("error"), "chars": c.get("chars")}
+                       for c in (j.get("tool_calls") or [])[:20]],
+        "external": bool(j.get("external")),
+        "cloud_live": j.get("cloud_live") if j.get("status") == "running" else None,
+        "prov_live": j.get("prov_live") if j.get("status") == "running" else None,
+    }
+
+
 def state():
     policy = bq._policy()            # with the cloud models from config.json
     hub = hub_machine()
     st = hub["state"] if hub else mr.live_state(timeout=2)      # the hub never reads the home server as if it were the PC
-    jobs = bq.all_jobs() if bq.look_only() else [bq._settle(j) for j in bq.all_jobs()]     # looking changes nothing
+    jobs, rows, look = [], {}, bq.look_only()
+    for j in bq.all_jobs():
+        try:
+            j = j if look else bq._settle(j)                    # looking changes nothing
+            rows[j["id"]] = _job_row(j)
+            jobs.append(j)
+        except Exception:               # a damaged job file: the page shows the others (and prints nothing of this one)
+            pass
     per_model = {}
     for j in jobs:
         if j.get("status") == "waiting" and j.get("fits"):
@@ -1324,37 +1376,11 @@ def state():
     rest = sorted((j for j in jobs if j.get("status") != "waiting"),
                   key=lambda j: j.get("finished") or j.get("started") or j.get("created") or 0, reverse=True)
     running = [j for j in rest if j.get("status") == "running"]
-    for pos, j in enumerate(running + waiting + [j for j in rest if j.get("status") != "running"]):
-        out_jobs.append({
-            "id": j["id"], "who": j.get("who"), "status": j.get("status"), "task": j.get("task"),
-            "why": j.get("why"), "waiting_for": j.get("waiting_for"), "ran_on": j.get("ran_on"),
-            "created": j.get("created"), "started": j.get("started"), "finished": j.get("finished"),
-            "prompt": (j.get("prompt") or "")[:PROMPT_MAX], "answer": (j.get("answer") or "")[:ANSWER_MAX],
-            "error": j.get("error"), "last_retry": j.get("last_retry"), "tried": _tried(j), "cloud_ok": bool(j.get("cloud_ok")),
-            "override": j.get("override"), "no_scores": bool(j.get("no_scores")), "tools_job": bool(j.get("tools")), "has_images": bool(j.get("images")),
-            "difficulty": j.get("difficulty"), "look": [ln.strip("[]") for ln in bq.look_lines(j)],
-            "mark": _mark_of(j),
-            "files": [os.path.basename(p) for p in j.get("files") or []] + [f"{c['name']} (copy)" for c in j.get("copies") or []],
-            "images": [os.path.basename(p) for p in j.get("images") or []],
-            "think": bool(j.get("think")), "yesno": bool(j.get("yesno")),
-            "description": j.get("description") or bq.short_description(None, j.get("prompt")),
-            "described_by": j.get("described_by") or "prompt",
-            "place": (waiting.index(j) + 1) if j.get("status") == "waiting" else None,
-            "continue_from": j.get("continue_from"), "step": j.get("step"),
-            "parent_description": (by_id.get(j.get("continue_from")) or {}).get("description"),
-            "continued_by": children.get(j["id"], []),
-            "split": j.get("split"), "part": j.get("part"), "split_of": j.get("split_of"),
-            "parts": list(j.get("parts") or []),
-            "handoff": {k: (j.get("handoff") or {}).get(k) for k in ("note", "by", "auto")} if j.get("handoff") else None,
-            "handoff_pending": bool(j.get("handoff_pending")),
-            "tools": j.get("tools"),
-            "tool_calls": [{"tool": c.get("tool"), "args": json.dumps(c.get("args"), ensure_ascii=False)[:240],
-                            "refused": c.get("refused"), "error": c.get("error"), "chars": c.get("chars")}
-                           for c in (j.get("tool_calls") or [])[:20]],
-            "external": bool(j.get("external")),
-            "cloud_live": j.get("cloud_live") if j.get("status") == "running" else None,
-            "prov_live": j.get("prov_live") if j.get("status") == "running" else None,
-        })
+    for j in running + waiting + [j for j in rest if j.get("status") != "running"]:
+        out_jobs.append(dict(rows[j["id"]],
+                             place=(waiting.index(j) + 1) if j.get("status") == "waiting" else None,
+                             parent_description=(by_id.get(j.get("continue_from")) or {}).get("description"),
+                             continued_by=children.get(j["id"], [])))
     nas = nas_state(policy)
     has_pc = bool(not hub or hub.get("machine"))          # a hub with no PC named has no Strata or Lemonade to show
     have = ({"strata": has_pc, "lemonade": has_pc, "ollama": bool(nas), "gate": False} if hub or hub_on()   # it can't know more
@@ -1583,6 +1609,9 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(400, json.dumps({"error": str(e)}))
         except (TypeError, KeyError, AttributeError):  # an odd shape a check didn't foresee: refuse it, don't drop the line
             return self._send(400, json.dumps({"error": "that request isn't shaped the way this page sends it"}))
+        except OSError as e:           # a full disk, a folder that can't be written: say so, don't drop the line
+            with contextlib.suppress(OSError):          # (if it was the browser that went away, there is no one to tell)
+                return self._send(500, json.dumps({"error": "that could not be saved on this PC: " + (e.strerror or type(e).__name__)}))
 
 
 def make_server(addr, port, hosts, local, tok, public=None):
@@ -1704,7 +1733,7 @@ LOGIN = r"""<!DOCTYPE html>
 body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #1b1b1b; color: #e8e8e8;
   font: 15px/1.5 "Fira Sans", "Open Sans", system-ui, sans-serif; }
 ::selection { background: #e67e00; color: #1b1b1b; }
-form { width: min(380px, calc(100vw - 48px)); background: #242424; border: 1px solid #383838; border-radius: 10px; padding: 24px; }
+form { box-sizing: border-box; width: min(430px, calc(100vw - 32px)); background: #242424; border: 1px solid #383838; border-radius: 10px; padding: 24px; }
 h1 { margin: 0 0 6px; font-size: 1.15rem; font-weight: 600; }
 p { margin: 0 0 16px; color: #a9a9a9; font-size: .88rem; }
 code { font-family: "Fira Mono", ui-monospace, monospace; font-size: .8rem; color: #e8e8e8; }
@@ -1719,7 +1748,7 @@ button:hover { background: #ff9216; }
 .where { margin-left: 6px; padding: 1px 8px; border: 1px solid #464646; border-radius: 999px; color: #a9a9a9;
   font-size: .76rem; font-weight: 600; vertical-align: 2px; }
 .where.hub { border-color: rgba(230,126,0,.55); background: rgba(230,126,0,.14); color: #ffa53d; }
-.page-foot { position: fixed; left: 0; right: 0; bottom: 12px; margin: 0; text-align: center; color: #7a7a7a;
+.page-foot { position: fixed; left: 0; right: 0; bottom: 12px; margin: 0; text-align: center; color: #9a9a9a;
   font: .72rem ui-monospace, SFMono-Regular, Consolas, monospace; }
 </style></head><body>
 <form method="post" action="/login">
@@ -2325,6 +2354,7 @@ body.boot #servers, body.boot main { visibility: hidden; }
 .where { padding: 1px 8px; border: 1px solid var(--line); border-radius: 999px; color: var(--muted); font-size: .76rem;
   font-weight: 600; letter-spacing: .02em; white-space: nowrap; }
 .where.hub { border-color: var(--accent-line); background: var(--accent-soft); color: var(--accent-text); }
+.side + div > .none { margin-top: 6px; }      /* "Nothing in this range." under a section's explanation: its own line, not its last sentence */
 .page-foot { margin: 26px 0 22px; text-align: center; color: var(--faint);
   font: .72rem ui-monospace, SFMono-Regular, Consolas, monospace; }
 .page-support { margin: 26px 0 0; text-align: center; color: var(--faint); font-size: .8rem; }
@@ -2934,7 +2964,7 @@ function ago(t) {
   if (!t || !data) return "";
   const s = Math.max(0, Math.round(data.now - t));
   if (s < 60) return s + " s ago";
-  if (s < 3600) return Math.round(s / 60) + " min ago";
+  if (s < 3570) return Math.round(s / 60) + " min ago";     // from 59.5 minutes it is an hour, never "60 min"
   return (s / 3600).toFixed(s < 36000 ? 1 : 0) + " h ago";
 }
 function agoRange(newer, older) {
@@ -2946,18 +2976,18 @@ function agoRange(newer, older) {
 function dur(a, b) {
   if (!a || !b) return "";
   const s = Math.max(0, Math.round(b - a));
-  return s < 60 ? s + " s" : s < 3600 ? Math.round(s / 60) + " min" : (s / 3600).toFixed(1) + " h";
+  return s < 60 ? s + " s" : s < 3570 ? Math.round(s / 60) + " min" : (s / 3600).toFixed(1) + " h";
 }
 function secs(s) {
   s = Math.round(s || 0);
-  return s < 60 ? s + " s" : s < 3600 ? Math.round(s / 60) + " min" : (s / 3600).toFixed(1) + " h";
+  return s < 60 ? s + " s" : s < 3570 ? Math.round(s / 60) + " min" : (s / 3600).toFixed(1) + " h";
 }
 function serverNow() {   // the server's clock, moved on by the time since the last refresh (browser clocks can be off)
   return data.now + (lastOk ? (Date.now() - lastOk) / 1000 : 0);
 }
 function until(t) {
   const s = Math.max(0, Math.round(t - serverNow()));
-  return s < 3600 ? Math.ceil(s / 60) + " min" : (s / 3600).toFixed(1) + " h";
+  return s <= 3540 ? Math.ceil(s / 60) + " min" : (s / 3600).toFixed(1) + " h";
 }
 
 let lastStrataState = null;
@@ -3605,6 +3635,10 @@ function copyText(text, btn, label) {
   let ok = false; try { ok = document.execCommand("copy"); } catch (err) { ok = false; }
   t.remove(); btn.focus({preventScroll: true}); done(ok);
 }
+function cutNote(cut, more) {     // the page gets only the start of a long prompt or answer: say so. cut: [shown, in all]
+  if (!cut) return null;
+  return el("p", {class: "note", text: "First " + cut[0].toLocaleString("en-US") + " of " + cut[1].toLocaleString("en-US") + " characters." + (more || "")});
+}
 function answerView(j) {
   const raw = rawIds.has(j.id);
   const toggle = el("button", {class: "linkish", type: "button", "data-k": "raw:" + j.id, "aria-pressed": String(raw),
@@ -3613,7 +3647,8 @@ function answerView(j) {
   const copy = el("button", {class: "linkish", type: "button", "data-k": "copy:" + j.id,
     onclick: (e) => { e.stopPropagation(); copyText(j.answer, e.target); }}, "Copy");
   return el("div", {}, el("div", {class: "ans-head"}, el("h3", {text: "Answer"}), el("span", {class: "ans-tools"}, copy, toggle)),
-    raw ? el("pre", {text: j.answer, "data-k": "answer:" + j.id, tabindex: "0", "aria-label": "Answer as plain text"}) : mdView(j.answer, "answer:" + j.id));
+    raw ? el("pre", {text: j.answer, "data-k": "answer:" + j.id, tabindex: "0", "aria-label": "Answer as plain text"}) : mdView(j.answer, "answer:" + j.id),
+    cutNote(j.answer_cut, " Copy takes only this part." + (data.hub ? "" : " The whole answer: model-router batch result " + j.id)));
 }
 const NOTE_HEADS = /^(task|done|key results|files|left to do|open questions)\s*:?\s*$/i;
 function noteView(text, key) {
@@ -3675,7 +3710,8 @@ function jobRow(j) {
   const box = el("div", {class: "job" + (isOpen ? " open" : "") + (flashId === j.id ? " flash" : arrived.has(j.id) ? " arrived" : ""), id: "job-" + j.id}, row);
   if (isOpen) {
     const parts = [];
-    parts.push(el("div", {}, el("h3", {text: "Prompt"}), el("pre", {text: j.prompt, "data-k": "prompt:" + j.id, tabindex: "0", "aria-label": "Prompt"})));
+    parts.push(el("div", {}, el("h3", {text: "Prompt"}), el("pre", {text: j.prompt, "data-k": "prompt:" + j.id, tabindex: "0", "aria-label": "Prompt"}),
+      cutNote(j.prompt_cut)));
     const extra = [j.files.length ? "files: " + j.files.join(", ") : "", j.images.length ? "images: " + j.images.join(", ") : "",
       j.think ? "thinking on" : "", j.yesno ? "yes/no" : "", j.why ? "guess: " + j.why : "", "id " + j.id].filter(Boolean);
     parts.push(el("p", {class: "note"}, extra.join(" · ") + " · ",
@@ -4290,8 +4326,8 @@ function openRule(r) {
 async function submitRule() {
   const f = ruleFields, e = ruleEditing || {};
   const w = {...(e.when || {})}, th = {...(e.then || {})};
-  const one = (k, v) => {       // the list shows one value; a rule written by hand may hold more, kept unless another is picked
-    if (Array.isArray(w[k]) && w[k].length > 1 && v === ruleFields[k].dataset.was) return;
+  const one = (k, v) => {       // a rule written by hand may hold more values, or one the list has no line for: kept unless another is picked
+    if (v === f[k].dataset.was) return;
     if (v) w[k] = [v]; else delete w[k];
   };
   one("task", f.task.value);
@@ -4316,18 +4352,20 @@ async function submitRule() {
   if (ok) { closeRule(); renderRules(); ruleNote("Saved."); $("rules-add").focus(); }
   else save.disabled = false;                 // refused: what was typed stays, to be corrected
 }
-function renderRules() {
-  if (ruleFields) return;      // the form is open: don't redraw it under the person typing
+function renderRules() {      // the list only: an open form (rules-form) is never redrawn under the person typing
   $("rules-add").onclick = () => openRule(null);
   $("rules-reset").onclick = () => {
     if (!confirm("Put the built-in rules back? Rules you wrote yourself will be removed.")) return;
     saveRules({action: "reset"}, "The built-in rules are back.");
   };
   const box = $("rules-list");
+  const had = box.contains(document.activeElement) ? document.activeElement.dataset.k : null;
   box.replaceChildren();
   const rs = (data && data.rules) || [];
   if (!rs.length) box.append(el("p", {class: "side"}, "No rules: the queue picks a model and a server the way it always has."));
   for (const r of rs) box.append(ruleRow(r));
+  const back = had && box.querySelector('[data-k="' + CSS.escape(had) + '"]');     // the switch or button just used
+  if (back) back.focus({preventScroll: true});
 }
 
 // ---------------------------------------------------------------- settings
@@ -4587,6 +4625,7 @@ $("prov-dlg").addEventListener("close", () => {
 });
 $("pd-url").addEventListener("input", pdKind);
 $("pd-search").addEventListener("input", () => pd && pdModels());
+$("pd-search").addEventListener("keydown", (ev) => { if (ev.key === "Enter") ev.preventDefault(); });   // Enter searches, it doesn't save
 $("pd-eye").addEventListener("click", () => { const k = $("pd-key"), show = k.type === "password"; k.type = show ? "text" : "password";
   $("pd-eye").textContent = show ? "Hide" : "Show"; $("pd-eye").setAttribute("aria-pressed", String(show)); });
 $("pd-clear").addEventListener("click", () => { pd.clear = true; pd.keySet = false; $("pd-clear").hidden = true; $("pd-key").placeholder = "Key will be removed when you save"; });
@@ -4613,7 +4652,7 @@ $("pd-form").addEventListener("submit", async (ev) => {
   try {
     if (pd.builtin) await postProv({action: pd.builtin.id, url: $("pd-url").value.trim()});
     else await postProv({action: "save", provider: {id: pd.id || undefined, name: $("pd-name").value.trim(), base_url: $("pd-url").value.trim(),
-      api_key: $("pd-key").value.trim() || undefined, clear_key: pd.clear || undefined, models: [...pd.models], on: true,
+      api_key: $("pd-key").value.trim() || undefined, clear_key: pd.clear || undefined, models: [...pd.models],
       switch: $("pd-switch").checked, small: $("pd-small").checked, backup_for: $("pd-backup").value}});
     $("prov-dlg").close(); refresh();
   } catch (e) { pdMsg(e.message, true); }
@@ -4807,8 +4846,9 @@ function renderSettings() {
   renderProviders();          // skipped while the provider dialog is open, so the 4-second refresh never disturbs it
   renderHistory();
   if (!chainBusy) renderLocal();
-  const be = $("set-backends"); be.replaceChildren();
-  for (const k of ["codex", "opencode"]) {
+  const be = $("set-backends"), beUsed = be.contains(document.activeElement);     // one of its lists is in use: leave them
+  if (!beUsed) be.replaceChildren();
+  for (const k of beUsed ? [] : ["codex", "opencode"]) {
     const ready = !!(data.backends || {})[k], on = !!data.settings[k];
     const id = "set-" + k;
     be.append(el("div", {class: "set-row"},
@@ -4917,22 +4957,25 @@ $("chain-reset").addEventListener("click", () => saveSettings({chains: {[chainTa
 
 // ---------------------------------------------------------------- notices
 const BACKEND_NAME = {codex: "Codex", opencode: "OpenCode", omp: "NVIDIA"};
-const nName = (n) => n.kind === "memory" ? "Strata:" : n.kind === "changed" ? n.model + ":" : n.kind === "failed" ? (n.model.split("/")[0] === "nvidia" ? "Cloud:" : (n.model.split("/")[0][0] || "").toUpperCase() + n.model.split("/")[0].slice(1) + ":") : n.backend === "omp" ? (PROVIDER[n.model.split("/")[0]] || n.model.split("/")[0]) : BACKEND_NAME[n.backend] || n.backend;
-const NOTICE_TITLE = {login: "needs signing in", limit: "hit a usage limit", timeout: "keeps timing out", failed: "a job failed", changed: "settings changed", memory: "short of memory"};
+const nName = (n) => n.kind === "memory" ? "Strata:" : n.kind === "changed" ? n.model + ":" : n.kind === "switch" ? "Model switching:" : n.kind === "failed" || n.kind === "marks" ? (n.model.split("/")[0] === "nvidia" ? "Cloud:" : (n.model.split("/")[0][0] || "").toUpperCase() + n.model.split("/")[0].slice(1) + ":") : n.backend === "omp" ? (PROVIDER[n.model.split("/")[0]] || n.model.split("/")[0]) : BACKEND_NAME[n.backend] || n.backend;
+const NOTICE_TITLE = {login: "needs signing in", limit: "hit a usage limit", timeout: "keeps timing out", failed: "a job failed", changed: "settings changed", memory: "short of memory", marks: "poor marks", switch: "a switch went wrong"};
 function noticeFix(n) {
   if (n.kind === "changed") return "Made on the Settings page. If you didn't make it, check who has the dashboard's sign-in token.";
   if (n.kind === "login") return n.backend === "codex" ? "Run codex login in a terminal on this PC, then it's tried again within 30 minutes."
     : n.backend === "opencode" ? "Run opencode auth login (or opencode service restart), then it's tried again within 30 minutes."
     : "Check the API key in omp's settings; it's tried again within 30 minutes.";
   if (n.kind === "memory") return n.model + " slowed down because something else (such as a virtual machine) took its memory. Jobs that may use the cloud go there first until it eases; the others wait. Nothing is stopped or switched.";
+  if (n.kind === "marks") return "Nothing is stopped: jobs of that kind go to another model when one can take them. The two marks settings under Limits switch this off.";
+  if (n.kind === "switch") return "The line above says what happened. Check that server on the Servers page.";
   if (n.kind === "failed") return "Open the job in Finished to see what happened; Run again submits a copy.";
   if (n.kind === "limit") return (n.until && n.until > serverNow() ? "Skipped until it's back in " + until(n.until) + ". " : "") + "The next cloud model takes over meanwhile.";
   return "Each try waited the time set under Limits. A longer wait, or a backup turned on there, may help.";
 }
-async function postNotices(body) {
+async function postNotices(body, auto) {      // auto: the page's own "seen" mark, not a press of a button
   try {
     const r = await fetch("/api/notices", {method: "POST", headers: {"Content-Type": "application/json", "X-Batch-Dashboard": "1"}, body: JSON.stringify(body)});
     if (r.status === 401 || r.status === 403) { location.href = "/login"; return; }
+    if (auto && r.status === 409) return;     // a look-only copy marks nothing: no error for just looking, and no asking again
     if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.status);
   } catch (e) { noticesMarked = ""; actionError("Couldn't update the notices: " + e.message); return; }   // try again next time
   refresh();
@@ -5126,7 +5169,7 @@ function renderNotices() {
         onclick: () => postNotices({ids: [n.id], dismiss: true})}))));
   // Looking at the page counts as seeing them.
   const unseen = openNotices().filter(n => !n.seen).map(n => n.id), key = unseen.join();
-  if (unseen.length && key !== noticesMarked) { noticesMarked = key; postNotices({ids: unseen}); }
+  if (unseen.length && key !== noticesMarked) { noticesMarked = key; postNotices({ids: unseen}, true); }
 }
 $("n-clear").addEventListener("click", () => postNotices({dismiss: true}));
 // The popup: a sign-in or limit problem nobody has seen yet. One at a time, newest first.
@@ -5171,6 +5214,7 @@ const pct = (x) => x == null ? "–" : (x >= 0.995 || x === 0 ? Math.round(x * 1
 const big = (n) => n >= 1e6 ? (n / 1e6).toFixed(1) + "M" : n >= 1e4 ? Math.round(n / 1e3) + "K" : n >= 1e3 ? (n / 1e3).toFixed(1) + "K" : String(n);
 function dur2(s) {
   if (s == null) return "–";
+  if (!s) return "0 s";
   if (s < 10) return s.toFixed(1) + " s";
   if (s < 90) return Math.round(s) + " s";
   if (s < 5400) return Math.round(s / 60) + " min";
@@ -5246,7 +5290,7 @@ function renderStats() {
   // mixes
   const mix = (items, box, tone) => {     // tone(name) gives a colour class when the colour should mean something
     const sum = items.reduce((a, x) => a + x[1], 0);
-    if (!sum) { box.replaceChildren(el("p", {class: "side", text: "Nothing in this range."})); return; }
+    if (!sum) { box.replaceChildren(el("p", {class: "side none", text: "Nothing in this range."})); return; }
     box.replaceChildren(el("div", {class: "mixbar", "aria-hidden": "true"}, ...items.map(([k, n], i) => el("i", {class: tone ? tone(k) : "c" + (i % 6), style: "flex:" + n, title: k + ": " + n}))),
       el("ul", {class: "mixlist"}, ...items.map(([k, n], i) => el("li", {}, el("span", {class: "kd " + (tone ? tone(k) : "c" + (i % 6))}), el("span", {class: "nm", text: k, title: k}),
         el("span", {class: "n", text: String(n)}), el("span", {class: "pc", text: Math.round(100 * n / sum) + "%"})))));

@@ -51,7 +51,7 @@ REFUSED_PAUSE_S = 120      # a job the machine turned down waits this long befor
 # ...on that lane only: the Ollama box and added servers may still take it at once
 PAUSE_FIELD = {"strata": "pc_not_before", "lemonade": "pc_not_before", "nvidia": "cloud_not_before",
                "provider": "provider_not_before"}
-RESTS = ("maintenance", "lane off", "no gate")     # why a machine offers no model, in its own words (machine_report)
+RESTS = ("maintenance", "lane off", "no gate", "hub lanes off")     # why a machine offers no model, in its own words (machine_report)
 DOWN = {"state": {}, "gate_busy": True, "mem": None, "last_turn": {}, "turns": False, "cloud_free": 0}
 
 
@@ -318,10 +318,20 @@ class SpoolLink:
             return got
 
     def forget(self, attempt):
-        """An attempt the hub gave up on: a job item the machine hasn't taken yet is taken back."""
+        """An attempt the hub gave up on: a job item the machine hasn't taken yet is taken back. A job in a Lemonade
+        turn not yet taken leaves the turn, and a turn with no job left is taken back too."""
         with self._locked():
-            keep = [x for x in self._lines(".out.jsonl")
-                    if not ((x.get("item") or {}).get("kind") == "job" and (x.get("item") or {}).get("attempt") == attempt)]
+            keep = []
+            for x in self._lines(".out.jsonl"):
+                item = x.get("item") or {}
+                if item.get("kind") == "job" and item.get("attempt") == attempt:
+                    continue
+                members = (item.get("payload") or {}).get("attempts") if item.get("kind") == "turn" else None
+                if isinstance(members, dict) and attempt in members.values():
+                    item["payload"]["attempts"] = {j: a for j, a in members.items() if a != attempt}
+                    if not item["payload"]["attempts"]:
+                        continue
+                keep.append(x)
             self._write_lines(".out.jsonl", keep)
 
     # --- hub.py's side (the machine over HTTP) ---
@@ -458,7 +468,12 @@ class RemotePC:
         elif self.last is not None and now - self.seen >= bq.MACHINE_LEASE_S:
             self.last = None
         running = set(self.last["running"]) if self.last else set()
-        bq.save_machine_seen(self.machine, self.seen if self.last else 0, running)
+        if self.last is None and now - self.born < bq.MACHINE_LEASE_S:
+            # Just (re)started and no report yet: the attempts taken back count as running for every process
+            # (batch_queue.remote_alive), as they do here, until this first lease is over.
+            bq.save_machine_seen(self.machine, now, {a for a in self.attempts if a not in self.ended})
+        else:
+            bq.save_machine_seen(self.machine, self.seen if self.last else 0, running)
         for attempt in list(self.attempts):            # leases: the machine lost these
             if attempt in self.ended:
                 continue
@@ -615,7 +630,8 @@ class RemotePC:
             return "dropped"
         if isinstance(msg.get("left"), str):         # a Lemonade turn ended before finishing it: not a try (#156)
             if job.get("status") == "running":
-                bq.update(jid, status="waiting", pid=None, ran_on=None, remote=None, lemonade_skipped=True,
+                bq.update(jid, status="waiting", pid=None, ran_on=None, remote=None,
+                          **({} if bq.lemonade_only(job) else {"lemonade_skipped": True}),   # its only way: it keeps its chance
                           last_retry=f"{self.machine}'s Lemonade turn left it: {msg['left'][:200]}")
             return "left"
         if isinstance(msg.get("refused"), str):

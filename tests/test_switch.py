@@ -251,7 +251,7 @@ DESK = {"id": "lms", "name": "Desk", "base_url": "http://192.168.1.50:1234/v1", 
 VISION_LOADED = {"lms": {"way": "lmstudio", "models": {
     "vision": {"loaded": True, "loading": False, "instances": ["vision"]},
     "coder": {"loaded": False, "loading": False, "instances": []}}}}
-ON = {"switching": True}
+ON = {"switching": True, "spare": True}       # Spare servers off: no added server takes a job, so nothing is switched
 
 
 class SwitchPlan(unittest.TestCase):
@@ -328,7 +328,7 @@ class SwitchPlan(unittest.TestCase):
                 mock.patch.object(prov, "model_states", lambda p, timeout=6: VISION_LOADED["lms"]):
             self.assertFalse(bq.switch_to("lms", "coder", load, unload))            # the setting is off: nothing
             self.assertEqual(calls, [])
-            bq._change_settings({"switching": True})
+            bq._change_settings({"switching": True, "spare": True})
             self.assertTrue(bq.switch_to("lms", "coder", load, unload))
             self.assertEqual(calls, [("unload", "vision"), ("load", "coder")])
             r = bq.switch_record()["lms"]
@@ -362,7 +362,7 @@ class SwitchPlan(unittest.TestCase):
             if m == "coder":
                 raise KeyError("something nobody expected")
             return 1.0
-        bq._change_settings({"switching": True})
+        bq._change_settings({"switching": True, "spare": True})
         with mock.patch.object(bq, "_providers", lambda: [dict(DESK)]), \
                 mock.patch.object(prov, "model_states", lambda p, timeout=6: coder_in):
             bq._switch_note("lms", state="loading", now="coder", earlier=["vision"], name="Desk")
@@ -387,7 +387,7 @@ class SwitchPlan(unittest.TestCase):
     def test_what_the_page_shows(self):
         bq, now = self.bq, time.time()
         self.assertIsNone(bq.switch_view())                              # off: no strip at all
-        bq._change_settings({"switching": True})
+        bq._change_settings({"switching": True, "spare": True})
         self.assertEqual(bq.switch_view(), {"steps": ["Enough jobs", "Server free", "Load model", "Run jobs", "Put back"],
                                             "items": []})
         plan = self.plan([self.coding(1), self.coding(2)]) + self.plan([self.coding(n) for n in (3, 4, 5)], busy={"lms"})
@@ -514,7 +514,7 @@ class SwitchPlan(unittest.TestCase):
         for n in (1, 2, 3):
             bq.update(f"{n:012x}", status="waiting", ran_on=None)
         del started[:]
-        bq._change_settings({"switching": True})
+        bq._change_settings({"switching": True, "spare": True})
         one_pass()
         self.assertEqual(spawned, [("to", "lms", "coder")])
         self.assertEqual(started, [])                          # nothing is sent to a model that isn't loaded

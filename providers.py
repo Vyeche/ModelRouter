@@ -183,8 +183,8 @@ def _write_config(change):
 
 
 def save(p):
-    """Add (no id) or change (id) a provider from the page: {id?, name, base_url, api_key?, clear_key?, models, on,
-    jobs?}. An empty api_key keeps the saved one. jobs (queue jobs, off unless given) is for a local provider only.
+    """Add (no id) or change (id) a provider from the page: {id?, name, base_url, api_key?, clear_key?, models, on?,
+    jobs?}. An empty api_key keeps the saved one. Without on, a saved provider stays on or off and a new one starts on. jobs (queue jobs, off unless given) is for a local provider only.
     Returns (provider as public(), what changed, in words)."""
     if not isinstance(p, dict):
         raise ValueError("a provider must be an object")
@@ -203,7 +203,6 @@ def save(p):
     key = p.get("api_key") or ""
     if key and not (isinstance(key, str) and KEY.fullmatch(key)):
         raise ValueError("the API key has characters that can't be in one")
-    on = p.get("on") is not False
     jobs = p.get("jobs", False)
     if not isinstance(jobs, bool):
         raise ValueError("'give it queue jobs' is true or false")
@@ -248,6 +247,8 @@ def save(p):
             if old is not None and any(isinstance(x, dict) and x.get("backup_for") == old.get("id") for x in lst):
                 raise ValueError("another server is this one's backup, so this one can't be a backup too")
         moved = old is not None and old.get("base_url", "").rstrip("/") != url
+        # the dialog doesn't say on or off: a saved provider stays as it was ("on": false in config.json stays off)
+        on = (old if old is not None and "on" not in p else p).get("on") is not False
         new.update(name=name, base_url=url, models=list(models), on=on, jobs=jobs, switch=switch, small=small,
                    backup_for=backup_for)
         if kind != "local" and old is not None:
@@ -305,6 +306,13 @@ def set_builtin_url(which, url, only_if=_ANY):
     def change(cfg):
         if only_if is not _ANY and (cfg.get(BUILTIN_KEYS[which]) or None) != (only_if or None):
             raise ValueError("that address has changed again since: set it on the page instead")
+        if url and (which == "ollama" or which == "lemonade" and mr.gate_here()):
+            # The same rule as for adding a server at a built-in's address (_builtin_clash), the other way round:
+            # one server set up twice would get two jobs at once, and be asked for models by name.
+            for x in cfg.get("providers") if isinstance(cfg.get("providers"), list) else []:
+                if isinstance(x, dict) and isinstance(x.get("base_url"), str) and same_address(x["base_url"], url):
+                    raise ValueError(f"that is the address of {x.get('name') or 'an added server'}, already set up as an "
+                                     f"added server: remove it there first, or give {BUILTIN_NAMES[which]} another address")
         if url:
             cfg[BUILTIN_KEYS[which]] = url
         else:
