@@ -9,6 +9,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -87,6 +88,14 @@ class Reviews(unittest.TestCase):
         self.assertEqual(mr.classify("Review this essay for grammar.\n" + essay)[0], "long")
         for ask in ("Review the wording of this module.", "Look for bugs."):           # a code word in the line, or a sure ask
             self.assertEqual(mr.classify(essay + ask + "\n" + essay)[0], "review", ask)
+
+    def test_a_long_row_of_signs_is_read_quickly_and_hides_no_review(self):
+        filler = "The garden was watered and the shed was painted.\n" * 3000
+        for row in (". " * 130000, "=" * 200000 + " ", "| - " * 70000, "done" + ": " * 130000):
+            start = time.process_time()
+            self.assertEqual(mr.classify(filler + row + filler)[0], "long", row[:8])
+            self.assertEqual(mr.classify(filler + row + "Review this module.\n" + filler)[0], "review", row[:8])
+            self.assertLess(time.process_time() - start, 5, row[:8])          # the sign rows took far longer before
 
     def test_a_review_asked_for_in_the_middle_of_a_normal_prompt(self):
         back = "The shed was painted and the garden was watered again.\n" * 85
