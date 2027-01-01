@@ -364,6 +364,13 @@ class Providers(unittest.TestCase):
             providers=[x for x in cfg.get("providers") or [] if x.get("id") != "odd"])))
         self.assertEqual(prov.set_ollama_url("http://192.168.1.60:11436"), "http://192.168.1.60:11436")
 
+        def models_typo(cfg):                                                   # the address is fine, its models aren't a list
+            for x in cfg["providers"]:
+                if x.get("id") == "odd":
+                    x.update(base_url="http://192.168.1.50:8000/v1", models=7)
+        prov._write_config(models_typo)
+        self.assertEqual(prov.set_ollama_url("http://192.168.1.60:11437"), "http://192.168.1.60:11437")
+
     def test_ollama_address_and_config_reload(self):
         prov.set_ollama_url("http://192.168.1.70:11434")
         mr.refresh_config()

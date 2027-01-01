@@ -855,6 +855,17 @@ _REVIEW_ORDER = re.compile(r"(?:^|[.!?:;]\s)[^\w\n]*(?:(?:now|then|next|and|also
                            re.I | re.M)
 
 
+def _review_ordered(p, codey):
+    """Whether a very long prompt holds a plain order to review anywhere. "Review this essay for grammar" is about prose,
+    as in a short prompt, unless there is code in the prompt or a code word in the same line."""
+    for m in _REVIEW_ORDER.finditer(p):
+        end = p.find("\n", m.end())
+        line = p[m.start():end if 0 <= end < m.end() + 300 else m.end() + 300]
+        if codey or _REVIEW_SURE.search(m.group(0)) or _MAYBE_CODE.search(line) or not _REVIEW_PROSE.search(line):
+            return True
+    return False
+
+
 def classify(prompt, images=0, extra_chars=0):
     """Guess the task from the prompt with plain rules: (task, context_tokens, why), or (None, ..) if unclear.
     Order matters: review, then images, then size, reasoning, code. A review is one whatever its size, and with
@@ -870,7 +881,7 @@ def classify(prompt, images=0, extra_chars=0):
         and len(_REVIEW.findall(q)) == len(_REVIEW_PROSE.findall(q))       # every "review the ..." is about prose
     about_reviews = _WRITE_ASK.match(q) and not _REVIEW_ASK.search(q)   # writing that only mentions reviews
     review = not about_reviews and ((_REVIEW.search(q) and not prose) or ((_REVIEW_WEAK.search(q) or _REVIEW_BARE.search(q)) and codey)
-                                    or (q is not p and _REVIEW_ORDER.search(p)))
+                                    or (q is not p and _review_ordered(p, codey)))
     # With a picture, "review this" is most often about the picture ("Review this screenshot"): a review only when
     # code is plainly meant.
     if review and (not images or codey or _REVIEW_SURE.search(q)):

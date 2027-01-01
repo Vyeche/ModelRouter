@@ -240,6 +240,13 @@ class DispatchRouting(unittest.TestCase):
             self.assertEqual(bq.match("Say hi to the cats.", 0, 0, task="chat", no_box=True)[3], {})
         job = {"id": "a" * 12, "task": "chat", "fits": {}, "tool_groups": ["web"]}
         self.assertIn("follow-up to a tools job", bq._nowhere_to_run(job, [], bq.queue_settings(), policy, False))
+        # without a scores file too: a box that is here is no place for it, though it is for a plain job
+        only_box = {"strata": False, "lemonade": False, "gate": False, "ollama": True}
+        with mock.patch.object(bq, "_here_for", lambda *a, **k: dict(only_box)):
+            plain = {"id": "b" * 12, "task": "chat", "fits": {}, "no_scores": True}
+            self.assertIsNone(bq._nowhere_to_run(plain, [], dict(bq.queue_settings(), spare=True), policy, False))
+            self.assertIn("follow-up to a tools job", bq._nowhere_to_run(
+                dict(plain, tool_groups=["web"]), [], dict(bq.queue_settings(), spare=True), policy, False))
 
     def test_a_hold_ends_when_its_rule_is_switched_off(self):
         """The hold was kept by time alone: switching the rule off left the job waiting for the whole hour."""

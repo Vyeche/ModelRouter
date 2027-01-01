@@ -5,7 +5,7 @@
 Fixes from a bug hunt across the queue, the hub, the dashboard and the router.
 
 ### Security
-- **A code review is recognised whatever its size or wording.** A review with a large diff or a picture was taken for a
+- **A code review is recognised whatever its size, and in more wordings.** A review with a large diff or a picture was taken for a
   "long" or "vision" job and could run on a local model. So could common wording such as "please review these changes".
 - **A follow-up to a tools job stays off the Ollama box too**, as it already stayed off added servers and the cloud. If
   no model on Strata or Lemonade fits it, it is refused at once.

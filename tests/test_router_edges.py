@@ -82,6 +82,12 @@ class Reviews(unittest.TestCase):
         for ask in ("Please do a code review of the code below.", "Now review this module.", "- Look for bugs."):
             self.assertEqual(mr.classify(filler + ask + "\n" + filler)[0], "review", ask)      # a plain order, in the middle
 
+    def test_a_long_text_to_review_for_its_wording_is_not_a_code_review(self):
+        essay = "The garden was watered and the shed was painted.\n" * 6000
+        self.assertEqual(mr.classify("Review this essay for grammar.\n" + essay)[0], "long")
+        for ask in ("Review the wording of this module.", "Look for bugs."):           # a code word in the line, or a sure ask
+            self.assertEqual(mr.classify(essay + ask + "\n" + essay)[0], "review", ask)
+
     def test_a_review_asked_for_in_the_middle_of_a_normal_prompt(self):
         back = "The shed was painted and the garden was watered again.\n" * 85
         code = "```python\ndef add(a, b):\n    return a - b\n```\n" * 70
