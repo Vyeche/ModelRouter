@@ -3633,7 +3633,7 @@ def dispatch(pc=None):
         hold_until = {}                # a rule asked one of these jobs to wait: id -> not before this moment
         off_turn = set()               # jobs a rule keeps out of a Lemonade turn: planned into none, and never held for one
         for job in waiting if turns else ():
-            kept = kept_off_lemonade(job, state, policy, qs, rs, sit, jobs, provs, nas_loaded, sw_states)
+            kept = kept_off_lemonade(job, state, policy, qs, rs, sit, jobs, provs, nas_loaded, sw_states, cloud_room)
             if kept:
                 rules.note_hit(kept, now, job["id"])
                 off_turn.add(job["id"])
@@ -5662,13 +5662,20 @@ def _median_run_s(default):
     return runs[len(runs) // 2] if runs else default
 
 
-def kept_off_lemonade(job, state, policy, qs, rs, sit, jobs=None, provs=(), nas_loaded=(), sw_states=None):
+KEPT_OFF_MAX_S = 3600     # a rule keeps a waiting job out of Lemonade turns at most this long
+
+
+def kept_off_lemonade(job, state, policy, qs, rs, sit, jobs=None, provs=(), nas_loaded=(), sw_states=None, cloud_room=None):
     """The rule (the Rules page) that keeps this job out of a Lemonade turn, or None (#304). It holds only while another
     server can take the job: Strata's loaded model, the Ollama box, an added server or the cloud. With none of them the
     job may come along, or it would wait until it expired. One that turned this job down lately doesn't count until its
     pause is over. state: Strata as it is, or as the turn found it. sw_states: what the servers the queue may change say
-    they have loaded (the dispatcher's); None: not read here, so such a server doesn't count."""
+    they have loaded (the dispatcher's); None: not read here, so such a server doesn't count. cloud_room: how many more
+    cloud jobs the hub's PC takes now (0 also when its cloud is off); None: no such limit.
+    All of this is a forecast, and a wrong one must not cost the job: after KEPT_OFF_MAX_S it may come along anyway."""
     now = time.time()
+    if now - job.get("created", now) >= KEPT_OFF_MAX_S:
+        return None
     lemon = [k for k in (job.get("fits") or {}) if (policy["models"].get(k) or {}).get("server") == "lemonade"]
     if not lemon:
         return None
@@ -5689,8 +5696,8 @@ def kept_off_lemonade(job, state, policy, qs, rs, sit, jobs=None, provs=(), nas_
     if sw_states is None and not qs.get("switching"):
         sw_states = {}                     # Model switching is off: such a server is one like any other
 
-    def loaded(p, m):                      # one of the job's own chain ("prov_on") is loaded for it when its turn comes
-        if "prov_on" in job or not p.get("switch"):
+    def loaded(p, m):                      # a model the queue could load doesn't count until it is loaded
+        if not p.get("switch"):
             return True
         known = None if sw_states is None else sw_states.get(p["id"])
         return sw_states is not None and (not known or bool((known["models"].get(m) or {}).get("loaded")))
@@ -5698,7 +5705,7 @@ def kept_off_lemonade(job, state, policy, qs, rs, sit, jobs=None, provs=(), nas_
             and any(not paused(p) and loaded(p, m) and provider_fits(job, p, m) and not at("provider", m)
                     for p, m in provider_choices(job, provs, now)):        # now: a backup that is closed doesn't count
         return rule
-    return rule if cloud_could(job) and job.get("cloud_not_before", 0) <= now and not at("cloud") else None
+    return rule if cloud_room != 0 and cloud_could(job) and job.get("cloud_not_before", 0) <= now and not at("cloud") else None
 
 
 def lemonade_plan(jobs, state, policy, now=None, idle_for=0, last=None, batch_min=None, off_for=None):

@@ -494,7 +494,7 @@ shows its own queue folder, starts nothing on the PC (no job, no Lemonade turn) 
   allowed the cloud (the hour, how many jobs wait, a model's name, pictures and tools can be written in
   `rules.json` by hand). It can keep the job off named servers, say no to a Lemonade turn, let the job wait a
   while, or say how few jobs are enough to be worth bringing Lemonade up for. A Lemonade turn follows these rules
-  too, except for a job no other server can take right now: that one may come along instead of waiting for ever. Six rules come with the queue; each
+  too, except for a job no other server can take right now: that one may come along, and so may one that has waited an hour. Six rules come with the queue; each
   can be switched off or changed, and a row counts how often its rule stopped something. Restoring the built-in
   rules puts those six back as they were shipped and takes away the ones you wrote. The queue reads the file again
   within about a second, so a change works almost at once.
