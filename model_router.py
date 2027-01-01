@@ -856,10 +856,15 @@ _REVIEW_ORDER = re.compile(r"(?:^|[.!?:;]\s)[^\w\n]*(?:(?:now|then|next|and|also
                            r"(?:do|run|perform|conduct|give(?: me)?|make|write)\s+(?:me\s+)?(?:a|an|the)\s+(?:\w+\s+){0,2}(?:code|security) review\b)",
                            re.I | re.M)
 
+_SIGN_RUN = re.compile(r"[^\w\n]{41,}")      # a long row of signs or spaces: a divider, a table, padding
+
 
 def _review_ordered(p, codey):
     """Whether a very long prompt holds a plain order to review anywhere. "Review this essay for grammar" is about prose,
     as in a short prompt, unless there is code in the prompt or a code word in the same line."""
+    # _REVIEW_ORDER reads a row of signs again from every full stop in it, so long rows are cut short first (one that
+    # held the end of a sentence still does).
+    p = _SIGN_RUN.sub(lambda m: m.group(0)[:20] + (". " if re.search(r"[.!?:;]\s", m.group(0)) else " "), p)
     for m in _REVIEW_ORDER.finditer(p):
         end = p.find("\n", m.end(), m.end() + 300)
         line = p[m.start():end if end >= 0 else m.end() + 300]
