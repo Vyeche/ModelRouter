@@ -132,7 +132,13 @@ class Reviews(unittest.TestCase):
 
     def test_code_without_a_code_word_is_still_code(self):
         plain = "\n\ndef add(a, b):\n    return a - b\n"
-        for p in ("Review this statement for clarity: SELECT id FROM users WHERE name = 'a'", "Review this page for clarity:\n<div>hi</div>",
+        for p in ("Review this statement for clarity: select id from users where id = 1",
+                  "Review my report for clarity:\nselect u.id, count(*) as n\nfrom users u group by u.id", "Review my draft: Select * From users",
+                  "Review this report for clarity:\nFROM alpine\nRUN apk add curl", "Review this report for clarity:\n[main]\nkey=value",
+                  "Review this report for clarity:\ncd /tmp\nls -la | grep foo",
+                  "Review my draft: update users set name = 'a'", "Review this text:\nfor i in range(10):\n    print(i)",
+                  "Review this document for clarity:\napiVersion: v1\nkind: Pod", "Review my answers for clarity:\n1. def f(x): return x * 2",
+                  "Review this statement for clarity: SELECT id FROM users WHERE name = 'a'", "Review this page for clarity:\n<div>hi</div>",
                   "Review my draft:" + plain, "Please review:" + plain, "Hi, could you please review:" + plain,
                   "Review it.\n\nint main(void) { return 0; }\n", "Find bugs:" + plain, "Review PR #412", "Review pull request 45",
                   "Review commit abc123", "Review src/app.py", "Can you review app.py?", "Review that diff", "Review  this diff",
@@ -140,7 +146,8 @@ class Reviews(unittest.TestCase):
                   "Write a review for this PR", "Can I get a review on this PR"):
             self.assertEqual(mr.classify(p)[0], "review", p)
         mail = "Dear Bob <bob@example.com>,\n=======\nThe garden was watered and the shed was painted.\n"
-        self.assertNotEqual(mr.classify("Review my email for tone.\n" + mail)[0], "review")
+        for line in ("", "Please select one from the list.", "You may select apples, pears from our list.", "We update our list and set a date."):
+            self.assertNotEqual(mr.classify("Review my email for tone.\n" + mail + line)[0], "review", line)
 
     def test_reviews_as_a_thing_to_build_or_to_read_about(self):
         for p in ("I need a review endpoint in python", "I want a review workflow added to this script",
