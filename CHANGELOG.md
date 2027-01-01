@@ -13,6 +13,9 @@
 - **A Lemonade turn follows your rules.** A rule such as "Lemonade for everyday jobs, not for code" kept those jobs off
   Lemonade only outside a turn. Now it holds there too, and the job goes to another server without waiting for a turn.
   A job that no other server can take right now may still come along.
+- **Small things from the last review:** a job sent before a model's length limit was set keeps to it too, long answers from
+  another machine go to the hub in calls it accepts, a rule form you opened while another was saving stays open, rules
+  that can't be saved say so, and advice no longer says a model takes a kind of job it is kept away from.
 
 ## 0.14.1 (2026-12-31)
 

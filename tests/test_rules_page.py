@@ -55,6 +55,11 @@ class Page(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.post(body)
 
+    def test_a_folder_that_cannot_be_written_is_said_in_words(self):
+        with unittest.mock.patch.object(R, "locked", side_effect=OSError("read-only")):
+            with self.assertRaisesRegex(ValueError, "could not save"):
+                self.post({"action": "reset"})
+
     def test_a_rule_can_be_turned_off_and_changed(self):
         page = self.post({"action": "add", "name": "quiet", "when": {"task": ["chat"]}, "then": {"hold_s": 60}})
         mine = self.ids(page)[0]

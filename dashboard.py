@@ -399,8 +399,11 @@ def rules_action(body):
     if not isinstance(body, dict):
         raise ValueError("bad request")
     where = bq.jobs_dir()
-    with rules.locked(where):
-        return _rules_change(body, where)
+    try:
+        with rules.locked(where):
+            return _rules_change(body, where)
+    except OSError:                    # the lock is a file too: a folder that can't be written fails here first
+        raise ValueError("the queue could not save the rules on this PC") from None
 
 
 def _rules_change(body, where):
@@ -434,10 +437,7 @@ def _rules_change(body, where):
         rs = rules.default_rules()
     else:
         raise ValueError("I don't know that rule action")
-    try:
-        rules.save(where, rs)
-    except OSError:
-        raise ValueError("the queue could not save the rules on this PC") from None
+    rules.save(where, rs)
     return rules.as_page(rules.load(where))
 
 
@@ -4311,7 +4311,9 @@ async function submitRule() {
   if (ruleEditing) body.id = ruleEditing.id;
   const save = $("rules-form").querySelector(".btn.primary");
   save.disabled = true;                       // one press, one rule
-  if (await saveRules(body)) { closeRule(); renderRules(); ruleNote("Saved."); $("rules-add").focus(); }
+  const ok = await saveRules(body);
+  if (ruleFields !== f) return;               // cancelled meanwhile, maybe with another rule open: leave that one alone
+  if (ok) { closeRule(); renderRules(); ruleNote("Saved."); $("rules-add").focus(); }
   else save.disabled = false;                 // refused: what was typed stays, to be corrected
 }
 function renderRules() {

@@ -163,6 +163,14 @@ class DispatchRouting(unittest.TestCase):
         started, _ = self.one_pass()
         self.assertEqual(self.lane(started, 2), "strata")  # held long enough: Strata runs it after all
 
+    def test_a_length_limit_also_holds_for_a_job_sent_before_it_was_set(self):
+        policy = {"models": {"hy": {"server": "strata", "health_ids": [STRATA], "max_ctx_k": 118}}}
+        here = lambda k: self.bq.runnable_here({"task": "long", "fits": {"hy": False}, "context": k * 1000},
+                                               {"server": "strata", "model_id": STRATA}, policy)
+        with mock.patch.object(self.mr, "loaded_key", lambda m, p: "hy"):
+            self.assertEqual(here(100), ("strata", STRATA, False))
+            self.assertIsNone(here(125))
+
     def test_a_rule_keeps_a_job_out_of_a_turn_while_another_server_can_take_it(self):
         """#304: "Lemonade for everyday jobs, not for code" didn't hold for a turn."""
         bq, lem = self.bq, "lemonade-gemma4-e4b-it-nothink"
@@ -186,6 +194,11 @@ class DispatchRouting(unittest.TestCase):
         self.assertEqual(kept({}, qs={"spare": True}, provs=[box]), rule)
         self.assertIsNone(kept({}, qs={"spare": False}, provs=[box]))
         self.assertIsNone(kept({"prov_down": {"box": time.time() + 600}}, qs={"spare": True}, provs=[box]))    # it just failed this job
+        # A backup stays closed while the server it backs up is there, even for a job too long for that one.
+        small = {"id": "small", "on": True, "kind": "local", "models": ["s"], "ctx": {"s": 8192}}
+        spare = {"qs": {"spare": True}, "provs": [small, dict(box, backup_for="small")]}
+        self.assertIsNone(kept({"context": 20000}, **spare))
+        self.assertEqual(kept({"context": 20000, "prov_down": {"small": time.time() + 600}}, **spare), rule)
         with mock.patch.object(bq, "cloud_models", lambda *a, **k: ["nvidia/x"]):
             self.assertEqual(kept({"cloud_ok": True}), rule)
             self.assertIsNone(kept({"cloud_ok": True, "cloud_not_before": time.time() + 3600}))

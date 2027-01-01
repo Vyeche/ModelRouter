@@ -178,24 +178,23 @@ class SmallThings(unittest.TestCase):
     """What a second look at the page found: each of these was wrong once."""
 
     def test_a_days_jobs_stay_under_their_own_date_when_the_clocks_change(self):
+        self.addCleanup(time.tzset)               # after the patch has put TZ back, also when this fails
         with mock.patch.dict(os.environ, {"TZ": "Europe/Berlin"}):
             time.tzset()
-            try:
-                at = lambda d, h: time.mktime((2026, 10, d, h, 0, 0, 0, 0, -1))
-                got = dashboard._buckets([{"status": "done", "finished": at(d, 0) + 60} for d in range(23, 29)], at(28, 12), 7 * 86400, None)
-            finally:
-                os.environ.pop("TZ")
-                time.tzset()
+            at = lambda d, h: time.mktime((2026, 10, d, h, 0, 0, 0, 0, -1))
+            got = dashboard._buckets([{"status": "done", "finished": at(d, 0) + 60} for d in range(23, 29)], at(28, 12), 7 * 86400, None)
         self.assertEqual(got["days"], [f"2026-10-{d}" for d in range(22, 29)])
         self.assertEqual([r[0] for r in got["rows"]], [0, 1, 1, 1, 1, 1, 1])      # Oct 25 is 25 hours long
         self.assertNotIn("days", dashboard._buckets([], NOW, 86400, None))
 
     def test_a_copy_for_looking_leaves_its_jobs_as_they_are(self):
+        job = {"id": "aaaaaaaaaaaa", "status": "running", "pid": None, "who": "t", "task": "chat", "created": NOW, "started": NOW}
         with mock.patch.object(dashboard.bq, "_settle", side_effect=AssertionError("a look changed a job")), \
+                mock.patch.object(dashboard.mr, "load_lab", lambda *a, **k: {"rows": []}), \
                 mock.patch.object(dashboard.bq, "look_only", lambda: True), \
-                mock.patch.object(dashboard.bq, "all_jobs", lambda *a, **k: []), \
+                mock.patch.object(dashboard.bq, "all_jobs", lambda *a, **k: [dict(job)]), \
                 mock.patch.object(dashboard.mr, "live_state", lambda timeout=2: {"server": None, "model_id": None, "busy": None, "detail": ""}):
-            dashboard.state()
+            self.assertEqual([j["status"] for j in dashboard.state()["jobs"]], ["running"])
 
     def test_saving_the_address_it_already_has_says_nothing(self):
         for new, told in (("http://a/v1", 0), ("http://b/v1", 1)):
