@@ -569,6 +569,8 @@ def named_advice(want, task, context, lab, policy, state, here=True):
     if not ws:
         say.append(f"{want} has no usable {task} score" + (f" at {context} tokens" if context else "") + ": nothing says how well it does this job. "
                    + (f"It is kept away from {task} jobs, so the queue refuses it." if kept_from(pm, task) else
+                      "No model test has a row for it, so the queue refuses it by name."
+                      if not any(model_key(r) == want for r in lab.get("rows") or []) else
                       "It is too long for that model, so the queue refuses it." if context and pm.get("max_ctx_k") and context > pm["max_ctx_k"] * 1000
                       else "Named, the queue still sends it there."))
     better = bool(ws and ls and not good_enough(task, ws[0], ls[0], policy))     # the loaded one is clearly behind it

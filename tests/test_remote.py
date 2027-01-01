@@ -287,6 +287,24 @@ class FrontDoor(unittest.TestCase):
         names = {os.path.basename(p) for p in rw.code_files()}
         self.assertLessEqual({"remote_worker.py", "remote_calls.py", "mcp_server.py", "version.py"}, names)
 
+    def test_a_loaded_file_that_goes_away_restarts_the_worker_too(self):
+        class Restarted(Exception):
+            pass
+        path = os.path.join(tempfile.mkdtemp(), "x.py")
+        open(path, "w").close()
+        naps = []
+
+        def sleep(_s):
+            naps.append(1)
+            if len(naps) == 2:
+                os.remove(path)
+            self.assertLess(len(naps), 5)
+        with mock.patch.object(rw, "code_files", lambda: [path]), mock.patch.object(rw.time, "sleep", sleep), \
+                mock.patch.object(rw, "_HOLDS", []), mock.patch.object(rw.os, "_exit", side_effect=Restarted):
+            with self.assertRaises(Restarted):
+                rw._restart_on_change()
+        self.assertEqual(len(naps), 2)
+
     def test_odd_input_is_answered_and_never_stops_the_mcp_server(self):
         lines = [b'{"jsonrpc":"2.0","id":1,"method":"initialize","params":[1]}', b'{"jsonrpc":"2.0","id":2,"method":"tools/call","params":"x"}',
                  b"[" * 100000, b'\xff\xfe', b'{"jsonrpc":"2.0","id":3,"method":"ping"}']
