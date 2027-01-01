@@ -811,15 +811,14 @@ _REVIEW = re.compile(r"\b(code[- ]review|review[ \t]+(this|the|my|these|those|ou
                      r"look for bugs)", re.I)
 # "Review the wording of these labels" is not a code review. Only when what is reviewed is plainly prose and no code
 # word is anywhere in the prompt; anything unsure stays a review (reviews never run on a local model). So the kinds of
-# writing are named here, the less sure ones only with what to look for ("this report for typos"), and a thing that is
-# not named ("this Dockerfile for clarity") is a review.
+# writing are named here, the less sure ones only with what to look for ("this report for typos"). A thing that is not
+# named ("this Dockerfile for clarity"), or that may be code as well ("this statement", "this page"), is a review.
 _REVIEW_SURE = re.compile(r"\b(code[- ]review|security review|look for bugs)", re.I)
 _REVIEW_PROSE = re.compile(r"\breview[ \t]+(this|the|my|these|those|our|that) ((?!for )\w+ ){0,2}(wording|text|copy|labels?|grammar|spelling|tone|"
                            r"e-?mail|letter|essay|draft|post|announcement|sentences?|paragraphs?|translation|proposal|article|story|"
                            r"poem|speech|chapter|resume|cv|newsletter|manuscript|"
-                           r"(plans?|reports?|documents?|notes|summary|memo|books?|novel|blog|page|minutes|agenda|invitation|menu|bio|"
-                           r"statement|abstract|thesis|paper|journal|brochure|flyer|leaflet|presentation|slides|message|reply|answers?|"
-                           r"recipe|lyrics|dialogue|caption|slogan|title|headline|introduction|conclusion|words|writing) "
+                           r"(plans?|reports?|summary|memo|books?|novel|blog|minutes|agenda|invitation|bio|thesis|paper|journal|brochure|"
+                           r"flyer|leaflet|slides|recipe|lyrics|dialogue|caption|slogan|headline|writing) "
                            r"for (its |the )?(grammar|spelling|typos|tone|wording|clarity))"
                            r"(?=\s*(?:$|[.,:;!?]|(?:of|for|in|on|and|to|below|above|here)\b))", re.I)
 # ...and none of these is in the prompt either: "review the wording of this module" may be about code
@@ -857,9 +856,18 @@ _CODE = re.compile(r"```|\b(refactor|stack ?trace|traceback|compile|implement|fu
                    r"scripts?|bugs?|exception|python|typescript|rust|bash)\b", re.I)
 # Code that holds none of those words. It only helps to tell a review of code from one of writing. Kept narrow: "let",
 # "import" or a bare "(" also start lines of ordinary text. "<bob@example.com>" and "=====" are not code.
-_CODE_SHAPE = re.compile(r"^[ \t]*(?:def \w+\(|class \w+[(:]|from [\w.]+ import |#include|@@ |diff --git )|[{}]|;[ \t]*$|\w\(\)|"
+_COLUMN = r"[\w.]{1,80}(?:\([\w.*, ]{0,80}\))?(?:\s{1,20}as\s{1,20}\w{1,80})?"
+_SQL = (r"\b(?i:select\s{1,20}(?:distinct\s{1,20})?(?:\*|" + _COLUMN + r"(?:\s{0,20},\s{0,20}" + _COLUMN + r"){0,40})\s{1,20}from\s{1,20}"
+        # "please select one from the list" is not SQL
+        r"(?!(?:the|an?|this|that|these|those|my|our|your|his|her|its|their|each|any|all|both|among|within)\b)[\w.\"`\[]|"
+        r"insert into [\w.]{1,80}\s{0,20}(?:\(|values\b|select\b)|delete from [\w.]{1,80}\s{1,20}where\b|"
+        r"update [\w.]{1,80}\s{1,20}set\s{1,20}[\w.]{1,80}\s{0,5}=|(?:create|alter|drop) (?:table|index|view)\b)")
+_CODE_SHAPE = re.compile(_SQL + r"|\bSELECT\b.{1,200}\bFROM\b|\bSELECT .{1,200}\nFROM |#!/|\bdef \w+\(|\s::\s|\| ?(?:grep|awk|sed|xargs|sort|wc)\b|"
+                         # settings, container and build files
+                         r"^(?:apiVersion|services): ?|^FROM [\w./:-]{1,100}$|^RUN \w|^\[[\w.-]{1,80}\]$|^[\w.-]{1,80}=\S|^[\w.-]{1,80}:[^\n]{0,200}\n\t\w|"
+                         r"^[ \t]*(?:[\w.]{1,80}\([^()\n]{0,100}\)[ \t]*$|[\w.]{1,80} = \S|for \w+ in range\(|def \w+\(|class \w+[(:]|from [\w.]+ import |#include|@@ |diff --git )|[{}]|;[ \t]*$|\w\(\)|"
                          r"(?<!=)==(?!=)|=>|</?\w{1,40}[^<>\n@:]{0,200}>|"
-                         r"\b(?:SELECT\b.{1,200}\bFROM|INSERT INTO|DELETE FROM|CREATE TABLE)\b|"
+                         r"\b(?:INSERT INTO|DELETE FROM|CREATE TABLE)\b|"
                          r"\w\.(?:py|js|ts|tsx|jsx|go|rs|java|kt|c|h|cc|cpp|cs|rb|php|sh|sql|ya?ml|json|toml|html|css)\b", re.M)
 LONG_TOKENS = 64000
 
