@@ -14,7 +14,7 @@ Fixes from a bug hunt across the queue, the hub, the dashboard and the router.
 
 ### Fixed
 - **A rule that asks a job to wait lets it run afterwards.** "Let the job wait N seconds longer" started its wait anew
-  every few seconds, so the job waited until it expired. Switching the rule off ends the wait.
+  every few seconds, so the job waited until it expired. Switching the rule off, or changing it, ends the wait.
 - **A job only Lemonade can answer keeps its chance of a turn.** A turn that ended before it reached the job marked it
   as done with turns, and nothing else could take it.
 - **A job a Lemonade turn has taken or finished is no longer started again** on another server a moment later.

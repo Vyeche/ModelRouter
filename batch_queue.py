@@ -1371,6 +1371,11 @@ def _here_for(*names, ollama_on=False):
     return set_up_here(mr.live_state(timeout=2), mr.ollama_loaded(timeout=2) if ollama_on else None)
 
 
+def hold_key(rule):
+    """What a hold belongs to: the rule's id and what it says, not its counts. A changed rule is another rule."""
+    return json.dumps([rule.get("id"), rule.get("when"), rule.get("then")], sort_keys=True, default=str)
+
+
 def _cloud_possible(task, policy, qs):
     """Whether the cloud chain for this kind of job has a model that could run here: switched off counts (it can be
     switched on again), a backup that isn't installed doesn't."""
@@ -3552,7 +3557,7 @@ def dispatch(pc=None):
     idle_since = off_since = None           # since when the PC's lanes are quiet; since when nothing is loaded on it
     sw_states, sw_read, sw_runs = {}, 0, {}     # model switching (#215): servers' own lists, when read, switches under way
     short, short_key = False, None          # Strata's loaded model short of memory (kept between loops: hysteresis)
-    hold_until = {}             # a rule asked one of these jobs to wait: id -> (not before this moment, the rule's id)
+    hold_until = {}             # a rule asked one of these jobs to wait: id -> (not before this moment, hold_key of the rule)
     while True:
         cleanup()
         pc.tidy()
@@ -3675,7 +3680,7 @@ def dispatch(pc=None):
         sit = rules.situation(strata_busy=busy_local, gate_held=bool(gate_busy), waiting=len(waiting),
                               strata_idle_s=(now - idle_since) if idle_since else 0, now=now)
         # A hold is given once, so it is kept between loops: until the job is gone, or its rule is off, changed or gone.
-        holding = {r.get("id") for r in rs if isinstance(r, dict) and r.get("on") and (r.get("then") or {}).get("hold_s")}
+        holding = {hold_key(r) for r in rs if isinstance(r, dict) and r.get("on") and (r.get("then") or {}).get("hold_s")}
         hold_until = {j["id"]: hold_until[j["id"]] for j in waiting if hold_until.get(j["id"], (0, None))[1] in holding}
         off_turn = set()               # jobs a rule keeps out of a Lemonade turn: planned into none, and never held for one
         for job in waiting if turns else ():
@@ -3815,7 +3820,7 @@ def dispatch(pc=None):
                 if here:
                     wanted = rules.hold_rule(rs, rules.job_ctx(job, dict(sit, server=here[0])))
                     if wanted and job["id"] not in hold_until:     # ...or wants it to wait a little, once, before anything runs it
-                        hold_until[job["id"]] = (now + int((wanted.get("then") or {}).get("hold_s") or 0), wanted.get("id"))
+                        hold_until[job["id"]] = (now + int((wanted.get("then") or {}).get("hold_s") or 0), hold_key(wanted))
                         rules.note_hit(wanted, now, job["id"])
                     if hold_until.get(job["id"], (0, None))[0] > now:
                         continue

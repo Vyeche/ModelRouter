@@ -1,6 +1,6 @@
 """Unit tests for guided_run.py: the checks, the no-code rule, the levels and the reviewer order. No model, no
 Strata, no Ollama box, no cloud: the reviewers are replaced by stand-ins.
-    python3 -I -m unittest tests.test_guided
+    python3 -I -m unittest discover -s tests -p test_guided.py
 """
 import contextlib
 import io

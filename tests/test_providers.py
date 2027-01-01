@@ -370,6 +370,7 @@ class Providers(unittest.TestCase):
                     x.update(base_url="http://192.168.1.50:8000/v1", models=7)
         prov._write_config(models_typo)
         self.assertEqual(prov.set_ollama_url("http://192.168.1.60:11437"), "http://192.168.1.60:11437")
+        self.assertNotIn("odd", [x["id"] for x in prov.providers()])            # left out: it could run nothing, and would hide the box
 
     def test_ollama_address_and_config_reload(self):
         prov.set_ollama_url("http://192.168.1.70:11434")
