@@ -1166,10 +1166,10 @@ def runnable_here(job, state, policy, fallback=False):  # noqa: D401
         return None                        # never this kind of job there, however it was asked for (policy not_for)
     if job.get("tools") and server != "strata":
         return None                        # tools jobs run on Strata only
+    if too_long_for(mr.loaded_key(model_id, policy), job, policy):
+        return None                        # also for a job sent before this limit was set
     fits = job.get("fits")
-    if fits is None or any_model(job):      # task unclear, or no scores to choose by: any loaded model it fits in
-        if too_long_for(mr.loaded_key(model_id, policy), job, policy):
-            return None
+    if fits is None or any_model(job):      # task unclear, or no scores to choose by: any loaded model
         return server, model_id, bool(job.get("think"))
     key = mr.loaded_key(model_id, policy)
     fallback = fallback and not named_cloud(job) and not named_local(job)
@@ -5684,9 +5684,10 @@ def kept_off_lemonade(job, state, policy, qs, rs, sit, jobs=None, provs=(), nas_
     if nas and not at("ollama", nas):
         return rule
     down = job.get("prov_down") if isinstance(job.get("prov_down"), dict) else {}
-    up = [p for p in provs if not (isinstance(down.get(p["id"]), (int, float)) and now < down[p["id"]] < PROVIDER_GAVE_UP)]
-    if (down or job.get("provider_not_before", 0) <= now) and provider_could_take(job, up, qs.get("spare")) \
-            and any(provider_fits(job, p, m) and not at("provider", m) for p, m in provider_choices(job, up)):
+    paused = lambda p: isinstance(down.get(p["id"]), (int, float)) and now < down[p["id"]] < PROVIDER_GAVE_UP
+    if (down or job.get("provider_not_before", 0) <= now) and provider_could_take(job, provs, qs.get("spare")) \
+            and any(not paused(p) and provider_fits(job, p, m) and not at("provider", m)
+                    for p, m in provider_choices(job, provs, now)):        # now: a backup that is closed doesn't count
         return rule
     return rule if cloud_could(job) and job.get("cloud_not_before", 0) <= now and not at("cloud") else None
 

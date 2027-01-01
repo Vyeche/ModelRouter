@@ -309,6 +309,7 @@ class HubClient:
 
     REPORT_EVERY_S = 10
     UP_BATCH = 200
+    UP_BYTES = 12 << 20         # the hub refuses a call over 16 MB (MAX_UP), and would never get past it
 
     def __init__(self, base, token, state_path, report_fn=None, argv=None, lab_path=None, turn_argv=None):
         if not base.startswith(("http://", "https://")):
@@ -396,7 +397,12 @@ class HubClient:
     def up_once(self):
         """Send what waits in the outbox; drop what the hub acknowledged. True if the outbox is now empty."""
         with self.lock:
-            batch = list(self.outbox[:self.UP_BATCH])
+            batch, size = [], 0
+            for x in self.outbox[:self.UP_BATCH]:
+                size += len(json.dumps(x))
+                if batch and size > self.UP_BYTES:
+                    break                     # the rest goes with the next call
+                batch.append(x)
         if not batch:
             return True
         status, got = self._req("POST", "/machine/up", {"items": batch}, timeout=60)

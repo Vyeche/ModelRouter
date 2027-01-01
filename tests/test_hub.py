@@ -325,6 +325,22 @@ class Hub(unittest.TestCase):
         self.assertTrue(c.up_once())
         self.assertEqual(hl.SpoolLink(MACHINE).take(MACHINE), [{"attempt": "a" * 16, "end": 0}])
 
+    def test_long_answers_go_up_in_calls_the_hub_takes(self):
+        """A review's find: two long answers in one call were too big for the hub, which refused them for ever."""
+        c, sent = self.client(), []
+        for _ in range(3):
+            c.send_up({"attempt": "a" * 16, "msg": {"update": {"answer": "x" * 400}}})
+        size = len(json.dumps(c.outbox[0]))
+
+        def req(method, path, body, timeout):
+            sent.append(len(body["items"]))
+            return 200, {"acked": body["items"][-1]["seq"]}
+        with mock.patch.object(c, "_req", side_effect=req), mock.patch.object(c, "UP_BYTES", 2 * size + 10):
+            self.assertFalse(c.up_once())
+            self.assertTrue(c.up_once())
+        self.assertEqual(sent, [2, 1])
+        self.assertLess(c.UP_BYTES, hub.MAX_UP)
+
     def test_items_for_runs_the_machine_doesnt_have_are_dropped(self):
         """Security review (#151): only the machine's live runs, so it can't fill the hub's disk with items."""
         self.job(1, status="running", remote={"machine": MACHINE, "attempt": "a" * 16})
