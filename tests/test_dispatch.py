@@ -225,6 +225,46 @@ class DispatchRouting(unittest.TestCase):
                 self.assertRaisesRegex(ValueError, "stays on this PC"):     # naming the box's model would only make it wait
             bq._model_change(job, GEMMA, False, bq._policy(), "its sender")
 
+    def test_a_follow_up_to_a_tools_job_only_the_box_fits_is_refused_at_once(self):
+        """It was taken with the box's model as its only choice, which nothing may use: it waited until it expired."""
+        bq = self.bq
+        policy = bq._policy()
+        box = [k for k, m in policy["models"].items() if m.get("server") == "ollama"]
+        cand = (GEMMA, ({}, (1.0, "x")))
+        self.assertIn(GEMMA, box)
+        with mock.patch.object(bq.mr, "candidates", lambda *a, **k: [cand]), \
+                mock.patch.object(bq.mr, "load_lab", lambda *a: {}), \
+                mock.patch.object(bq.mr, "thinking_on", lambda r: False), \
+                mock.patch.object(bq.mr, "good_enough", lambda *a: True):
+            self.assertEqual(list(bq.match("Say hi to the cats.", 0, 0, task="chat")[3]), [GEMMA])
+            self.assertEqual(bq.match("Say hi to the cats.", 0, 0, task="chat", no_box=True)[3], {})
+        job = {"id": "a" * 12, "task": "chat", "fits": {}, "tool_groups": ["web"]}
+        self.assertIn("follow-up to a tools job", bq._nowhere_to_run(job, [], bq.queue_settings(), policy, False))
+
+    def test_a_hold_ends_when_its_rule_is_switched_off(self):
+        """The hold was kept by time alone: switching the rule off left the job waiting for the whole hour."""
+        import rules
+        self.a_rule(when={"task": ["chat"]}, then={"hold_s": 3600})
+        self.waiting(1, task="chat", fits=None)
+        on, asked = rules.cached(self.bq.jobs_dir()), []
+
+        def cached(*a):
+            asked.append(1)
+            return on if len(asked) < 3 else [dict(on[0], on=False)]
+        with mock.patch.object(rules, "cached", cached):
+            started, _ = self.one_pass(passes=5)
+        self.assertEqual([w for _, w, _ in started], ["strata"])
+
+    def test_a_rule_about_what_isnt_known_here_leaves_the_cloud_open(self):
+        """A cut answer was kept because Strata was taken to be idle; the dispatcher would have sent the job on."""
+        bq = self.bq
+        job = {"id": "a" * 12, "task": "chat", "cloud_ok": True}
+        with mock.patch.object(bq, "cloud_models", lambda *a, **k: ["m"]):
+            self.a_rule(when={"strata_busy": False}, then={"deny_server": ["cloud"]})
+            self.assertTrue(bq.cloud_could(job))
+            self.a_rule(then={"deny_server": ["cloud"]})
+            self.assertFalse(bq.cloud_could(job))
+
     # ------------------------------------------------------------------ this PC
 
     def test_a_file_job_without_scores_waits_for_a_model_here_before_the_cloud(self):

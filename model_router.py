@@ -845,7 +845,14 @@ _CODE = re.compile(r"```|\b(refactor|stack ?trace|traceback|compile|implement|fu
 LONG_TOKENS = 64000
 
 
-ASK_CHARS = 6000             # in a longer prompt, the ask is looked for in its first two thirds of this and its last third
+ASK_CHARS = 6000             # in a very long prompt, loose review words count only in its first two thirds of this and its last third
+# A plain order to review, at the start of a line or sentence. It counts anywhere, also in the middle of a very long
+# prompt; "we finished the review of the budget" in a pasted text is not one.
+_REVIEW_ORDER = re.compile(r"(?:^|[.!?:;]\s)[^\w\n]*(?:(?:now|then|next|and|also|please|kindly|your task is to|your job is to|i want you to|"
+                           r"i need you to|i'd like you to|(?:can|could|would|will) you),?\s+){0,4}"
+                           r"(?:review (?:this|the|my|it|them|these|those|our)\b|look for bugs|(?:code|security) review (?:this|the|my|these|our)\b|"
+                           r"(?:do|run|perform|conduct|give(?: me)?|make|write)\s+(?:me\s+)?(?:a|an|the)\s+(?:\w+\s+){0,2}(?:code|security) review\b)",
+                           re.I | re.M)
 
 
 def classify(prompt, images=0, extra_chars=0):
@@ -856,13 +863,14 @@ def classify(prompt, images=0, extra_chars=0):
     tokens = (len(prompt or "") + extra_chars) // 4
     p = prompt or ""
     codey = _CODE.search(p) or _CODE_NEAR.search(p)
-    # In a long pasted text the ask is at its start or its end: the words "review of the ..." somewhere in the middle
-    # of a changelog or an article don't make the job a review.
-    q = p if len(p) <= ASK_CHARS else p[:ASK_CHARS * 2 // 3] + "\n" + p[-ASK_CHARS // 3:]
+    # In a very long pasted text the words "review of the ..." somewhere in the middle of a changelog or an article don't
+    # make the job a review; a plain order to review does, wherever it is. Shorter prompts are read whole.
+    q = p if len(p) < LONG_TOKENS * 4 else p[:ASK_CHARS * 2 // 3] + "\n" + p[-ASK_CHARS // 3:]
     prose = _REVIEW_PROSE.search(q) and not codey and not _MAYBE_CODE.search(q) and not _REVIEW_SURE.search(q) \
         and len(_REVIEW.findall(q)) == len(_REVIEW_PROSE.findall(q))       # every "review the ..." is about prose
     about_reviews = _WRITE_ASK.match(q) and not _REVIEW_ASK.search(q)   # writing that only mentions reviews
-    review = not about_reviews and ((_REVIEW.search(q) and not prose) or ((_REVIEW_WEAK.search(q) or _REVIEW_BARE.search(q)) and codey))
+    review = not about_reviews and ((_REVIEW.search(q) and not prose) or ((_REVIEW_WEAK.search(q) or _REVIEW_BARE.search(q)) and codey)
+                                    or (q is not p and _REVIEW_ORDER.search(p)))
     # With a picture, "review this" is most often about the picture ("Review this screenshot"): a review only when
     # code is plainly meant.
     if review and (not images or codey or _REVIEW_SURE.search(q)):

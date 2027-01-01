@@ -974,10 +974,11 @@ def _policy():
 TASKS_YOU_CAN_NAME = tuple(mr.TASKS)      # "review" only runs with cloud_ok (match)
 
 
-def match(prompt, images, extra_chars, lab=None, policy=None, task=None, cloud_ok=False):
+def match(prompt, images, extra_chars, lab=None, policy=None, task=None, cloud_ok=False, no_box=False):
     """(task, context, why, fits) where fits is {lab_key: thinking_on} of good-enough local models, or None for
     'any loaded model' (task unclear). Raises ValueError('refused: ...') for refused tasks. A task named by the
-    caller replaces the guess (the guess never says 'chat', the one task only Lemonade's models do well)."""
+    caller replaces the guess (the guess never says 'chat', the one task only Lemonade's models do well).
+    no_box: a follow-up to a tools job, which the Ollama box never takes: its models aren't chosen from."""
     policy = policy or _policy()
     guess, ctx, why = mr.classify(prompt, images, extra_chars)
     # A task refused locally (code review) may still run in the cloud, if the sender allowed the cloud: it then
@@ -1010,6 +1011,8 @@ def match(prompt, images, extra_chars, lab=None, policy=None, task=None, cloud_o
         return None, ctx, why, None
     lab = lab or mr.load_lab()
     cands = mr.candidates(lab, policy, task, ctx)
+    if no_box:
+        cands = [c for c in cands if (policy["models"].get(c[0]) or {}).get("server") != "ollama"]
     if not cands:
         return task, ctx, why, {}
     best = cands[0][1][1][0]
@@ -1389,13 +1392,14 @@ def _nowhere_to_run(job, provs, qs, policy, cloud):
     if cloud or provider_could_take(job, provs, qs["spare"]) or job.get("fits") or job.get("fits") is None:
         return None
     loose, here = bool(job.get("no_scores")), {}
-    own = not loose and own_ollama_now(job, policy, qs) is not None
+    groups = bool(job.get("tool_groups"))      # what its chain's tools read stays on this PC: no Ollama box, no added server
+    own = not loose and not groups and own_ollama_now(job, policy, qs) is not None
     if own and qs["spare"]:
         return None
     if loose and os.environ.get("MODEL_ROUTER_HUB", "").strip().lower() == "on":
         return None                   # the hub can't see what its machines have: the job waits for one that can take it
     if loose:
-        box = ollama_settings(policy)["enabled"]
+        box = ollama_settings(policy)["enabled"] and not groups
         here = _here_for("strata", "lemonade", *(["ollama"] if box else []), ollama_on=box)
         here["ollama"] = here["ollama"] and not job.get("think")          # that box never takes a thinking job
         if here["gate"] or here["ollama"] and qs["spare"]:
@@ -1405,6 +1409,9 @@ def _nowhere_to_run(job, provs, qs, policy, cloud):
     need = "Strata needs strata-gate, which isn't installed here; " if loose and here["strata"] else ""
     if job.get("task") == "review":
         return "reviews go only to the cloud, and no cloud model is set up (config.json \"cloud\", or the Settings page)"
+    if groups:
+        return need + ("a follow-up to a tools job runs only on this PC's Strata or Lemonade, and no model there fits it: "
+                       "shorten it, or start a new job without continue_from")
     if job.get("cloud_ok") and not job.get("images"):
         return need + "no cloud model is set up either: add a server or a cloud model on the Settings page"
     if job.get("images"):
@@ -2655,7 +2662,7 @@ def submit(prompt, who, think=False, yesno=False, files=(), images=(), max_token
         raise ValueError(f"task must be one of {', '.join(TASKS_YOU_CAN_NAME)}, not {task!r}")
     try:
         task, ctx, why, fits = match(prompt, len(images), extra, policy=policy, task=task or None,
-                                     cloud_ok=bool(cloud_ok) and not tools)
+                                     cloud_ok=bool(cloud_ok) and not tools, no_box=bool(groups))
     except mr.LabFileError as e:      # a damaged scores file names itself, rather than every job failing on JSON (#228)
         job.update(status="refused", finished=time.time(),
                    error=f"{e}. Ask AI Model Lab to make it again, or move the file away: then a job goes to whatever "
@@ -2685,6 +2692,8 @@ def submit(prompt, who, think=False, yesno=False, files=(), images=(), max_token
     job.update(difficulty=difficulty or level, difficulty_by="its sender" if difficulty else "guess",
                difficulty_why=None if difficulty else "; ".join(hints)[:200])
     fb, gain = strata_fallback(task, ctx, fits, policy)
+    if groups:                        # the Ollama box never takes a follow-up to a tools job
+        fb = {k: v for k, v in fb.items() if (policy["models"].get(k) or {}).get("server") != "ollama"}
     if fb and not tools:
         job.update(fallback=fb, lemonade_gain=round(gain, 2) if gain else None)
     # The sender asked for a model: the same rules as the dashboard's override, but a sender can't add cloud_ok.
@@ -3543,7 +3552,7 @@ def dispatch(pc=None):
     idle_since = off_since = None           # since when the PC's lanes are quiet; since when nothing is loaded on it
     sw_states, sw_read, sw_runs = {}, 0, {}     # model switching (#215): servers' own lists, when read, switches under way
     short, short_key = False, None          # Strata's loaded model short of memory (kept between loops: hysteresis)
-    hold_until = {}             # a rule asked one of these jobs to wait: id -> not before this moment (kept between loops)
+    hold_until = {}             # a rule asked one of these jobs to wait: id -> (not before this moment, the rule's id)
     while True:
         cleanup()
         pc.tidy()
@@ -3665,7 +3674,9 @@ def dispatch(pc=None):
         rs = rules.cached(jobs_dir())
         sit = rules.situation(strata_busy=busy_local, gate_held=bool(gate_busy), waiting=len(waiting),
                               strata_idle_s=(now - idle_since) if idle_since else 0, now=now)
-        hold_until = {j["id"]: hold_until[j["id"]] for j in waiting if j["id"] in hold_until}   # a hold is given once
+        # A hold is given once, so it is kept between loops: until the job is gone, or its rule is off, changed or gone.
+        holding = {r.get("id") for r in rs if isinstance(r, dict) and r.get("on") and (r.get("then") or {}).get("hold_s")}
+        hold_until = {j["id"]: hold_until[j["id"]] for j in waiting if hold_until.get(j["id"], (0, None))[1] in holding}
         off_turn = set()               # jobs a rule keeps out of a Lemonade turn: planned into none, and never held for one
         for job in waiting if turns else ():
             kept = kept_off_lemonade(job, state, policy, qs, rs, sit, jobs, provs, nas_loaded, sw_states, cloud_room)
@@ -3691,7 +3702,7 @@ def dispatch(pc=None):
                     (bool(state.get("server") and not rep.get("no_gate")) or bool(nas_loaded) or provider_could_take(job, provs, qs["spare"])))
         taken = set(getattr(local, "jobs", None) or ())     # a hub turn holds its jobs now: not on another lane too
         for job in waiting:
-            if hold_until.get(job["id"], 0) > now:
+            if hold_until.get(job["id"], (0, None))[0] > now:
                 continue                     # a rule asked this job to wait a little longer
             if job["id"] in taken:
                 continue
@@ -3804,9 +3815,9 @@ def dispatch(pc=None):
                 if here:
                     wanted = rules.hold_rule(rs, rules.job_ctx(job, dict(sit, server=here[0])))
                     if wanted and job["id"] not in hold_until:     # ...or wants it to wait a little, once, before anything runs it
-                        hold_until[job["id"]] = now + int((wanted.get("then") or {}).get("hold_s") or 0)
+                        hold_until[job["id"]] = (now + int((wanted.get("then") or {}).get("hold_s") or 0), wanted.get("id"))
                         rules.note_hit(wanted, now, job["id"])
-                    if hold_until.get(job["id"], 0) > now:
+                    if hold_until.get(job["id"], (0, None))[0] > now:
                         continue
                 if here and not same_as_draft(job, here[0], here[1], now):
                     local = pc.start(job["id"], here[0], here[1], here[2])
@@ -5152,7 +5163,10 @@ def cloud_could(job):
     if not job.get("cloud_ok") or job.get("tools") or job.get("tool_groups") or job.get("images") \
             or job.get("task") == "review" or job.get("cloud_given_up") or named_local(job) or not cloud_cap(qs):
         return False
-    if _GIVEN is None and rules.blocks_server(rules.cached(jobs_dir()), rules.job_ctx(job, rules.situation(server="cloud"))):
+    # What this process doesn't know (is Strata busy, is the gate held, how many wait) is left open, so a rule about it
+    # doesn't count here: it may let the job through a moment later, and the dispatcher asks it then.
+    sit = dict(rules.situation(server="cloud"), strata_busy=None, gate_held=None, waiting=None)
+    if _GIVEN is None and rules.blocks_server(rules.cached(jobs_dir()), rules.job_ctx(job, sit)):
         return False               # a rule keeps this job off the cloud (the Rules page): the dispatcher would never send it
     return _GIVEN is not None or bool(cloud_models(job.get("task"), _policy(), qs, job))   # given: the hub knows its cloud
 

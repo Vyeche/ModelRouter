@@ -7,13 +7,14 @@ Fixes from a bug hunt across the queue, the hub, the dashboard and the router.
 ### Security
 - **A code review is recognised whatever its size or wording.** A review with a large diff or a picture was taken for a
   "long" or "vision" job and could run on a local model. So could common wording such as "please review these changes".
-- **A follow-up to a tools job stays off the Ollama box too**, as it already stayed off added servers and the cloud.
+- **A follow-up to a tools job stays off the Ollama box too**, as it already stayed off added servers and the cloud. If
+  no model on Strata or Lemonade fits it, it is refused at once.
 - **A blank cloud approval no longer counts** for a guided review, and the guided reviewer leaves the Ollama box alone
   while it is paused or switched off.
 
 ### Fixed
 - **A rule that asks a job to wait lets it run afterwards.** "Let the job wait N seconds longer" started its wait anew
-  every few seconds, so the job waited until it expired.
+  every few seconds, so the job waited until it expired. Switching the rule off ends the wait.
 - **A job only Lemonade can answer keeps its chance of a turn.** A turn that ended before it reached the job marked it
   as done with turns, and nothing else could take it.
 - **A job a Lemonade turn has taken or finished is no longer started again** on another server a moment later.

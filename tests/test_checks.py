@@ -12,7 +12,7 @@ import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ENV = {"PATH": os.environ.get("PATH", ""), "HOME": "/nonexistent", "GIT_CONFIG_GLOBAL": os.devnull,
-       "GIT_CONFIG_NOSYSTEM": "1", "LC_ALL": "C.UTF-8"}
+       "GIT_CONFIG_NOSYSTEM": "1", "LC_ALL": "C"}       # C: there on every machine
 
 
 @unittest.skipUnless(shutil.which("git") and shutil.which("bash"), "needs git and bash")
@@ -84,6 +84,11 @@ class Checks(unittest.TestCase):
         self.write("blood/tests/run.py", "import subprocess\n")
         code, out = odd()
         self.assertIn("ok    Python files import only the standard library", out)
+        self.write("tools/audit.py", "import helper\n")       # a neighbour in the same folder is the project's own...
+        self.assertIn("ok    Python files import only the standard library", odd()[1])
+        self.write("blood/tests/far.py", "import helper\n")   # ...from another folder it isn't found
+        self.assertIn("blood/tests/far.py:1: import helper", odd()[1])
+        self.write("blood/tests/far.py", "import json\n")
         for rel in ("tools/helper.py", "blood/tests/run.py", "hooks/deep/x.py"):
             self.write(rel, "import json\nimport some_package_from_the_internet\n")
             code, out = odd()
