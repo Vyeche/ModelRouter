@@ -1647,6 +1647,42 @@ class BatchUnits(unittest.TestCase):
         self.assertEqual(j["status"], "waiting")
         self.assertTrue(j["lemonade_skipped"])                             # the other servers take it now
 
+    def test_an_answer_that_took_too_long_is_no_failed_turn(self):
+        """Lemonade did load: a follow-up that may only run there keeps its turns."""
+        bq = self.bq
+        self._turn_rig()
+        job = self._chat_jobs(1)[0]
+        with mock.patch.object(bq, "run_lemonade", side_effect=bq.Retry("no answer in time")):
+            bq.lemonade_turn(next(iter(job["fits"])))
+        turn, j = bq.last_turn(), bq.load(job["id"])
+        self.assertEqual((turn["outcome"], turn["missed"], turn["tried"]), ("done", [], [job["id"]]))
+        self.assertEqual((j["status"], j["lemonade_skipped"], j.get("lemonade_misses")), ("waiting", True, None))
+
+    def test_a_lemonade_that_never_loads_gets_three_turns_not_endless_ones(self):
+        """A job with no other way was planned into a turn every half hour until it expired; each one stopped Strata."""
+        bq = self.bq
+        self._turn_rig()
+        STATE["load_fails"] = True
+        job = self._chat_jobs(1)[0]
+        key = next(iter(job["fits"]))
+        job = bq.update(job["id"], fits={key: False}, fallback=None, guessed_chat=False, created=time.time() - 7200)
+        self.assertTrue(bq.lemonade_only(job))
+        st = {"server": "strata", "model_id": STATE["strata"]}
+        plan = lambda: bq.lemonade_plan([bq.load(job["id"])], st, bq._policy(), last={})
+        for n in range(1, bq.TURN_MISSES_MAX + 1):
+            self.assertIsNotNone(plan(), n)
+            bq.lemonade_turn(key)
+            self.assertTrue(bq.last_turn()["outcome"].startswith("failed"))
+            self.assertEqual(bq.load(job["id"])["lemonade_misses"], n)
+            self.assertEqual(STATE["strata"], st["model_id"])              # put back each time
+        j = bq.load(job["id"])
+        self.assertEqual((j["status"], j["lemonade_skipped"]), ("waiting", True))
+        self.assertIn("the Lemonade turn failed", j["last_retry"])
+        self.assertIsNone(plan())
+        off = {"server": None, "lemonade": "down"}                         # ...nor while Strata is off
+        self.assertIsNone(bq.lemonade_plan([j], off, bq._policy(), idle_for=9999, last={}))
+        self.assertIsNotNone(bq.lemonade_plan([dict(j, lemonade_misses=0, lemonade_skipped=False)], off, bq._policy(), idle_for=9999, last={}))
+
     def test_a_turn_never_swaps_a_model_lemonade_already_has(self):
         bq = self.bq
         log = self._turn_rig()

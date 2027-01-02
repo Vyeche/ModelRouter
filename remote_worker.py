@@ -18,6 +18,7 @@ import hashlib
 import http.client
 import json
 import os
+import secrets
 import signal
 import subprocess
 import sys
@@ -62,6 +63,7 @@ class HubRunner:
         self.turn_argv = turn_argv or [sys.executable, "-I", os.path.join(HERE, "batch_queue.py"), "_turn_given"]
         self.procs, self.lanes = {}, {}
         self.members = {}          # a Lemonade turn's attempt -> {job id: that job's attempt} (#156)
+        self.early = {}            # a turn whose jobs aren't written to it yet -> the job ids cancelled meanwhile
         self.lock = threading.Lock()
 
     def handle(self, item):
@@ -110,6 +112,7 @@ class HubRunner:
                 p = subprocess.Popen(self.turn_argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                      stderr=subprocess.DEVNULL, start_new_session=True, text=True)
                 self.procs[attempt], self.lanes[attempt], self.members[attempt] = p, "turn", members
+                self.early[attempt] = []
         if why or not members:
             for a in members.values():
                 self._refuse(a, why or "no jobs")
@@ -126,6 +129,11 @@ class HubRunner:
             p.stdin.flush()
         except OSError:
             pass
+        with self.lock:              # the cancels that came while the jobs were on their way: after them, never before
+            with contextlib.suppress(OSError, ValueError):
+                for jid in self.early.pop(attempt, []):
+                    p.stdin.write(json.dumps({"cancel": jid}) + "\n")
+                p.stdin.flush()
         for line in p.stdout:
             try:
                 item = json.loads(line)
@@ -193,6 +201,8 @@ class HubRunner:
             p = self.procs.get(attempt)
             turn = next(((t, j) for t, m in self.members.items() for j, a in m.items() if a == attempt), None)
             if turn and p is None:                    # one job of a turn: the turn goes on without it
+                if turn[0] in self.early:
+                    return self.early[turn[0]].append(turn[1])
                 tp = self.procs.get(turn[0])
                 with contextlib.suppress(OSError, ValueError, AttributeError):
                     tp.stdin.write(json.dumps({"cancel": turn[1]}) + "\n")
@@ -289,14 +299,18 @@ def machine_report(runner):
     if rep.get("no_gate"):           # Strata and Lemonade are asked through strata-gate: without it, offer neither
         rep["state"] = {}
         rest = "no gate"
+    on = hub_lanes_on()
+    if not on:                       # it would turn every job down (HubRunner): offer nothing, so the hub sends none
+        rep["state"] = {}
+        rest = "hub lanes off"
     busy = ms.bq.cloud_slots_used(ms.bq.all_jobs()) + runner.running_on("nvidia")
     return {"state": rep.get("state") or {}, "rest": rest, "gate_busy": bool(rep.get("gate_busy")),
             "mem": list(rep["mem"]) if rep.get("mem") else None,
             "last_turn": {"ended": (rep.get("last_turn") or {}).get("ended")},
-            "turns": hub_lanes_on() and not runner.turn_running() and not runner.running_on("pc-provider")
+            "turns": on and not runner.turn_running() and not runner.running_on("pc-provider")
             and turn_refusal() is None,
-            "cloud_free": max(0, ms.bq.cloud_cap(own) - busy), "running": runner.running(),
-            "servers": offered_servers() if hub_lanes_on() else []}
+            "cloud_free": max(0, ms.bq.cloud_cap(own) - busy) if on else 0, "running": runner.running(),
+            "servers": offered_servers() if on else []}
 
 
 class HubClient:
@@ -445,7 +459,7 @@ class HubClient:
                 stop.wait(min(wait, max_wait))
                 wait *= 2
             except (OSError, http.client.HTTPException, ValueError):
-                stop.wait(min(wait, max_wait))    # hub unreachable: back off, up to a minute
+                stop.wait(min(wait, max_wait))    # hub unreachable: back off, up to max_wait
                 wait *= 2
 
     def loop(self, stop=None):
@@ -461,7 +475,9 @@ class HubClient:
         # A hub turn that died puts Strata back (the PC's own dispatcher does it too, but runs only with jobs of its own)
         threading.Thread(target=self._forever, args=(ms.bq.finish_dead_turn, stop, lambda _: stop.wait(60)),
                          daemon=True).start()
-        self._forever(self.next_once, stop, None)
+        # The poll retries within 5 s too: once reports are back the hub sends jobs again, and counts one that isn't
+        # taken and reported within its lease as lost.
+        self._forever(self.next_once, stop, None, 5)
 
 
 class Worker:
@@ -471,13 +487,14 @@ class Worker:
         self.base, self.token = base.rstrip("/"), token
         self.slots = threading.BoundedSemaphore(MAX_RUNNING)
         self.lock, self.open_calls = threading.Lock(), 0
+        self.wid = secrets.token_hex(8)       # new with every start: the front door sees a restart by it
         # The front door is on the home server's tailnet address: never through a proxy.
         self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
     def _req(self, method, path, body=None, timeout=40):
         data = json.dumps(body).encode() if body is not None else None
         r = urllib.request.Request(self.base + path, data=data, method=method,
-                                   headers={"Authorization": "Bearer " + self.token,
+                                   headers={"Authorization": "Bearer " + self.token, "X-Worker-Id": self.wid,
                                             **({"Content-Type": "application/json"} if data else {})})
         with self.opener.open(r, timeout=timeout) as resp:
             raw = resp.read()

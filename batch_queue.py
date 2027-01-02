@@ -405,7 +405,7 @@ def run_given_turn(payload, out, own_process=False, box=None):
         if jid in (box or {}).get("cancelled", ()):
             job["status"] = "cancelled"        # cancelled on the hub before the turn began
             continue
-        for k in ("pid", "in_turn", "ran_on", "remote", "lemonade_skipped"):
+        for k in ("pid", "in_turn", "ran_on", "remote", "lemonade_skipped", "lemonade_misses"):
             job.pop(k, None)
         job["status"] = "waiting"              # running on the hub (held for this turn); waiting for the turn here
         ok[jid] = attempts[jid]
@@ -422,18 +422,21 @@ def run_given_turn(payload, out, own_process=False, box=None):
     if rec.get("outcome") == TURN_BUSY:
         refuse([j for j in ok if store.jobs[j].get("status") == "waiting"], TURN_BUSY)
         return store
-    given_turn_left(store, f"the Lemonade turn ended ({rec.get('outcome') or 'no outcome'}) before it finished")
+    given_turn_left(store, f"the Lemonade turn ended ({rec.get('outcome') or 'no outcome'}) before it finished", rec.get("missed"), rec.get("tried"))
     return store
 
 
-def given_turn_left(store, why):
-    """{"left": why} for each of a hub turn's jobs still waiting (not reached, or put back by a failed try)."""
+def given_turn_left(store, why, missed=(), tried=()):
+    """{"left": why} for each of a hub turn's jobs still waiting (not reached, or put back by a failed try).
+    missed: those a failed turn never reached: the hub counts that (turn_missed). tried: those it ran without an
+    answer: the hub plans no more turns for them, as a turn of this PC's own does."""
     if store is None:
         return
     with store.lock:
         for jid, a in store.ok.items():
             if store.jobs[jid].get("status") == "waiting":
-                store.out({"attempt": a, "msg": {"left": why[:300]}})
+                store.out({"attempt": a, "msg": {"left": why[:300], **({"missed": True} if jid in (missed or ()) else {}),
+                                                     **({"tried": True} if jid in (tried or ()) else {})}})
 
 
 def load(job_id):
@@ -481,10 +484,12 @@ def all_jobs():
         if name.endswith(".json") and ID.fullmatch(name[:-5]):
             try:
                 with open(os.path.join(jobs_dir(), name)) as f:
-                    out.append(json.load(f))
+                    job = json.load(f)
             except (OSError, ValueError):
-                pass
-    return sorted(out, key=lambda j: j.get("created", 0))
+                continue
+            if isinstance(job, dict) and job.get("id") == name[:-5]:      # a file holding something else is no job
+                out.append(job)
+    return sorted(out, key=lambda j: c if isinstance(c := j.get("created", 0), (int, float)) else 0)
 
 
 def queue_free():
@@ -539,6 +544,7 @@ def keep_draft(job, note):
                   handoff=plain_note(job, d.get("answer") or "", ro, why="the first draft was kept"))
 
 
+UNKEPT_MAX_S = 3600      # a machine's record nobody has written for this long no longer keeps its jobs running
 MACHINE_LEASE_S = 30     # a machine that hasn't reported for this long has lost the jobs it was running for the hub
 
 
@@ -559,9 +565,12 @@ def save_machine_seen(name, seen, running):
     os.replace(tmp, path)
 
 
-def remote_alive(job, now=None):
+def remote_alive(job, now=None, kept_only=False):
     """Whether a job the hub started on another machine (job["remote"]: machine and attempt) is still running
-    there: that machine reported within MACHINE_LEASE_S and listed the attempt (or it started under 30 s ago)."""
+    there: that machine had reported within MACHINE_LEASE_S when the record was written and listed the attempt (or
+    it started under 30 s ago). A record nobody has written for MACHINE_LEASE_S says nothing: no dispatcher runs (a
+    home server reboot, a redeploy), so the job is left for the next one, which gives the machine one lease to report
+    before it takes the job back (hub_lanes.RemotePC). kept_only: only what a record that is kept says counts."""
     r = job.get("remote")
     if not isinstance(r, dict) or not r.get("attempt"):
         return False
@@ -569,11 +578,15 @@ def remote_alive(job, now=None):
     if now - (job.get("started") or 0) < 30:
         return True
     try:
-        with open(_machine_path(r.get("machine"))) as f:
+        path = _machine_path(r.get("machine"))
+        written = os.path.getmtime(path)
+        with open(path) as f:
             m = json.load(f)
     except (OSError, ValueError):
         return False
-    return now - (m.get("seen") or 0) < MACHINE_LEASE_S and r["attempt"] in (m.get("running") or [])
+    if now - written >= MACHINE_LEASE_S:       # ...for an hour at most: a machine the hub no longer knows has no one to write it
+        return not kept_only and now - written < UNKEPT_MAX_S
+    return written - (m.get("seen") or 0) < MACHINE_LEASE_S and r["attempt"] in (m.get("running") or [])
 
 
 def _settle(job):
@@ -583,11 +596,11 @@ def _settle(job):
     starting = job.get("pid") is None and now - (job.get("started") or 0) < 30
     if job.get("status") == "running" and not starting and not _alive(job.get("pid")) and not remote_alive(job):
         tries = job.get("tries", 0) + 1
-        job = update(job["id"], status="waiting" if tries < MAX_TRIES else "failed", tries=tries, pid=None,
+        job = update(job["id"], status="waiting" if tries < MAX_TRIES else "failed", tries=tries, pid=None, in_turn=False,
                      error=None if tries < MAX_TRIES else "the worker stopped without an answer",
                      **({} if tries < MAX_TRIES else {"finished": now}))
     if job.get("status") == "done" and job.get("handoff_pending") and not _alive(job.get("pid")) \
-            and not remote_alive(job):
+            and not remote_alive(job, kept_only=True):       # no dispatcher is started for a job that is done
         job = update(job["id"], handoff=plain_note(job, job.get("answer") or "", why="the worker stopped"),
                      handoff_pending=False)
     d = job.get("draft")
@@ -952,7 +965,7 @@ def _drop_unused_image_copies():
 def _policy():
     """policy.json, with the cloud models from config.json's "cloud" (they aren't in the repo)."""
     mr.refresh_config()                    # the Settings page may have changed config.json
-    p = mr.load_json(mr.POLICY)
+    p = mr.load_policy()
     c = mr.config_cloud()
     if c["models"]:
         p["cloud"] = c["models"]
@@ -964,10 +977,11 @@ def _policy():
 TASKS_YOU_CAN_NAME = tuple(mr.TASKS)      # "review" only runs with cloud_ok (match)
 
 
-def match(prompt, images, extra_chars, lab=None, policy=None, task=None, cloud_ok=False):
+def match(prompt, images, extra_chars, lab=None, policy=None, task=None, cloud_ok=False, no_box=False):
     """(task, context, why, fits) where fits is {lab_key: thinking_on} of good-enough local models, or None for
     'any loaded model' (task unclear). Raises ValueError('refused: ...') for refused tasks. A task named by the
-    caller replaces the guess (the guess never says 'chat', the one task only Lemonade's models do well)."""
+    caller replaces the guess (the guess never says 'chat', the one task only Lemonade's models do well).
+    no_box: a follow-up to a tools job, which the Ollama box never takes: its models aren't chosen from."""
     policy = policy or _policy()
     guess, ctx, why = mr.classify(prompt, images, extra_chars)
     # A task refused locally (code review) may still run in the cloud, if the sender allowed the cloud: it then
@@ -978,7 +992,10 @@ def match(prompt, images, extra_chars, lab=None, policy=None, task=None, cloud_o
             if cloud_ok and t in cloud_only and not images:
                 return t, ctx, why + "; runs only in the cloud (no local model is good enough at it)", {}
             raise ValueError("refused: " + policy["refuse_tasks"][t]
-                             + (" With cloud_ok it would go to the cloud instead." if t in cloud_only else ""))
+                             + ("" if t not in cloud_only else
+                                (" Pictures never go to the cloud, even with cloud_ok: without them it would go there instead."
+                                 if cloud_ok else " Pictures never go to the cloud: without them, and with cloud_ok, it would go there instead.")
+                                if images else " With cloud_ok it would go to the cloud instead."))
     if task and task not in TASKS_YOU_CAN_NAME:
         raise ValueError(f"task must be one of {', '.join(TASKS_YOU_CAN_NAME)}, not {task!r}")
     if task and guess in ("vision", "long") and task != guess:
@@ -997,6 +1014,8 @@ def match(prompt, images, extra_chars, lab=None, policy=None, task=None, cloud_o
         return None, ctx, why, None
     lab = lab or mr.load_lab()
     cands = mr.candidates(lab, policy, task, ctx)
+    if no_box:
+        cands = [c for c in cands if (policy["models"].get(c[0]) or {}).get("server") != "ollama"]
     if not cands:
         return task, ctx, why, {}
     best = cands[0][1][1][0]
@@ -1136,6 +1155,24 @@ def named_local(job):
     answered looked like a choice that was ignored (#262). Read from the override where the job is used, never
     by dropping its fallback: taking the name off on the dashboard brings every lane back."""
     return (job.get("override") or {}).get("where") in ("strata", "lemonade", "ollama")
+
+
+def lemonade_only(job):
+    """Nothing but a Lemonade turn can answer this job: it named a model on this PC, or it has no Strata model to fall
+    back on and may not go to the cloud. A turn that didn't reach it must not be its last chance (a turn that
+    refused the job itself still is: that job would be refused again)."""
+    return named_local(job) or not (job.get("fallback") or job.get("guessed_chat") or job.get("cloud_ok"))
+
+
+def turn_missed(job):
+    """What to note on a job after a Lemonade turn that failed. A job with no other way keeps its chance of a next turn,
+    but not for ever: every such turn stops Strata's model and loads it again, for nothing."""
+    n = (job.get("lemonade_misses") or 0) + 1
+    return {"lemonade_misses": n, **({"lemonade_skipped": True} if n >= TURN_MISSES_MAX else {})}
+
+
+def turns_used_up(job):
+    return (job.get("lemonade_misses") or 0) >= TURN_MISSES_MAX
 
 
 def named_cloud(job):
@@ -1348,6 +1385,11 @@ def _here_for(*names, ollama_on=False):
     return set_up_here(mr.live_state(timeout=2), mr.ollama_loaded(timeout=2) if ollama_on else None)
 
 
+def hold_key(rule):
+    """What a hold belongs to: the rule's id and what it says, not its counts. A changed rule is another rule."""
+    return json.dumps([rule.get("id"), rule.get("when"), rule.get("then")], sort_keys=True, default=str)
+
+
 def _cloud_possible(task, policy, qs):
     """Whether the cloud chain for this kind of job has a model that could run here: switched off counts (it can be
     switched on again), a backup that isn't installed doesn't."""
@@ -1369,15 +1411,16 @@ def _nowhere_to_run(job, provs, qs, policy, cloud):
     if cloud or provider_could_take(job, provs, qs["spare"]) or job.get("fits") or job.get("fits") is None:
         return None
     loose, here = bool(job.get("no_scores")), {}
-    own = not loose and own_ollama_now(job, policy, qs) is not None
+    groups = bool(job.get("tool_groups"))      # what its chain's tools read stays on this PC: no Ollama box, no added server
+    own = not loose and not groups and own_ollama_now(job, policy, qs) is not None
     if own and qs["spare"]:
         return None
     if loose and os.environ.get("MODEL_ROUTER_HUB", "").strip().lower() == "on":
         return None                   # the hub can't see what its machines have: the job waits for one that can take it
     if loose:
-        box = ollama_settings(policy)["enabled"]
+        box = ollama_settings(policy)["enabled"] and not groups
         here = _here_for("strata", "lemonade", *(["ollama"] if box else []), ollama_on=box)
-        here["ollama"] = here["ollama"] and not job.get("think")          # that box never takes a thinking job
+        here["ollama"] = here["ollama"] and not job.get("think") and not groups    # that box never takes either kind
         if here["gate"] or here["ollama"] and qs["spare"]:
             return None
     if provider_could_take(job, provs, True) or own or loose and here["ollama"]:
@@ -1385,6 +1428,9 @@ def _nowhere_to_run(job, provs, qs, policy, cloud):
     need = "Strata needs strata-gate, which isn't installed here; " if loose and here["strata"] else ""
     if job.get("task") == "review":
         return "reviews go only to the cloud, and no cloud model is set up (config.json \"cloud\", or the Settings page)"
+    if groups:
+        return need + ("a follow-up to a tools job runs only on this PC's Strata or Lemonade, and no model there fits it: "
+                       "shorten it, or start a new job without continue_from")
     if job.get("cloud_ok") and not job.get("images"):
         return need + "no cloud model is set up either: add a server or a cloud model on the Settings page"
     if job.get("images"):
@@ -1694,7 +1740,7 @@ def ollama_settings(policy, qs=None):
 def runnable_on_ollama(job, loaded, policy, fallback=False):
     """(model name) if the Ollama box's loaded model can run this job, else None. Never another model: asking
     Ollama for a name it hasn't loaded makes it swap, under whoever else uses the Ollama box."""
-    if not loaded or job.get("think") or job.get("tools") or job.get("helpers_off"):
+    if not loaded or job.get("think") or job.get("tools") or job.get("tool_groups") or job.get("helpers_off"):
         return None                   # helpers_off: a helper's draft failed its second look; a stronger model redoes it
     fits = job.get("fits")
     if any_model(job):
@@ -1767,7 +1813,7 @@ def ollama_load_pick(job, loaded, installed, policy):
     Only a model policy.json places on the box, that is on its disk already (never a download), and that fits the
     job. A job that named the model gets it loaded whatever is there. Any other job brings a load only while the box
     has nothing loaded: the queue doesn't push out a model someone else may be using for a job that could wait."""
-    if loaded is None or not installed or job.get("think") or job.get("tools") or job.get("helpers_off"):
+    if loaded is None or not installed or job.get("think") or job.get("tools") or job.get("tool_groups") or job.get("helpers_off"):
         return None
     fits = job.get("fits")
     if not fits or any_model(job):
@@ -2635,7 +2681,7 @@ def submit(prompt, who, think=False, yesno=False, files=(), images=(), max_token
         raise ValueError(f"task must be one of {', '.join(TASKS_YOU_CAN_NAME)}, not {task!r}")
     try:
         task, ctx, why, fits = match(prompt, len(images), extra, policy=policy, task=task or None,
-                                     cloud_ok=bool(cloud_ok) and not tools)
+                                     cloud_ok=bool(cloud_ok) and not tools, no_box=bool(groups))
     except mr.LabFileError as e:      # a damaged scores file names itself, rather than every job failing on JSON (#228)
         job.update(status="refused", finished=time.time(),
                    error=f"{e}. Ask AI Model Lab to make it again, or move the file away: then a job goes to whatever "
@@ -2665,6 +2711,8 @@ def submit(prompt, who, think=False, yesno=False, files=(), images=(), max_token
     job.update(difficulty=difficulty or level, difficulty_by="its sender" if difficulty else "guess",
                difficulty_why=None if difficulty else "; ".join(hints)[:200])
     fb, gain = strata_fallback(task, ctx, fits, policy)
+    if groups:                        # the Ollama box never takes a follow-up to a tools job
+        fb = {k: v for k, v in fb.items() if (policy["models"].get(k) or {}).get("server") != "ollama"}
     if fb and not tools:
         job.update(fallback=fb, lemonade_gain=round(gain, 2) if gain else None)
     # The sender asked for a model: the same rules as the dashboard's override, but a sender can't add cloud_ok.
@@ -3120,8 +3168,8 @@ def switch_plan(jobs, provs, states, qs, now, busy=(), pc_free=True, pc_empty=Tr
     go: load it now. busy: servers with a queue job running; pc_free: this PC's lane is free; pc_empty: nothing is
     loaded on Strata or Lemonade (a server on this PC shares their graphics card, and two never run at once)."""
     t = dict(SWITCH_DEFAULTS, **(t or {}))
-    if not qs.get("switching") or os.environ.get("MODEL_ROUTER_HUB", "").strip().lower() == "on":
-        return []
+    if not qs.get("switching") or not qs.get("spare") or os.environ.get("MODEL_ROUTER_HUB", "").strip().lower() == "on":
+        return []                  # Spare servers off: no added server takes a job, so no model is changed for one
     rec = switch_record() if rec is None else rec
     groups = {}
     for j in jobs:
@@ -3197,7 +3245,8 @@ def switch_to(pid, model, load=None, unload=None):
         raise RuntimeError(LOOK_ONLY_WHY)
     load, unload, t = load or prov.load_model, unload or prov.unload_model, SWITCH_DEFAULTS
     p = next((x for x in _providers() if x.get("id") == pid), None)
-    if not p or not p.get("switch") or not queue_settings().get("switching") or strata_maintenance():
+    qs = queue_settings()
+    if not p or not p.get("switch") or not qs.get("switching") or not qs.get("spare") or strata_maintenance():
         return False
     lock = _switch_lock(pid)
     if lock is None:
@@ -3416,10 +3465,23 @@ def ensure_dispatcher(running_too=False):
                      start_new_session=True, env=dict(os.environ))
 
 
+class _NotStarted:
+    """What _spawn gives back for a job that was no longer waiting: a run that has ended already."""
+    pid = None
+
+    def poll(self):
+        return 0
+
+
 def _spawn(job_id, where, model_id="", think=False, ran_on=None):
+    # The pass read its list a moment ago: a Lemonade turn (or a cancel) may have taken or finished the job since.
+    # Started again it would run twice, and a finished answer would be written over.
+    if load(job_id).get("status") != "waiting":
+        return _NotStarted()
     # Mark it running first, so the worker never sees it still 'waiting'.
     update(job_id, status="running", pid=None, started=time.time(), ran_on=ran_on or {"server": where, "model": model_id},
-           remote=None)         # running here: a late message from an attempt on another machine must not touch it
+           remote=None,         # running here: a late message from an attempt on another machine must not touch it
+           in_turn=False)       # ...and no longer inside a Lemonade turn that died: a cancel may stop this worker
     p = subprocess.Popen([sys.executable, "-I", os.path.realpath(__file__), "_run", job_id, where, model_id,
                           "1" if think else "0"],
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
@@ -3509,6 +3571,7 @@ def dispatch(pc=None):
     idle_since = off_since = None           # since when the PC's lanes are quiet; since when nothing is loaded on it
     sw_states, sw_read, sw_runs = {}, 0, {}     # model switching (#215): servers' own lists, when read, switches under way
     short, short_key = False, None          # Strata's loaded model short of memory (kept between loops: hysteresis)
+    hold_until = {}             # a rule asked one of these jobs to wait: id -> (not before this moment, hold_key of the rule)
     while True:
         cleanup()
         pc.tidy()
@@ -3582,7 +3645,7 @@ def dispatch(pc=None):
                         prov_busy.add(p["id"])
                     else:
                         probe.close()
-            for pid in switch_due_back(jobs, provs, sw_states, now_s, rec=sw_rec, on=bool(qs.get("switching"))):
+            for pid in switch_due_back(jobs, provs, sw_states, now_s, rec=sw_rec, on=bool(qs.get("switching") and qs.get("spare"))):   # either switched off: back as soon as nothing runs there
                 if pid not in prov_busy:
                     sw_runs[pid] = _spawn_switch("back", pid)
                     prov_busy.add(pid)
@@ -3630,14 +3693,16 @@ def dispatch(pc=None):
         rs = rules.cached(jobs_dir())
         sit = rules.situation(strata_busy=busy_local, gate_held=bool(gate_busy), waiting=len(waiting),
                               strata_idle_s=(now - idle_since) if idle_since else 0, now=now)
-        hold_until = {}                # a rule asked one of these jobs to wait: id -> not before this moment
+        # A hold is given once, so it is kept between loops: until the job is gone, or its rule is off, changed or gone.
+        holding = {hold_key(r) for r in rs if isinstance(r, dict) and r.get("on") and (r.get("then") or {}).get("hold_s")}
+        hold_until = {j["id"]: hold_until[j["id"]] for j in waiting if hold_until.get(j["id"], (0, None))[1] in holding}
         off_turn = set()               # jobs a rule keeps out of a Lemonade turn: planned into none, and never held for one
         for job in waiting if turns else ():
             kept = kept_off_lemonade(job, state, policy, qs, rs, sit, jobs, provs, nas_loaded, sw_states, cloud_room)
             if kept:
                 rules.note_hit(kept, now, job["id"])
                 off_turn.add(job["id"])
-        if qs["pc"] and not busy_local and waiting and turns and not sw_pc_held:
+        if qs["pc"] and not busy_local and waiting and turns and not sw_pc_held and not rep.get("no_gate"):
             tctx = dict(sit, server="lemonade", on_a_turn=True)
             if rules.blocked_turn(rs, tctx, now):
                 pass                   # a rule says no to the turn; the page shows which one, and how often
@@ -3656,7 +3721,7 @@ def dispatch(pc=None):
                     (bool(state.get("server") and not rep.get("no_gate")) or bool(nas_loaded) or provider_could_take(job, provs, qs["spare"])))
         taken = set(getattr(local, "jobs", None) or ())     # a hub turn holds its jobs now: not on another lane too
         for job in waiting:
-            if hold_until.get(job["id"], 0) > now:
+            if hold_until.get(job["id"], (0, None))[0] > now:
                 continue                     # a rule asked this job to wait a little longer
             if job["id"] in taken:
                 continue
@@ -3768,9 +3833,10 @@ def dispatch(pc=None):
                     here = None              # a rule keeps this job off that model or server (the Rules page)
                 if here:
                     wanted = rules.hold_rule(rs, rules.job_ctx(job, dict(sit, server=here[0])))
-                    if wanted:               # ...or wants it to wait a little before anything runs it
-                        hold_until[job["id"]] = now + int((wanted.get("then") or {}).get("hold_s") or 0)
+                    if wanted and job["id"] not in hold_until:     # ...or wants it to wait a little, once, before anything runs it
+                        hold_until[job["id"]] = (now + int((wanted.get("then") or {}).get("hold_s") or 0), hold_key(wanted))
                         rules.note_hit(wanted, now, job["id"])
+                    if hold_until.get(job["id"], (0, None))[0] > now:
                         continue
                 if here and not same_as_draft(job, here[0], here[1], now):
                     local = pc.start(job["id"], here[0], here[1], here[2])
@@ -5116,6 +5182,11 @@ def cloud_could(job):
     if not job.get("cloud_ok") or job.get("tools") or job.get("tool_groups") or job.get("images") \
             or job.get("task") == "review" or job.get("cloud_given_up") or named_local(job) or not cloud_cap(qs):
         return False
+    # What this process doesn't know (is Strata busy, is the gate held, how many wait) is left open, so a rule about it
+    # doesn't count here: it may let the job through a moment later, and the dispatcher asks it then.
+    sit = dict(rules.situation(server="cloud"), strata_busy=None, gate_held=None, waiting=None)
+    if _GIVEN is None and rules.blocks_server(rules.cached(jobs_dir()), rules.job_ctx(job, sit)):
+        return False               # a rule keeps this job off the cloud (the Rules page): the dispatcher would never send it
     return _GIVEN is not None or bool(cloud_models(job.get("task"), _policy(), qs, job))   # given: the hub knows its cloud
 
 
@@ -5456,6 +5527,8 @@ def _model_change(job, model, allow_cloud, policy, by):
             raise ValueError("code reviews never run on a local model")
         if job.get("tools") and srv != "strata":
             raise ValueError("a tools job runs on Strata only")
+        if job.get("tool_groups") and srv == "ollama":
+            raise ValueError("a follow-up to a tools job stays on this PC: choose a model on Strata or Lemonade")
         if mr.kept_from(policy["models"].get(model) or {}, job.get("task")):
             raise ValueError(f"{model} never gets {job['task']} jobs (policy.json, not_for): choose another model")
         if too_long_for(model, job, policy):
@@ -5742,7 +5815,7 @@ def lemonade_plan(jobs, state, policy, now=None, idle_for=0, last=None, batch_mi
     # fall back to Strata, gets another turn here, or it would wait for ever.
     held = lambda j: chain_pc(j, jobs) == "lemonade"
     lemon = [j for j in jobs if j.get("status") == "waiting" and j.get("fits") and not parent_hold(j) and not j.get("tools")
-             and (not j.get("lemonade_skipped") or held(j)) and chain_pc(j, jobs) != "strata"
+             and (not j.get("lemonade_skipped") or held(j)) and not turns_used_up(j) and chain_pc(j, jobs) != "strata"
              and not named_local(j)       # a named Lemonade model never takes the PC from Strata: it waits for Strata to be off
              and all(policy["models"].get(k, {}).get("server") == "lemonade" for k in j["fits"])]
     if not lemon:
@@ -5793,7 +5866,7 @@ def _plan_without_strata(jobs, policy, t, now, idle_for, last, batch_min=None):
     srv = lambda k: (policy["models"].get(k) or {}).get("server")
     held = lambda j: chain_pc(j, jobs) == "lemonade"
     lemon = [j for j in jobs if j.get("status") == "waiting" and not parent_hold(j) and not j.get("tools")
-             and (not j.get("lemonade_skipped") or held(j)) and chain_pc(j, jobs) != "strata"
+             and (not j.get("lemonade_skipped") or held(j)) and not turns_used_up(j) and chain_pc(j, jobs) != "strata"
              and any(srv(k) == "lemonade" for k in (j.get("fits") or {}))]
     if not lemon:
         return None
@@ -5856,6 +5929,7 @@ def _turn_lock(block):
 
 
 DEAD_TURN_TRIES = 3
+TURN_MISSES_MAX = 3     # failed Lemonade turns (it did not start, or did not load the model) before a job gets no more of them
 
 
 def _strata_scope(cmd):
@@ -5983,6 +6057,7 @@ def lemonade_turn(key, wait=True):
         return {"model": key, "outcome": TURN_BUSY}
     stopped = None
     spared = set()                      # jobs a rule kept out of this turn: it wasn't their turn, so nothing to mark
+    tried = set()                       # jobs this turn ran
     def on_term(*_):
         raise SystemExit("stopped by SIGTERM")         # so the finally below still puts Strata back
     signal.signal(signal.SIGTERM, on_term)
@@ -6096,9 +6171,22 @@ def lemonade_turn(key, wait=True):
     left = [] if paused else [j for j in all_jobs() if j.get("status") == "waiting" and key in (j.get("fits") or {})
                                   and j["id"] not in spared]
     rec["left"] = [j["id"] for j in left]       # maintenance only paused the rest: they keep their chance of a turn
+    failed = not stopped and str(rec.get("outcome") or "").startswith("failed")
+    # For a hub turn, see given_turn_left. A job the turn did start was no miss, also when its answer took too long.
+    rec["missed"] = [j["id"] for j in left if failed and j["id"] not in tried]
+    rec["tried"] = [j["id"] for j in left if j["id"] in tried]
     for j in left:      # these now run on Strata (or NVIDIA) instead of waiting for another turn
+        # ...but not one nothing else can answer that the turn never reached: it keeps its chance of the next. A turn
+        # that failed counts against it.
+        note = {}
+        if j["id"] in rec["missed"]:
+            note = dict(turn_missed(j), last_retry=f"the Lemonade turn {rec['outcome']}"[:300])
+        if not lemonade_only(j) or j["id"] in tried:
+            note["lemonade_skipped"] = True
+        if not note:
+            continue
         try:
-            update(j["id"], lemonade_skipped=True)
+            update(j["id"], **note)
         except (OSError, ValueError):
             pass
     rec["ended"] = time.time()

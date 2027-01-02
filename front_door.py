@@ -175,10 +175,16 @@ class Hub:
                 self.taken.pop(rid, None)
                 self.answers.pop(rid, None)
 
-    def next_item(self, timeout=POLL_S):
+    def next_item(self, timeout=POLL_S, worker=None):
+        """worker: the id the polling worker made up when it started, or None from one that sends none. A poll with
+        another id than the one that took a call means that worker was restarted: its calls are answered LOST now."""
         end = time.time() + timeout
         with self.cond:
             self.last_seen = time.time()
+            for rid, it in self.taken.items():
+                if worker and it.get("worker") and it["worker"] != worker and rid in self.open and rid not in self.answers:
+                    self.answers[rid] = _err(it["msg"].get("id"), -32000, LOST)
+                    self.cond.notify_all()
             while not self.waiting:
                 left = end - time.time()
                 if left <= 0:
@@ -186,6 +192,7 @@ class Hub:
                 self.cond.wait(timeout=left)
                 self.last_seen = time.time()
             item = self.waiting.pop(0)
+            item["worker"] = worker
             self.taken[item["rid"]] = item
             return {k: item[k] for k in ("rid", "caller", "cloud", "msg")}
 
@@ -366,7 +373,8 @@ class Handler(BaseHTTPRequestHandler):
             if not self.server.tokens.is_worker(self._bearer()):
                 self._log(None, "worker/next", 401, t0)
                 return self._send(401)
-            item = self.server.hub.next_item()
+            wid = self.headers.get("X-Worker-Id") or ""          # an older worker sends none: nothing changes for it
+            item = self.server.hub.next_item(worker=wid if 8 <= len(wid) <= 64 and wid.isalnum() else None)
             try:
                 return self._send(200, item) if item else self._send(204)
             except OSError:

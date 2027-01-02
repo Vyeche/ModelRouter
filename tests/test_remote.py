@@ -263,6 +263,56 @@ class FrontDoor(unittest.TestCase):
         self.assertEqual((got[0]["id"], got[0]["error"]["message"]), (7, fd.LOST))
         self.assertEqual((hub.taken, hub.open), ({}, set()))
 
+    def ask_in_a_thread(self, hub):
+        got = []
+        t = threading.Thread(target=lambda: got.append(hub.ask("x", False, {"jsonrpc": "2.0", "id": 7, "method": "tools/list"})),
+                             daemon=True)
+        t.start()
+        return t, got
+
+    def test_a_restarted_worker_ends_the_calls_the_old_one_took(self):
+        """The new worker polls at once, so the door still sees "a worker": the old one's call is answered as lost
+        when the new one's first poll comes, not when the call's whole time is up."""
+        hub = fd.Hub()
+        hub.last_seen = time.time()
+        t, got = self.ask_in_a_thread(hub)
+        item = hub.next_item(timeout=5, worker="a" * 16)            # the old worker takes the call
+        self.assertIsNone(hub.next_item(timeout=0.2, worker="a" * 16))     # and polls on, as it always does:
+        self.assertTrue(t.is_alive())                                     # nothing is lost by that
+        t0 = time.time()
+        self.assertIsNone(hub.next_item(timeout=0.2, worker="b" * 16))     # restarted: another id
+        t.join(timeout=5)
+        self.assertLess(time.time() - t0, 3)
+        self.assertEqual((got[0]["id"], got[0]["error"]["message"]), (7, fd.LOST))
+        hub.reply(item["rid"], {"jsonrpc": "2.0", "id": 7, "result": {}})       # a late answer is dropped
+        self.assertEqual((hub.taken, hub.open, hub.answers), ({}, set(), {}))
+
+    def test_a_worker_that_sends_no_id_works_as_before(self):
+        """The front door and the worker update at different moments: an older worker (no id), or a call taken
+        before the worker began sending one, is never ended by a poll."""
+        for first, then in ((None, None), ("a" * 16, None), (None, "b" * 16)):
+            hub = fd.Hub()
+            hub.last_seen = time.time()
+            t, got = self.ask_in_a_thread(hub)
+            item = hub.next_item(timeout=5, worker=first)
+            self.assertIsNone(hub.next_item(timeout=0.2, worker=then))
+            self.assertTrue(t.is_alive(), (first, then))
+            hub.reply(item["rid"], {"jsonrpc": "2.0", "id": 7, "result": {"ok": 1}})
+            t.join(timeout=5)
+            self.assertEqual(got, [{"jsonrpc": "2.0", "id": 7, "result": {"ok": 1}}])
+
+    def test_the_worker_says_which_start_it_is(self):
+        a, b = rw.Worker(self.base, WORKER_TOKEN), rw.Worker(self.base, WORKER_TOKEN)
+        self.assertNotEqual(a.wid, b.wid)
+        seen = []
+        real = self.srv.hub.next_item
+        with mock.patch.object(self.srv.hub, "next_item", lambda timeout=0.1, worker=None: seen.append(worker) or real(0.1, worker)):
+            a._req("GET", "/worker/next")
+            req = urllib.request.Request(self.base + "/worker/next", headers={"Authorization": "Bearer " + WORKER_TOKEN,
+                                                                              "X-Worker-Id": "not an id!"})
+            NO_PROXY.open(req, timeout=10).close()
+        self.assertEqual([w for w in seen if w != self.worker.wid], [a.wid, None])      # the class's own worker polls too
+
     def test_a_reply_cut_off_midway_doesnt_stop_the_worker(self):
         w, stop = rw.Worker("http://127.0.0.1:1", WORKER_TOKEN), threading.Event()
         def cut():

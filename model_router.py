@@ -21,6 +21,7 @@ Standard library only.
 import argparse
 import contextlib
 import json
+import math
 import os
 import re
 import shutil
@@ -39,9 +40,12 @@ def _load_config():
     """config.json as a dict; {} when it's missing or empty. A file that is there but unreadable says so on stderr
     (never stdout: the MCP server speaks JSON-RPC there), so a typo doesn't fail silently."""
     try:
-        with open(CONFIG_PATH) as f:
+        with open(CONFIG_PATH, encoding="utf-8") as f:
             text = f.read()
     except OSError:
+        return {}
+    except UnicodeDecodeError as e:     # saved in another encoding: ignored like any damaged file, so everything stays local
+        print(f"model-router: ignoring {CONFIG_PATH}: it isn't UTF-8 text ({e.reason} at byte {e.start})", file=sys.stderr)
         return {}
     if not text.strip():
         return {}
@@ -128,6 +132,35 @@ def load_json(path):
         return json.load(f)
 
 
+class PolicyFileError(ValueError):
+    """policy.json (the routing rules) is there but can't be used: damaged JSON, or a value of the wrong kind."""
+
+
+def load_policy(path=None):
+    """policy.json as a dict. A damaged one names itself and says what is wrong, instead of a bare JSON error with no
+    file name. health_ids written as one name (text, not a list) is read as that one name: as text it would be
+    compared letter by letter, and the loaded model never matched."""
+    path = path or POLICY
+    try:
+        p = load_json(path)
+    except ValueError as e:             # also a file that isn't UTF-8 text
+        with contextlib.suppress(OSError):
+            e = "it is empty" if not os.path.getsize(path) else e
+        raise PolicyFileError(f"the routing rules file isn't readable JSON: {path} ({e}). Fix it by hand, or put the "
+                              "repo's policy.json back.") from None
+    if not isinstance(p, dict) or not isinstance(p.get("models"), dict) \
+            or not all(isinstance(pm, dict) for pm in p["models"].values()):
+        raise PolicyFileError(f"the routing rules file must hold an object with \"models\", each an object: {path}")
+    for k, pm in p["models"].items():
+        ids = pm.get("health_ids")
+        if isinstance(ids, str):
+            pm["health_ids"] = [ids]
+        elif ids is not None and not (isinstance(ids, list) and all(isinstance(i, str) for i in ids)):
+            raise PolicyFileError(f"the routing rules file has a value of the wrong kind: health_ids of {k} must be a "
+                                  f"list of names, not {ids!r}, in {path}")
+    return p
+
+
 class LabFileError(ValueError):
     """AI Model Lab's scores file is there but can't be used: empty, cut short, or not a list of scored models."""
 
@@ -149,12 +182,24 @@ def load_lab():
             or not all(isinstance(r, dict) and (r.get("prefix") or r.get("id")) for r in lab["rows"]):
         raise LabFileError(f"the model scores file holds no list of scored models: {LAB}")
     for r in lab["rows"]:       # one wrong value would stop every job with a message about types, not about the file
-        bad = next((k for k in LAB_NUMBERS if r.get(k) is not None and (isinstance(r[k], bool) or not isinstance(r[k], (int, float)))),
+        bad = next((k for k in LAB_NUMBERS if r.get(k) is not None and not _lab_number(r[k])),
                    next((k for k in ("prefix", "id") if r.get(k) is not None and not isinstance(r[k], str)), None))
+        # The notes score() reads, and only what it reads of them: invalid {test: count}, slow {test: flag},
+        # setup {test: {"requests": count}}. Anything else in there is the lab's own business.
+        tests = LAB_TEST.values()
+        bad = bad or next((k for k in ("invalid", "slow", "setup") if r.get(k) and not isinstance(r[k], dict)), None) \
+            or next((k for k in ("invalid",) if any((r.get(k) or {}).get(t) and not _lab_number(r[k][t]) for t in tests)), None) \
+            or next((k for k in ("setup",) if any(v and not (isinstance(v, dict) and (not v.get("requests") or _lab_number(v["requests"])))
+                                                  for v in ((r.get(k) or {}).get(t) for t in tests))), None)
         if bad:
             raise LabFileError(f"the model scores file has a value of the wrong kind: {bad} is {r[bad]!r} for "
                                f"{r.get('id') or r.get('prefix')} in {LAB}")
     return lab
+
+
+def _lab_number(v):
+    """A count or score the router can work with: a number, and not NaN or infinity (json reads those too)."""
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
 
 
 LAB_NUMBERS = ("humaneval", "humaneval_of", "reasoning_expert", "reasoning_expert_of", "memory", "memory_of", "memory_ctx_k",
@@ -549,12 +594,26 @@ def model_profile(key, lab, policy):
     return out
 
 
-def named_advice(want, task, context, lab, policy, state, here=True):
+def named_advice(want, task, context, lab, policy, state, here=True, cloud=None):
     """For a sender about to name a model (#262): whether it can run now, what is loaded instead and how the two
     score for this kind of job, each one's measured strengths and weaknesses, and the choices. Advice only.
-    here False: what is loaded is not known in this place (the hub), so nothing is claimed about "now"."""
+    here False: what is loaded is not known in this place (the hub), so nothing is claimed about "now".
+    cloud: more cloud model names set up here (the queue's Settings page), besides config.json's."""
     pm = policy["models"].get(want)
     if not pm or pm.get("skip"):
+        # submit also takes a model on an added server and a cloud model. The lab scores neither, so say what the
+        # name is and when submit takes it, not that it is unknown.
+        if want.startswith("prov-") and "/" in want:
+            return {"model": want, "known": False, "where": "provider", "say": [
+                f"{want} names a model on an added server. The lab has no scores for it, so nothing here says how well it does this job.",
+                "submit takes it while that server is set up here, switched on and offers that model: for chat and code "
+                "jobs, never reviews, images or tools. The job then runs there and nowhere else."]}
+        c = config_cloud()
+        if want in list(cloud or ()) + [m for part in (policy.get("cloud"), policy.get("cloud_backups"), c["models"], c["backups"])
+                                        for v in (part or {}).values() if isinstance(v, list) for m in v]:
+            return {"model": want, "known": False, "where": "cloud", "say": [
+                f"{want} is a cloud model set up here. The lab has no scores for it, so nothing here says how well it does this job.",
+                "submit takes it only with cloud_ok (the prompt and files then leave this PC), and never with images or tools."]}
         known = sorted(k for k, v in policy["models"].items() if not v.get("skip"))
         return {"model": want, "known": False, "say": [f"{want} is not a model the lab has scored here. Known: " + ", ".join(known[:20]) + "."]}
     server = pm.get("server") or ("lemonade" if want.startswith("lemonade-") else "strata")
@@ -610,14 +669,14 @@ def named_advice(want, task, context, lab, policy, state, here=True):
     return res
 
 
-def advise(task, context=None, lab=None, policy=None, state=None, thinking=None, want=None, here=True):
+def advise(task, context=None, lab=None, policy=None, state=None, thinking=None, want=None, here=True, cloud=None):
     lab = lab or load_lab()
-    policy = policy or load_json(POLICY)
+    policy = policy or load_policy()
     state = state if state is not None else live_state()
     if want:
         res = advise(task, context, lab, policy, state, thinking)
         if res["advice"] != "refuse":
-            res["named"] = named_advice(str(want), task, context, lab, policy, state, here)
+            res["named"] = named_advice(str(want), task, context, lab, policy, state, here, cloud)
         return res
     res = {"task": task, "context": context, "loaded": state.get("model_id"), "loaded_server": state.get("server"),
            "busy": state.get("busy"), "advice": None, "best": None, "loaded_ok": None, "switch": None, "notes": []}
@@ -702,9 +761,9 @@ def render(res):
     if res["advice"] == "refuse":
         return f"{t}: don't use a local model. " + res["notes"][0]
     if res["advice"] == "none":
-        return f"{t}: " + res["notes"][0]
+        return "\n".join([f"{t}: " + res["notes"][0]] + render_named(res.get("named")))
     if res["advice"] in ("think", "no-think"):
-        return f"{t}: stay on {res['loaded']}. " + res["notes"][0]
+        return "\n".join([f"{t}: stay on {res['loaded']}. " + res["notes"][0]] + render_named(res.get("named")))
     b = res["best"]
     out.append(f"Task {t}. Loaded: {loaded}" + (f" ({res['loaded_server']})" if res["loaded_server"] else "") +
                (", busy" if res["busy"] else ""))
@@ -747,53 +806,133 @@ def render_named(n):
 
 # ---------- automatic task guess (no model involved) ----------
 
-_REVIEW = re.compile(r"\b(code review|review (this|the|my)\b|reviews? of (this|the|my|your)\b|security review|"
+_REVIEW = re.compile(r"\b(code[- ]review|review[ \t]+(this|the|my|these|those|our|that)\b|reviews? of (this|the|my|your)\b|"
+                     r"review of (these|those|our)\b|security review|"
                      r"look for bugs)", re.I)
 # "Review the wording of these labels" is not a code review. Only when what is reviewed is plainly prose and no code
-# word is anywhere in the prompt; anything unsure stays a review (reviews never run on a local model).
-_REVIEW_SURE = re.compile(r"\b(code review|security review|look for bugs)", re.I)
-_REVIEW_PROSE = re.compile(r"\breview (this|the|my) (\w+ ){0,2}(wording|text|copy|labels?|grammar|spelling|tone|"
-                           r"e-?mail|letter|essay|draft|post|announcement|sentences?|paragraphs?|translation)"
+# word is anywhere in the prompt; anything unsure stays a review (reviews never run on a local model). So the kinds of
+# writing are named here, the less sure ones only with what to look for ("this report for typos"). A thing that is not
+# named ("this Dockerfile for clarity"), or that may be code as well ("this statement", "this page"), is a review.
+_REVIEW_SURE = re.compile(r"\b(code[- ]review|security review|look for bugs)", re.I)
+_REVIEW_PROSE = re.compile(r"\breview[ \t]+(this|the|my|these|those|our|that) ((?!for )\w+ ){0,2}(wording|text|copy|labels?|grammar|spelling|tone|"
+                           r"e-?mail|letter|essay|draft|post|announcement|sentences?|paragraphs?|translation|proposal|article|story|"
+                           r"poem|speech|chapter|resume|cv|newsletter|manuscript|"
+                           r"(plans?|reports?|summary|memo|books?|novel|blog|minutes|agenda|invitation|bio|thesis|paper|journal|brochure|"
+                           r"flyer|leaflet|slides|recipe|lyrics|dialogue|caption|slogan|headline|writing) "
+                           r"for (its |the )?(grammar|spelling|typos|tone|wording|clarity))"
                            r"(?=\s*(?:$|[.,:;!?]|(?:of|for|in|on|and|to|below|above|here)\b))", re.I)
 # ...and none of these is in the prompt either: "review the wording of this module" may be about code
 _MAYBE_CODE = re.compile(r"\b(files?|modules?|class(es)?|methods?|config\w*|sql|quer(y|ies)|html|css|js|json|yaml|"
-                         r"schema|api|endpoint|librar(y|ies)|repo\w*|branch|changes?|merge|tests?|build|pipeline|"
+                         r"schema|api|endpoint|librar(y|ies)|repos?|repositor(y|ies)|branch|changes?|merge|tests?|build|pipeline|"
                          r"workflow|migration|template|constructor|handler|parser|server|database|implementation|program|"
-                         r"snippet|source|algorithm|java\w*|golang|kotlin|swift|php|ruby|shell)\b|c\+\+|[{};]|\(\)|==|=>", re.I)
+                         r"snippet|source|algorithm|bugs|vulnerabilit\w+|(docker|make|jenkins|gem|proc|vagrant)files?|terraform|ansible|"
+                         r"kubernetes|systemd|nginx|cron(tab|job)?s?|back-?end|front-?end|firmware|deployment|java\w*|golang|kotlin|swift|php|ruby|shell)\b|c\+\+|[{};]|\(\)|(?<!=)==(?!=)|=>", re.I)
 # "audit" and "find bugs" alone also fit non-code work ("audit the backup snapshots"): review only with code nearby
 _REVIEW_WEAK = re.compile(r"\b(audit|find (the |any )?bugs?)\b", re.I)
-_CODE_NEAR = re.compile(r"\b(diff|patch|pull request|PR|commit|code|codebase)\b", re.I)
+_CODE_NEAR = re.compile(r"\b(diffs?|patch(es)?|pull requests?|PRs?|commits?|code|codebase)\b", re.I)
+# Bare asks: "Review it", "Please review:", "Give this pull request a thorough review", "Do a careful review". They fit
+# an essay as well, so they count only with code or a code word in the prompt. "A review score", "a review endpoint" and
+# "a field called review: str" are things to build, not asks.
+_REVIEW_BARE = re.compile(r"\breview[ \t]+(it|them)\b|(?:^|[\n.!?,]\s{0,5}|\b(?:please|kindly|to|you|and|then|now)\s{1,5})review\s*:|"
+                          r"(?:^|[\n.!?:;,]\s{0,5})(?:(?:please|now|then|can you|could you)\s{1,5})?review[ \t]+"
+                          r"(?:PRs?|pull requests?|commits?|[\w/.-]{1,200}\.\w{1,4})\b|"
+                          r"\b(give\b[^.!?\n]{0,60}?|(do|perform|conduct|need|want|run|make|write|get|have|like) )\ban? (\w+ ){0,2}review\b"
+                          r"(?=\s*(?:$|[.,:;!?]|(?:of|on|for|please|and|before)\b))", re.I)
 # A job that asks for writing ("Write a PR description...", "Draft release notes...") may mention reviews as
 # content ("code reviews stay off local models"). Its review words count only when one asks for a review: "review
-# this/the/my", "look for bugs", "do a code review". "Write a code review" is not a writing ask: the lookahead keeps it.
+# this/the/my", "look for bugs", "do a code review". "Write a code review" is not a writing ask: the lookahead keeps it,
+# also with "up" and a few describing words ("Write up a very thorough code review of"), but not past a word such as
+# "about" or "to" ("Write a guide to code reviews" is writing).
 _WRITE_ASK = re.compile(r"^\W*(?:please\s+)?(?:write|draft|compose|summari[sz]e|rewrite|reword|translate|outline)\b"
-                        r"(?!\s+(?:me\s+)?(?:(?:a|an|the|my|this|your)\s+)?(?:\w+\s+)?(?:code\s+|security\s+)?"
+                        r"(?!\s+(?:up\s+)?(?:me\s+)?(?:(?:a|an|the|my|this|your)\s+)?"
+                        r"(?:(?!(?:about|on|for|of|to|in|from|with|that|how|why|when|where|which|and|or|then)\b)\w+,?\s+){0,3}(?:code\s+|security\s+)?"
                         r"(?:reviews?|audit)\b)", re.I)
-_REVIEW_ASK = re.compile(r"\breview (this|the|my|it|these|those)\b|\breviews? of (this|the|my|your)\b|\blook for bugs|\bfind (the |any )?bugs?\b|\baudit\b|"
+_REVIEW_ASK = re.compile(r"\breview[ \t]+(this|the|my|it|them|these|those|our|that)\b|\breview\s*:|\breviews? of (this|the|my|your)\b|"
+                         r"\breview of (these|those|our)\b|\blook for bugs|\bfind (the |any )?bugs?\b|\baudit\b|"
                          r"\b(do|run|perform|give|make|write)( me)? (a |an |the )?(\w+ )?(code |security )?review\b", re.I)
 _REASON = re.compile(r"\b(prove|proof|derive|derivation|probability|theorem|equation|explain why|why does|why is|"
                      r"logic puzzle|step by step|calculate|solve for)\b", re.I)
-_CODE = re.compile(r"```|\b(refactor|stack ?trace|traceback|compile|implement|function|regex|unit tests?|"
-                   r"script|bug|exception|python|typescript|rust|bash)\b", re.I)
+_CODE = re.compile(r"```|\b(refactor|stack ?trace|traceback|compile|implement|functions?|regex|unit tests?|"
+                   r"scripts?|bugs?|exception|python|typescript|rust|bash)\b", re.I)
+# Code that holds none of those words. It only helps to tell a review of code from one of writing. Kept narrow: "let",
+# "import" or a bare "(" also start lines of ordinary text. "<bob@example.com>" and "=====" are not code.
+_COLUMN = r"[\w.]{1,80}(?:\([\w.*, ]{0,80}\))?(?:\s{1,20}as\s{1,20}\w{1,80})?"
+_SQL = (r"\b(?i:select\s{1,20}(?:distinct\s{1,20})?(?:\*|" + _COLUMN + r"(?:\s{0,20},\s{0,20}" + _COLUMN + r"){0,40})\s{1,20}from\s{1,20}"
+        # "please select one from the list" is not SQL
+        r"(?!(?:the|an?|this|that|these|those|my|our|your|his|her|its|their|each|any|all|both|among|within)\b)[\w.\"`\[]|"
+        r"insert into [\w.]{1,80}\s{0,20}(?:\(|values\b|select\b)|delete from [\w.]{1,80}\s{1,20}where\b|"
+        r"update [\w.]{1,80}\s{1,20}set\s{1,20}[\w.]{1,80}\s{0,5}=|(?:create|alter|drop) (?:table|index|view)\b)")
+_CODE_SHAPE = re.compile(_SQL + r"|\bSELECT\b.{1,200}\bFROM\b|\bSELECT .{1,200}\nFROM |#!/|\bdef \w+\(|\s::\s|\| ?(?:grep|awk|sed|xargs|sort|wc)\b|"
+                         # settings, container and build files
+                         r"^(?:apiVersion|services): ?|^FROM [\w./:-]{1,100}$|^RUN \w|^[\w.-]{1,80}=\S|^[\w.-]{1,80}:[^\n]{0,200}\n\t[\w@$]|"
+                         # a [heading] only with a setting under it ("[Chorus]" is a song): "key =", "key:", or one name
+                         # such as "skip-networking" or "web1.example.com"
+                         r"^\[[\w.-]{1,80}\][ \t]*\n(?:[#;][^\n]{0,200}\n|\n){0,5}[ \t]*(?:[\w.-]{1,80}[ \t]{0,20}[=:]|"
+                         r"(?=[\w.-]{0,80}(?:\w[-_.]\w|\d))[\w.-]{1,80}[ \t]*$)|"
+                         r"^[ \t]*(?:[\w.]{1,80}\([^()\n]{0,100}\)[ \t]*$|[\w.]{1,80} = \S|for \w+ in range\(|def \w+\(|class \w+[(:]|from [\w.]+ import |#include|@@ |diff --git )|[{}]|;[ \t]*$|\w\(\)|"
+                         r"(?<!=)==(?!=)|=>|</?\w{1,40}[^<>\n@:]{0,200}>|"
+                         r"\b(?:INSERT INTO|DELETE FROM|CREATE TABLE)\b|"
+                         r"\w\.(?:py|js|ts|tsx|jsx|go|rs|java|kt|c|h|cc|cpp|cs|rb|php|sh|sql|ya?ml|json|toml|html|css)\b", re.M)
 LONG_TOKENS = 64000
+
+
+ASK_CHARS = 6000             # in a very long prompt, loose review words count only in its first two thirds of this and its last third
+# A plain order to review, at the start of a line or sentence. It counts anywhere, also in the middle of a very long
+# prompt; "we finished the review of the budget" in a pasted text is not one.
+_REVIEW_ORDER = re.compile(r"(?:^|[.!?:;]\s)[^\w\n]*(?:(?:now|then|next|and|also|please|kindly|your task is to|your job is to|i want you to|"
+                           r"i need you to|i'd like you to|(?:can|could|would|will) you),?\s+){0,4}"
+                           r"(?:(?:\w+ly[ \t]+)?review[ \t]+(?:this|the|my|it|them|these|those|our|that)\b|look for bugs|"
+                           r"(?:audit|find (?:the |any |all )?bugs? in|(?:do|give me) a (?:\w+ ){0,2}review of) (?:this|the|my|these|those|our|that) "
+                           r"(?:\w+ ){0,2}(?:diffs?|patch(?:es)?|code|codebase|pull requests?|PRs?|commits?|modules?|functions?|scripts?|files?)\b|"
+                           r"(?:code|security) review (?:this|the|my|these|our)\b|"
+                           r"(?:do|run|perform|conduct|give(?: me)?|make|write)\s+(?:me\s+)?(?:a|an|the)\s+(?:\w+\s+){0,2}(?:code|security) review\b)",
+                           re.I | re.M)
+
+_SIGN_RUN = re.compile(r"[^\w\n]{41,}")      # a long row of signs or spaces: a divider, a table, padding
+
+
+def _review_ordered(p, codey, writing=False):
+    """Whether a very long prompt holds a plain order to review code anywhere: any order when there is code in the prompt,
+    else one with a code word in its line ("Review the budget with finance" in the minutes of a meeting is none).
+    writing: the job itself asks for writing ("Summarise this"), so the code word is needed there too."""
+    # _REVIEW_ORDER reads a row of signs again from every full stop in it, so a long row with full stops is filled up
+    # first, as one word that ends a sentence. The length stays the same: the line is then read from the real text.
+    filled = _SIGN_RUN.sub(lambda m: m.group(0)[0] + "x" * (len(m.group(0)) - 3) + ". "
+                           if re.search(r"[.!?:;]\s", m.group(0)) else m.group(0), p)
+    for m in _REVIEW_ORDER.finditer(filled):
+        end = p.find("\n", m.end(), m.end() + 300)
+        line = p[m.start() + (m.group(0)[0] in ".!?:;"):end if end >= 0 else m.end() + 300]
+        if (codey and not writing) or _REVIEW_SURE.search(m.group(0)) or _MAYBE_CODE.search(line) or _CODE.search(line) \
+                or _CODE_NEAR.search(line):
+            return True
+    return False
 
 
 def classify(prompt, images=0, extra_chars=0):
     """Guess the task from the prompt with plain rules: (task, context_tokens, why), or (None, ..) if unclear.
-    Order matters: images, then size, then review, reasoning, code. Short chat is never guessed (speed-only
-    advice would nag on every question)."""
+    Order matters: review, then images, then size, reasoning, code. A review is one whatever its size, and with
+    pictures when it is plainly about code: as "long" or "vision" it would go to a local model, and reviews never do.
+    Short chat is never guessed (speed-only advice would nag on every question)."""
     tokens = (len(prompt or "") + extra_chars) // 4
+    p = prompt or ""
+    codey = _CODE.search(p) or _CODE_NEAR.search(p) or _CODE_SHAPE.search(p)
+    # In a very long pasted text the words "review of the ..." somewhere in the middle of a changelog or an article don't
+    # make the job a review; a plain order to review does, wherever it is. Shorter prompts are read whole.
+    q = p if len(p) < LONG_TOKENS * 4 else p[:ASK_CHARS * 2 // 3] + "\n" + p[-ASK_CHARS // 3:]
+    prose = _REVIEW_PROSE.search(q) and not codey and not _MAYBE_CODE.search(q) and not _REVIEW_SURE.search(q) \
+        and len(_REVIEW.findall(q)) == len(_REVIEW_PROSE.findall(q))       # every "review the ..." is about prose
+    about_reviews = _WRITE_ASK.match(q) and not _REVIEW_ASK.search(q)   # writing that only mentions reviews
+    review = (not about_reviews and ((_REVIEW.search(q) and not prose)
+                                     or ((_REVIEW_WEAK.search(q) or _REVIEW_BARE.search(q)) and codey))) \
+        or (q is not p and _review_ordered(p, codey, writing=bool(about_reviews)))
+    # With a picture, "review this" is most often about the picture ("Review this screenshot"): a review only when
+    # code is plainly meant.
+    if review and (not images or codey or _REVIEW_SURE.search(q)):
+        return "review", tokens or None, "asks for a review"
     if images:
         return "vision", tokens or None, f"{images} image(s) attached"
     if tokens >= LONG_TOKENS:
         return "long", tokens, f"about {tokens // 1000}K tokens of input"
-    p = prompt or ""
-    codey = _CODE.search(p) or _CODE_NEAR.search(p)
-    prose = _REVIEW_PROSE.search(p) and not codey and not _MAYBE_CODE.search(p) and not _REVIEW_SURE.search(p) \
-        and len(_REVIEW.findall(p)) == len(_REVIEW_PROSE.findall(p))       # every "review the ..." is about prose
-    about_reviews = _WRITE_ASK.match(p) and not _REVIEW_ASK.search(p)   # writing that only mentions reviews
-    if not about_reviews and ((_REVIEW.search(p) and not prose) or (_REVIEW_WEAK.search(p) and codey)):
-        return "review", tokens or None, "asks for a review"
     if _REASON.search(prompt or ""):
         return "reasoning", tokens or None, "looks like reasoning or maths"
     if _CODE.search(prompt or ""):
@@ -1698,6 +1837,14 @@ def nudge_output(event, agent="claude", now=None, state_dir=None, every=None):
 
 
 def main(argv=None):
+    try:
+        return _main(argv)
+    except PolicyFileError as e:        # one line that names the file, not a traceback about JSON
+        print(f"model-router: {e}", file=sys.stderr)
+        return 1
+
+
+def _main(argv=None):
     argv = sys.argv[1:] if argv is None else list(argv)
     if argv[:1] == ["batch"]:
         sys.path.insert(0, HERE)      # python3 -I leaves the script's folder off the path
@@ -1759,21 +1906,21 @@ def main(argv=None):
 
     if a.cmd == "status":
         st = live_state()
-        st["lab_key"] = loaded_key(st["model_id"], load_json(POLICY))
+        st["lab_key"] = loaded_key(st["model_id"], load_policy())
         st.update(version=VERSION, build=BUILD)
         print(json.dumps(st) if a.json else
               f"{st['model_id'] or 'nothing loaded'} ({st['server'] or '-'}), lab key {st['lab_key'] or '-'}; "
               f"busy {st['busy']}; {st['detail']}; {VERSION_TEXT}")
         if not a.json:
             try:
-                missing = unplaced_text(unplaced(load_lab(), load_json(POLICY)))
+                missing = unplaced_text(unplaced(load_lab(), load_policy()))
             except ValueError as e:         # a damaged scores file: say so, status itself still answers
                 missing = str(e)
             if missing:
                 print(missing)
         return 0
     if a.cmd == "table":
-        lab, policy = load_lab(), load_json(POLICY)
+        lab, policy = load_lab(), load_policy()
         for task in TASKS:
             if task in policy.get("refuse_tasks", {}):
                 print(f"{task:9} refused: {policy['refuse_tasks'][task]}")

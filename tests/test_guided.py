@@ -1,7 +1,10 @@
 """Unit tests for guided_run.py: the checks, the no-code rule, the levels and the reviewer order. No model, no
 Strata, no Ollama box, no cloud: the reviewers are replaced by stand-ins.
-    python3 -I -m unittest tests.test_guided
+    python3 -I -m unittest discover -s tests -p test_guided.py
 """
+import contextlib
+import io
+import json
 import os
 import shutil
 import subprocess
@@ -9,11 +12,13 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 os.environ["MODEL_ROUTER_CONFIG"] = os.devnull  # never read this machine's config.json
 os.environ["MODEL_ROUTER_BATCH_DIR"] = tempfile.mkdtemp(prefix="mr-test-queue-")  # never the real queue or its settings
 os.environ["MODEL_ROUTER_SECOND_LOOK"] = "off"   # never ask the real Strata for a second look
+os.environ["MODEL_ROUTER_OLLAMA"] = "off"        # never the real Ollama box
 sys.path.insert(0, ROOT)
 import guided_run as g  # noqa: E402
 
@@ -151,6 +156,90 @@ class Guided(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "cloud-approved"):
             g.run(task, os.path.join(self.dir, "w"), "x", privacy="cloud-ok", model="strata/x", dry=True)
         self.assertFalse(os.path.exists(os.path.join(self.dir, "w", "_guided")))
+
+    def test_a_build_that_hangs_fails_its_checks(self):
+        self.write("project.godot", '[application]\nrun/main_scene="res://scenes/Main.tscn"\n')
+        self.write("scenes/Main.tscn", '[gd_scene format=3]\n[node name="Main" type="Node2D"]\n')
+        self.write("index.html", "<script>while(true){}</script>")
+
+        def hang(cmd, **k):
+            raise subprocess.TimeoutExpired(cmd, k.get("timeout"), output=b"Godot Engine v4\n", stderr=b"SCRIPT ERROR: boom\n")
+        with mock.patch.object(g.subprocess, "run", hang), mock.patch.object(g.shutil, "which", lambda n: "/usr/bin/" + n):
+            c = g.godot_check(self.dir)
+            w = g.web_check(self.dir)
+        self.assertIs(c["ok"], False)
+        self.assertIn("the headless run did not quit within 180 s", c["errors"])
+        self.assertIn("SCRIPT ERROR: boom", c["errors"])            # what it printed before it hung is kept
+        self.assertEqual(c["error_count"], 2)
+        self.assertIs(w["ok"], False)
+        self.assertEqual((w["errors"], w["error_count"]), (["the browser did not finish within 90 s"], 1))
+
+    def test_checks_that_could_not_run_are_not_checks_that_did_not_improve(self):
+        task = os.path.join(self.dir, "plain_x.md")
+        open(task, "w").write("Build.")
+        with mock.patch.object(g.shutil, "which", lambda n: None):
+            self.write("index.html", "<p>hi</p>")
+            unchecked = g.web_check(self.dir)
+        self.assertEqual((unchecked["ok"], unchecked["error_count"]), (None, 0))       # no browser here: not checked
+        note = {"note": "n", "by": "stand-in", "seconds": 0, "prompt_tokens": 0, "next_fix": "", "confidence": "",
+                "skipped": [], "code": []}
+        for c, said in ((unchecked, False), ({"ok": False, "error_count": 2, "errors": ["a", "b"], "summary": "s"}, True)):
+            run_checks = lambda t, f, before=None: (dict(c, kind="web", files=[], changed=[]), {})
+            with mock.patch.object(g, "run_checks", run_checks), mock.patch.object(g, "review", lambda *a, **k: dict(note)):
+                s = g.run(task, os.path.join(self.dir, "w" + str(said)), "x", model="strata/x", dry=True)
+            why = [w for seg in s["segments"] for w in seg.get("tighten", [])]
+            self.assertEqual(any("did not improve" in w for w in why), said, why)
+
+    def test_a_blank_cloud_approval_is_no_approval(self):
+        task = os.path.join(self.dir, "plain_x.md")
+        open(task, "w").write("Build a page.")
+        self.write("index.html", "<p>hi</p>")
+        sent = []
+        c = {"ok": True, "error_count": 0, "errors": [], "summary": "s", "kind": "web", "files": ["index.html"], "changed": []}
+        with mock.patch.object(g, "run_checks", lambda *a, **k: (dict(c), {})), \
+                mock.patch.object(g, "ask_cloud", lambda msgs, **k: (sent.append(msgs) or "WORKS: x", {})), \
+                contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaisesRegex(SystemExit, "cloud-approved"):
+                g.main(["review", task, self.dir, "--only", "cloud", "--cloud-approved", "  "])
+            with self.assertRaisesRegex(SystemExit, "cloud-approved"):
+                g.main(["review", task, self.dir, "--privacy", "cloud-ok", "--cloud-approved", ""])
+            g.ORDERS["_only"] = ("cloud",)
+            self.addCleanup(g.ORDERS.pop, "_only", None)
+            with self.assertRaisesRegex(RuntimeError, "no cloud approval"):      # nor for a caller of review() itself
+                g.review(task, self.dir, c, "_only", cloud_approved=" \t")
+        self.assertEqual(sent, [])
+
+    def test_the_ollama_reviewer_keeps_the_queues_rules_for_the_box(self):
+        import batch_queue as bq
+        posts = []
+
+        class Answer:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                pass
+
+            def read(self, *a):
+                return json.dumps({"choices": [{"message": {"content": "WORKS: x"}}]}).encode()
+
+        def urlopen(req, timeout=None):
+            posts.append(req.full_url)
+            return Answer()
+        msgs = [{"role": "system", "content": "s"}, {"role": "user", "content": "u"}]
+        on = {"url": "http://192.168.1.50:11434", "enabled": True, "paused": False, "off": False}
+        with mock.patch.object(g.mr, "ollama_loaded", lambda *a, **k: [g.REVIEWER]), \
+                mock.patch.object(g.urllib.request, "urlopen", urlopen):
+            for change, why in (({"paused": True}, "paused"), ({"off": True}, "Spare servers"), ({"enabled": False}, "not in use")):
+                with mock.patch.object(bq, "ollama_settings", lambda *a, **k: dict(on, **change)):
+                    with self.assertRaisesRegex(RuntimeError, why):
+                        g.ask_nas(msgs)
+            with self.assertRaisesRegex(RuntimeError, "not in use"):     # the real settings: the tests' own off switch
+                g.ask_nas(msgs)
+            self.assertEqual(posts, [])
+            with mock.patch.object(bq, "ollama_settings", lambda *a, **k: dict(on)):
+                self.assertEqual(g.ask_nas(msgs)[0], "WORKS: x")
+        self.assertEqual(len(posts), 1)
 
     def test_builder_must_be_local(self):
         task = os.path.join(self.dir, "godot_x.md")

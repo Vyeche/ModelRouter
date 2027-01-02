@@ -279,8 +279,80 @@ class HubLanes(unittest.TestCase):
         pc.link._report = lambda: {"running": [a]}
         pc.report(True)                                                    # records the machine's report on disk
         self.assertEqual(self.bq._settle(self.bq.load(jid))["status"], "running")   # any process, e.g. the dashboard
+        self.unkept_record([a], age=45)                                     # the dispatcher went away 20 s ago, 25 s
+        os.utime(self.bq._machine_path(MACHINE), (time.time() - 20,) * 2)   # after the machine's last report: not
+        self.assertEqual(self.bq._settle(self.bq.load(jid))["status"], "running")   # lost, it was there when last seen
         self.bq.save_machine_seen(MACHINE, time.time() - 120, [a])          # gone quiet
         self.assertEqual(self.bq._settle(self.bq.load(jid))["status"], "waiting")
+
+    def unkept_record(self, attempts, age=60):
+        """The hub's dispatcher has been away for `age` seconds: its record of the machine is as it left it."""
+        old = time.time() - age
+        self.bq.save_machine_seen(MACHINE, old, attempts)
+        os.utime(self.bq._machine_path(MACHINE), (old, old))
+
+    def dispatcher_was_away(self, listed):
+        bq = self.bq
+        pc, jid, a = self.started()
+        bq.update(jid, started=time.time() - 90)
+        self.unkept_record([a] if listed else [])
+        self.assertEqual(bq._settle(bq.load(jid))["status"], "running")      # the dashboard, or a chat's queue
+        pc.link._report = lambda: {"running": [a]}                           # the machine is there, and says so
+        fresh = hl.RemotePC(MACHINE, pc.link)                                # the new dispatcher, in its own order
+        bq.cleanup()
+        fresh.tidy()
+        fresh.report(True)
+        j = bq.load(jid)
+        self.assertEqual((j["status"], j.get("tries", 0)), ("running", 0))
+        self.assertEqual(fresh.receive({"attempt": a, "msg": {"update": {"id": jid, "status": "done", "answer": "ok"}}}),
+                         "applied")
+        self.assertEqual(bq.load(jid)["answer"], "ok")
+
+    def test_a_job_isnt_given_up_while_nobody_keeps_the_machines_record(self):
+        """The hub's dispatcher was away for a minute (a home server reboot, a redeploy) while the machine ran the job: a
+        look at the queue, or the new dispatcher's own first tidy-up, leaves the job alone, and its answer lands."""
+        self.dispatcher_was_away(listed=True)
+
+    def test_a_record_nobody_wrote_for_an_hour_keeps_no_job_running(self):
+        """A machine taken off the hub has no one to write its record: its job must not read "running" for ever."""
+        bq = self.bq
+        pc, jid, a = self.started()
+        bq.update(jid, started=time.time() - 2 * 3600)
+        bq.save_machine_seen(MACHINE, time.time() - 2 * 3600, [a])
+        old = time.time() - bq.UNKEPT_MAX_S - 60
+        os.utime(bq._machine_path(MACHINE), (old, old))
+        self.assertEqual(bq._settle(bq.load(jid))["status"], "waiting")
+
+    def test_nor_a_job_started_just_before_the_dispatcher_went_away(self):
+        self.dispatcher_was_away(listed=False)       # the record never got to list it
+
+    def test_a_machine_gone_for_good_still_loses_its_job_once_a_dispatcher_runs(self):
+        """The other way round: the machine went away for good while no dispatcher ran. The job waits for a
+        dispatcher, comes back when the new one's first lease is over, and can still expire."""
+        bq = self.bq
+        pc, jid, a = self.started()
+        bq.update(jid, started=time.time() - 90)
+        self.unkept_record([a])
+        fresh = hl.RemotePC(MACHINE, Link())                   # the new dispatcher: no report from the machine
+        fresh.report(True)                                     # its first pass writes the record again
+        self.assertEqual(bq._settle(bq.load(jid))["status"], "running")          # not lost within its first lease,
+        self.assertEqual(bq.load(jid).get("tries", 0), 0)                        # in any process
+        fresh.born -= 31
+        fresh.report(True)
+        j = bq.load(jid)
+        self.assertEqual((j["status"], j["tries"], j["remote"]), ("waiting", 1, None))
+        self.assertIn("stopped reporting", j["last_retry"])
+        self.assertFalse(bq.remote_alive(dict(j, remote={"machine": MACHINE, "attempt": a})))   # the record says so too
+        bq.update(jid, created=time.time() - bq.MAX_WAIT_S - 1)
+        self.assertEqual(bq._settle(bq.load(jid))["status"], "expired")
+
+    def test_a_finished_job_gets_its_plain_note_though_nobody_keeps_the_record(self):
+        """No dispatcher is started for a job that is done, so its note can't wait for one."""
+        pc, jid, a = self.started()
+        self.bq.update(jid, started=time.time() - 90, status="done", answer="ok", handoff_pending=True)
+        self.unkept_record([a])
+        j = self.bq._settle(self.bq.load(jid))
+        self.assertEqual((j["handoff_pending"], bool(j["handoff"])), (False, True))
 
     # ------------------------------------------------------------------ cancel
 
@@ -626,11 +698,14 @@ class TheMachineEnd(unittest.TestCase):
                 mock.patch.object(self.mr, "live_state", lambda timeout=3: {"server": "strata", "model_id": "m"}), \
                 mock.patch.object(self.bq, "mem_pressure", lambda: (1.0, 2.0)):
             self.settings(cloud_parallel=3, local_only=False)
-            r = rw.machine_report(runner)
-            self.assertEqual((r["turns"], r["cloud_free"], r["running"], r["state"]["model_id"], r["mem"]),
-                             (False, 3, [], "m", [1.0, 2.0]))          # MR_HUB_LANES isn't on: no turn
+            r = rw.machine_report(runner)                              # MR_HUB_LANES isn't on: it offers nothing,
+            self.assertEqual((r["turns"], r["cloud_free"], r["running"], r["state"], r["rest"], r["servers"]),
+                             (False, 0, [], {}, "hub lanes off", []))  # and says why (it would refuse every job)
+            self.assertEqual(hl._clean_report(r)["rest"], "hub lanes off")       # the hub keeps the word for its page
             with mock.patch.dict(os.environ, {"MR_HUB_LANES": "on"}):
-                self.assertTrue(rw.machine_report(runner)["turns"])
+                r = rw.machine_report(runner)
+                self.assertEqual((r["turns"], r["cloud_free"], r["running"], r["state"]["model_id"], r["rest"], r["mem"]),
+                                 (True, 3, [], "m", "", [1.0, 2.0]))
                 with open(self.bq._marker_path(), "w") as f:
                     f.write("{}")                           # a turn here hasn't put Strata back yet
                 self.assertFalse(rw.machine_report(runner)["turns"])
@@ -641,11 +716,13 @@ class TheMachineEnd(unittest.TestCase):
                 finally:
                     held.close()
             json.dumps(r)                                          # plain data
-            self.settings(local_only=True)
-            self.assertEqual(rw.machine_report(runner)["cloud_free"], 0)
-            self.settings(pc=False)                         # this PC's lane off on its own dashboard: no model offered
-            self.assertEqual(rw.machine_report(runner)["state"], {})
-            self.settings(pc=True)
+            with mock.patch.dict(os.environ, {"MR_HUB_LANES": "on"}):
+                self.settings(local_only=True)
+                self.assertEqual(rw.machine_report(runner)["cloud_free"], 0)
+                self.settings(pc=False)                     # this PC's lane off on its own dashboard: no model offered
+                r = rw.machine_report(runner)
+                self.assertEqual((r["state"], r["rest"]), ({}, "lane off"))
+                self.settings(pc=True)
             self.bq.set_strata_maintenance(True, "tester", "benchmark")      # Strata in maintenance (#206): the same
             try:
                 with mock.patch.dict(os.environ, {"MR_HUB_LANES": "on"}):
@@ -693,6 +770,31 @@ class TheMachineEnd(unittest.TestCase):
         self.assertTrue(all(ends.get(a, 0) < 0 for a in (a1, a2, turn)), ends)
         self.assertFalse(any((m.get("msg") or {}).get("x") for m in got))   # nothing for an attempt not in the turn
         self.assertEqual(runner.running(), [])
+
+    def test_a_cancel_never_reaches_a_turn_before_its_jobs_do(self):
+        """A turn and a cancel for one of its jobs arrive together (one reply from the hub): the turn's first line
+        is still its jobs, and the cancel follows."""
+        got = []
+        runner = rw.HubRunner(got.append, turn_argv=self.fake_turn())
+        a1, a2, turn = "1" * 16, "2" * 16, "t" * 16
+        real = runner._relay_turn
+
+        def slow(*a):
+            time.sleep(0.5)                 # as a payload of a few MB is: the cancel comes while it is on its way
+            real(*a)
+        runner._relay_turn = slow
+        with mock.patch.dict(os.environ, {"MR_HUB_LANES": "on"}), mock.patch.object(rw, "turn_refusal", lambda: None):
+            runner.handle({"kind": "turn", "attempt": turn, "payload": {
+                "model": "k", "attempts": {"a" * 12: a1, "b" * 12: a2}, "jobs": [], "settings": {}}})
+            runner.handle({"kind": "cancel", "attempt": a2})
+        t = time.time() + 20
+        while time.time() < t and not any("seen" in (m.get("msg") or {}) for m in got) \
+                and not any("end" in m for m in got):
+            time.sleep(0.05)
+        said = [m["msg"] for m in got if "msg" in m]
+        runner.cancel(turn)
+        self.wait_end(got, turn)
+        self.assertEqual(said, [{"got": ["a" * 12, "b" * 12]}, {"seen": {"cancel": "b" * 12}}])
 
     def test_a_turn_this_pc_cant_take_is_turned_down_job_by_job(self):
         got = []
@@ -827,9 +929,48 @@ class TheMachineEnd(unittest.TestCase):
         msgs = self.given_turn([ok], turn=lambda key, wait=True: {"outcome": self.bq.TURN_BUSY})
         self.assertEqual(msgs, [{"attempt": f"{1:016d}", "msg": {"refused": self.bq.TURN_BUSY}}])
 
+    def test_a_failed_turn_counts_against_a_job_with_no_other_way(self):
+        bq = self.bq
+        lemon = "lemonade-gemma4-e4b-it-nothink"
+        ok = self.job(1, status="running", task="chat")
+        why = "failed: RuntimeError: Lemonade did not load it"
+        msgs = self.given_turn([ok], turn=lambda model, wait=True: {"outcome": why, "missed": [ok["id"]]})
+        self.assertEqual(msgs, [{"attempt": f"{1:016d}",
+                                 "msg": {"left": f"the Lemonade turn ended ({why}) before it finished", "missed": True}}])
+        a = self.job(2, task="chat", fits={lemon: False}, created=time.time() - 7200)
+        link = Link(lambda: {"running": []})
+        pc = hl.RemotePC(MACHINE, link)
+        plan = lambda: bq.lemonade_plan([bq.load(a["id"])], {"server": "strata", "model_id": td.STRATA}, bq._policy(), last={})
+        for n, msg in enumerate([{"left": "time limit"}] + [msgs[0]["msg"]] * bq.TURN_MISSES_MAX):
+            self.assertIsNotNone(plan(), n)
+            pc.start_turn({"model": lemon, "jobs": [a["id"]]})
+            att = link.sent[-1]["payload"]["attempts"][a["id"]]
+            link.inbox += [{"attempt": att, "msg": msg}, {"attempt": att, "end": 0}]
+            pc.report(True)
+            self.assertEqual(bq.load(a["id"]).get("lemonade_misses", 0), n)        # running out of time counts for nothing
+        self.assertIsNone(plan())
+
+    def test_a_job_a_hub_turn_ran_without_an_answer_gets_no_endless_turns(self):
+        """As on one PC: it had its turn. It used to get another every half hour."""
+        bq = self.bq
+        lemon = "lemonade-gemma4-e4b-it-nothink"
+        ok = self.job(1, status="running", task="chat")
+        msgs = self.given_turn([ok], turn=lambda model, wait=True: {"outcome": "time limit", "missed": [], "tried": [ok["id"]]})
+        self.assertEqual(msgs[0]["msg"], {"left": "the Lemonade turn ended (time limit) before it finished", "tried": True})
+        a = self.job(2, task="chat", fits={lemon: False}, created=time.time() - 7200)
+        link = Link(lambda: {"running": []})
+        pc = hl.RemotePC(MACHINE, link)
+        pc.start_turn({"model": lemon, "jobs": [a["id"]]})
+        att = link.sent[-1]["payload"]["attempts"][a["id"]]
+        link.inbox += [{"attempt": att, "msg": msgs[0]["msg"]}, {"attempt": att, "end": 0}]
+        pc.report(True)
+        a = bq.load(a["id"])
+        self.assertEqual((a["status"], a["lemonade_skipped"], a.get("lemonade_misses")), ("waiting", True, None))
+        self.assertIsNone(bq.lemonade_plan([a], {"server": "strata", "model_id": td.STRATA}, bq._policy(), last={}))
+
     def test_the_hub_holds_a_turns_jobs_and_takes_back_what_it_left(self):
         bq = self.bq
-        a, b = self.job(1, task="chat", prompt="first"), self.job(2, task="chat", prompt="second")
+        a, b = self.job(1, task="chat", prompt="first"), self.job(2, task="chat", prompt="second", fallback={"iq3s": False})   # Strata can take it
         c = self.job(3, status="running")
         link = Link(lambda: {"running": []})
         pc = hl.RemotePC(MACHINE, link)

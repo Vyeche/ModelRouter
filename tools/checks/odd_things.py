@@ -112,8 +112,10 @@ own = {Path(f).stem for mode, f in files if re.match(r"^(tests/)?[^/]+\.py$", f)
 allowed = set(sys.stdlib_module_names) | own
 hits = []
 for mode, f in files:
-    if not re.match(r"^(tests/|tools/checks/)?[^/]+\.py$", f):
+    if not f.endswith(".py"):           # every tracked Python file, whatever its folder
         continue
+    # A file may also import its neighbours in the same folder.
+    near = {Path(g).stem for mode, g in files if g.endswith(".py") and Path(g).parent == Path(f).parent}
     try:
         tree = ast.parse(data(f).decode("utf-8", "replace"))
     except SyntaxError as exc:
@@ -123,7 +125,7 @@ for mode, f in files:
         names = ([a.name for a in node.names] if isinstance(node, ast.Import)
                  else [node.module or ""] if isinstance(node, ast.ImportFrom) and not node.level
                  else [])
-        hits += [f"{f}:{node.lineno}: import {n}" for n in names if n.split(".")[0] not in allowed]
+        hits += [f"{f}:{node.lineno}: import {n}" for n in names if n.split(".")[0] not in allowed | near]
 report("Python files import only the standard library and the project's own modules",
        hits, "no new dependencies (AGENTS.md)")
 

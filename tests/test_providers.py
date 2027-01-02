@@ -340,6 +340,38 @@ class Providers(unittest.TestCase):
         self.assertEqual(ids, [])
         self.assertIn("no models", why)
 
+    def test_a_built_in_server_cant_move_to_where_an_added_server_is(self):
+        p, _ = prov.save({"name": "Spare Ollama", "base_url": "http://192.168.1.60:11434/v1", "models": ["some-model"]})
+        self.addCleanup(lambda: [prov.remove(x["id"]) for x in prov.public() if x["id"] == p["id"]])
+        self.addCleanup(prov.set_ollama_url, "")
+        with self.assertRaisesRegex(ValueError, "Spare Ollama, already set up as an added server"):
+            prov.set_ollama_url("http://192.168.1.60:11434")
+        with self.assertRaises(ValueError):
+            prov.set_builtin_url("ollama", "http://192.168.1.60:11434/v1/")      # the same address, written another way
+        with open(CFG) as f:
+            self.assertNotIn("ollama_url", json.load(f))                        # nothing was saved
+        with mock.patch.object(mr, "gate_here", lambda: True):                  # Lemonade too, where the queue takes its turns
+            with self.assertRaises(ValueError):
+                prov.set_builtin_url("lemonade", "http://192.168.1.60:11434")
+        self.assertEqual(prov.set_ollama_url("http://192.168.1.60:11435"), "http://192.168.1.60:11435")   # another port is another server
+        prov.remove(p["id"])
+        self.assertEqual(prov.set_ollama_url("http://192.168.1.60:11434"), "http://192.168.1.60:11434")   # free again once it is removed
+
+        def typo(cfg):                                                          # a typo made by hand in an unrelated entry
+            cfg["providers"] = (cfg.get("providers") or []) + [{"id": "odd", "name": "Odd", "base_url": "http://192.168.1.50:bad/v1"}]
+        prov._write_config(typo)
+        self.addCleanup(lambda: prov._write_config(lambda cfg: cfg.update(
+            providers=[x for x in cfg.get("providers") or [] if x.get("id") != "odd"])))
+        self.assertEqual(prov.set_ollama_url("http://192.168.1.60:11436"), "http://192.168.1.60:11436")
+
+        def models_typo(cfg):                                                   # the address is fine, its models aren't a list
+            for x in cfg["providers"]:
+                if x.get("id") == "odd":
+                    x.update(base_url="http://192.168.1.50:8000/v1", models=7)
+        prov._write_config(models_typo)
+        self.assertEqual(prov.set_ollama_url("http://192.168.1.60:11437"), "http://192.168.1.60:11437")
+        self.assertNotIn("odd", [x["id"] for x in prov.providers()])            # left out: it could run nothing, and would hide the box
+
     def test_ollama_address_and_config_reload(self):
         prov.set_ollama_url("http://192.168.1.70:11434")
         mr.refresh_config()
