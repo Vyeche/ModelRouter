@@ -149,6 +149,16 @@ class Reviews(unittest.TestCase):
         for line in ("", "Please select one from the list.", "You may select apples, pears from our list.", "We update our list and set a date."):
             self.assertNotEqual(mr.classify("Review my email for tone.\n" + mail + line)[0], "review", line)
 
+    def test_writing_that_only_looks_like_settings_or_code(self):
+        for p in ("Review my lyrics for tone:\n[Chorus]\nWe sing together beneath the moon.",
+                  "Review my lyrics for tone:\n[Chorus]\n\nAnna: we sing\n[Verse-2]\nThe end",
+                  "Review my recipe for clarity:\nIngredients:\n\tflour and eggs\nSteps:\n\tmake the dough",
+                  "Review my essay for clarity:\nservices: we clean and we paint"):
+            self.assertNotEqual(mr.classify(p)[0], "review", p)
+        for p in ("[main]\nkey=value", "[main]\n# a note\n\nmax-size = 3", "[main]\nkey =", "services:\n  web:\n    image: nginx",
+                  "all: main.o\n\tgcc -o app main.o", "clean:\n\t@rm -f app"):
+            self.assertEqual(mr.classify("Review this report for clarity:\n" + p)[0], "review", p)
+
     def test_reviews_as_a_thing_to_build_or_to_read_about(self):
         for p in ("I need a review endpoint in python", "I want a review workflow added to this script",
                   "Add a field called review: str to this python class", "Python: parse lines like 'review: 5 stars'",

@@ -405,7 +405,7 @@ def run_given_turn(payload, out, own_process=False, box=None):
         if jid in (box or {}).get("cancelled", ()):
             job["status"] = "cancelled"        # cancelled on the hub before the turn began
             continue
-        for k in ("pid", "in_turn", "ran_on", "remote", "lemonade_skipped"):
+        for k in ("pid", "in_turn", "ran_on", "remote", "lemonade_skipped", "lemonade_misses"):
             job.pop(k, None)
         job["status"] = "waiting"              # running on the hub (held for this turn); waiting for the turn here
         ok[jid] = attempts[jid]
@@ -422,18 +422,19 @@ def run_given_turn(payload, out, own_process=False, box=None):
     if rec.get("outcome") == TURN_BUSY:
         refuse([j for j in ok if store.jobs[j].get("status") == "waiting"], TURN_BUSY)
         return store
-    given_turn_left(store, f"the Lemonade turn ended ({rec.get('outcome') or 'no outcome'}) before it finished")
+    given_turn_left(store, f"the Lemonade turn ended ({rec.get('outcome') or 'no outcome'}) before it finished", rec.get("missed"))
     return store
 
 
-def given_turn_left(store, why):
-    """{"left": why} for each of a hub turn's jobs still waiting (not reached, or put back by a failed try)."""
+def given_turn_left(store, why, missed=()):
+    """{"left": why} for each of a hub turn's jobs still waiting (not reached, or put back by a failed try).
+    missed: those the turn failed, marked so: the hub counts them (turn_missed)."""
     if store is None:
         return
     with store.lock:
         for jid, a in store.ok.items():
             if store.jobs[jid].get("status") == "waiting":
-                store.out({"attempt": a, "msg": {"left": why[:300]}})
+                store.out({"attempt": a, "msg": {"left": why[:300], **({"missed": True} if jid in (missed or ()) else {})}})
 
 
 def load(job_id):
@@ -1159,6 +1160,17 @@ def lemonade_only(job):
     back on and may not go to the cloud. A turn that didn't reach it must not be its last chance (a turn that
     refused the job itself still is: that job would be refused again)."""
     return named_local(job) or not (job.get("fallback") or job.get("guessed_chat") or job.get("cloud_ok"))
+
+
+def turn_missed(job):
+    """What to note on a job after a Lemonade turn that failed. A job with no other way keeps its chance of a next turn,
+    but not for ever: every such turn stops Strata's model and loads it again, for nothing."""
+    n = (job.get("lemonade_misses") or 0) + 1
+    return {"lemonade_misses": n, **({"lemonade_skipped": True} if n >= TURN_MISSES_MAX else {})}
+
+
+def turns_used_up(job):
+    return (job.get("lemonade_misses") or 0) >= TURN_MISSES_MAX
 
 
 def named_cloud(job):
@@ -5801,7 +5813,7 @@ def lemonade_plan(jobs, state, policy, now=None, idle_for=0, last=None, batch_mi
     # fall back to Strata, gets another turn here, or it would wait for ever.
     held = lambda j: chain_pc(j, jobs) == "lemonade"
     lemon = [j for j in jobs if j.get("status") == "waiting" and j.get("fits") and not parent_hold(j) and not j.get("tools")
-             and (not j.get("lemonade_skipped") or held(j)) and chain_pc(j, jobs) != "strata"
+             and (not j.get("lemonade_skipped") or held(j)) and not turns_used_up(j) and chain_pc(j, jobs) != "strata"
              and not named_local(j)       # a named Lemonade model never takes the PC from Strata: it waits for Strata to be off
              and all(policy["models"].get(k, {}).get("server") == "lemonade" for k in j["fits"])]
     if not lemon:
@@ -5852,7 +5864,7 @@ def _plan_without_strata(jobs, policy, t, now, idle_for, last, batch_min=None):
     srv = lambda k: (policy["models"].get(k) or {}).get("server")
     held = lambda j: chain_pc(j, jobs) == "lemonade"
     lemon = [j for j in jobs if j.get("status") == "waiting" and not parent_hold(j) and not j.get("tools")
-             and (not j.get("lemonade_skipped") or held(j)) and chain_pc(j, jobs) != "strata"
+             and (not j.get("lemonade_skipped") or held(j)) and not turns_used_up(j) and chain_pc(j, jobs) != "strata"
              and any(srv(k) == "lemonade" for k in (j.get("fits") or {}))]
     if not lemon:
         return None
@@ -5915,6 +5927,7 @@ def _turn_lock(block):
 
 
 DEAD_TURN_TRIES = 3
+TURN_MISSES_MAX = 3     # failed Lemonade turns (it did not start, or did not load the model) before a job gets no more of them
 
 
 def _strata_scope(cmd):
@@ -6156,11 +6169,20 @@ def lemonade_turn(key, wait=True):
     left = [] if paused else [j for j in all_jobs() if j.get("status") == "waiting" and key in (j.get("fits") or {})
                                   and j["id"] not in spared]
     rec["left"] = [j["id"] for j in left]       # maintenance only paused the rest: they keep their chance of a turn
+    failed = not stopped and str(rec.get("outcome") or "").startswith("failed")
+    rec["missed"] = [j["id"] for j in left if failed or j["id"] in tried]      # for a hub turn: see given_turn_left
     for j in left:      # these now run on Strata (or NVIDIA) instead of waiting for another turn
-        if lemonade_only(j) and j["id"] not in tried:
-            continue    # ...but not one nothing else can answer that the turn never reached: it keeps its chance of the next
+        # ...but not one nothing else can answer that the turn never reached: it keeps its chance of the next. A turn
+        # that failed counts against it.
+        note = turn_missed(j) if j["id"] in rec["missed"] else {}
+        if failed and j["id"] not in tried:
+            note["last_retry"] = f"the Lemonade turn {rec['outcome']}"[:300]
+        if not lemonade_only(j) or j["id"] in tried:
+            note["lemonade_skipped"] = True
+        if not note:
+            continue
         try:
-            update(j["id"], lemonade_skipped=True)
+            update(j["id"], **note)
         except (OSError, ValueError):
             pass
     rec["ended"] = time.time()

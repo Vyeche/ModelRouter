@@ -630,8 +630,11 @@ class RemotePC:
             return "dropped"
         if isinstance(msg.get("left"), str):         # a Lemonade turn ended before finishing it: not a try (#156)
             if job.get("status") == "running":
-                bq.update(jid, status="waiting", pid=None, ran_on=None, remote=None,
-                          **({} if bq.lemonade_only(job) else {"lemonade_skipped": True}),   # its only way: it keeps its chance
+                # Its only way: it keeps its chance, up to TURN_MISSES_MAX turns that failed.
+                note = bq.turn_missed(job) if msg.get("missed") is True else {}
+                if not bq.lemonade_only(job):
+                    note["lemonade_skipped"] = True
+                bq.update(jid, status="waiting", pid=None, ran_on=None, remote=None, **note,
                           last_retry=f"{self.machine}'s Lemonade turn left it: {msg['left'][:200]}")
             return "left"
         if isinstance(msg.get("refused"), str):
