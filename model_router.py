@@ -864,10 +864,11 @@ _SQL = (r"\b(?i:select\s{1,20}(?:distinct\s{1,20})?(?:\*|" + _COLUMN + r"(?:\s{0
         r"update [\w.]{1,80}\s{1,20}set\s{1,20}[\w.]{1,80}\s{0,5}=|(?:create|alter|drop) (?:table|index|view)\b)")
 _CODE_SHAPE = re.compile(_SQL + r"|\bSELECT\b.{1,200}\bFROM\b|\bSELECT .{1,200}\nFROM |#!/|\bdef \w+\(|\s::\s|\| ?(?:grep|awk|sed|xargs|sort|wc)\b|"
                          # settings, container and build files
-                         r"^apiVersion: ?|^services:[ \t]*$|^FROM [\w./:-]{1,100}$|^RUN \w|^[\w.-]{1,80}=\S|"
-                         # a [heading] only with a setting under it ("[Chorus]" is a song), a makefile only with a command in it
-                         r"^\[[\w.-]{1,80}\][ \t]*\n(?:[#;][^\n]{0,200}\n|\n){0,5}[ \t]*[\w.-]{1,80}[ \t]{0,20}=|"
-                         r"^[\w.-]{1,80}:[^\n]{0,200}\n\t(?:@|\$\(|(?:gcc|cc|clang|cargo|python3?|pip|npm|npx|docker|rm|cp|mv|mkdir|echo|git|pytest|node|tar|curl|bash) )|"
+                         r"^(?:apiVersion|services): ?|^FROM [\w./:-]{1,100}$|^RUN \w|^[\w.-]{1,80}=\S|^[\w.-]{1,80}:[^\n]{0,200}\n\t[\w@$]|"
+                         # a [heading] only with a setting under it ("[Chorus]" is a song): "key =", "key:", or one name
+                         # such as "skip-networking" or "web1.example.com"
+                         r"^\[[\w.-]{1,80}\][ \t]*\n(?:[#;][^\n]{0,200}\n|\n){0,5}[ \t]*(?:[\w.-]{1,80}[ \t]{0,20}[=:]|"
+                         r"(?=[\w.-]{0,80}(?:\w[-_.]\w|\d))[\w.-]{1,80}[ \t]*$)|"
                          r"^[ \t]*(?:[\w.]{1,80}\([^()\n]{0,100}\)[ \t]*$|[\w.]{1,80} = \S|for \w+ in range\(|def \w+\(|class \w+[(:]|from [\w.]+ import |#include|@@ |diff --git )|[{}]|;[ \t]*$|\w\(\)|"
                          r"(?<!=)==(?!=)|=>|</?\w{1,40}[^<>\n@:]{0,200}>|"
                          r"\b(?:INSERT INTO|DELETE FROM|CREATE TABLE)\b|"
