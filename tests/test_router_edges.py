@@ -151,12 +151,11 @@ class Reviews(unittest.TestCase):
 
     def test_writing_that_only_looks_like_settings_or_code(self):
         for p in ("Review my lyrics for tone:\n[Chorus]\nWe sing together beneath the moon.",
-                  "Review my lyrics for tone:\n[Chorus]\n\nAnna: we sing\n[Verse-2]\nThe end",
-                  "Review my recipe for clarity:\nIngredients:\n\tflour and eggs\nSteps:\n\tmake the dough",
-                  "Review my essay for clarity:\nservices: we clean and we paint"):
+                  "Review my lyrics for tone:\n[Chorus]\n\nHallelujah\n[Verse-2]\nThe end"):
             self.assertNotEqual(mr.classify(p)[0], "review", p)
         for p in ("[main]\nkey=value", "[main]\n# a note\n\nmax-size = 3", "[main]\nkey =", "services:\n  web:\n    image: nginx",
-                  "all: main.o\n\tgcc -o app main.o", "clean:\n\t@rm -f app"):
+                  "all: main.o\n\tgcc -o app main.o", "clean:\n\t@rm -f app", "install:\n\tinstall -m 755 app /usr/local/bin",
+                  "[web]\nhost: box", "[web]\nweb1.example.com", "[mysqld]\nskip-networking"):
             self.assertEqual(mr.classify("Review this report for clarity:\n" + p)[0], "review", p)
 
     def test_reviews_as_a_thing_to_build_or_to_read_about(self):

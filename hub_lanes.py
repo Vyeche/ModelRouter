@@ -632,7 +632,7 @@ class RemotePC:
             if job.get("status") == "running":
                 # Its only way: it keeps its chance, up to TURN_MISSES_MAX turns that failed.
                 note = bq.turn_missed(job) if msg.get("missed") is True else {}
-                if not bq.lemonade_only(job):
+                if not bq.lemonade_only(job) or msg.get("tried") is True:
                     note["lemonade_skipped"] = True
                 bq.update(jid, status="waiting", pid=None, ran_on=None, remote=None, **note,
                           last_retry=f"{self.machine}'s Lemonade turn left it: {msg['left'][:200]}")

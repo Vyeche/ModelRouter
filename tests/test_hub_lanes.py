@@ -950,6 +950,24 @@ class TheMachineEnd(unittest.TestCase):
             self.assertEqual(bq.load(a["id"]).get("lemonade_misses", 0), n)        # running out of time counts for nothing
         self.assertIsNone(plan())
 
+    def test_a_job_a_hub_turn_ran_without_an_answer_gets_no_endless_turns(self):
+        """As on one PC: it had its turn. It used to get another every half hour."""
+        bq = self.bq
+        lemon = "lemonade-gemma4-e4b-it-nothink"
+        ok = self.job(1, status="running", task="chat")
+        msgs = self.given_turn([ok], turn=lambda model, wait=True: {"outcome": "time limit", "missed": [], "tried": [ok["id"]]})
+        self.assertEqual(msgs[0]["msg"], {"left": "the Lemonade turn ended (time limit) before it finished", "tried": True})
+        a = self.job(2, task="chat", fits={lemon: False}, created=time.time() - 7200)
+        link = Link(lambda: {"running": []})
+        pc = hl.RemotePC(MACHINE, link)
+        pc.start_turn({"model": lemon, "jobs": [a["id"]]})
+        att = link.sent[-1]["payload"]["attempts"][a["id"]]
+        link.inbox += [{"attempt": att, "msg": msgs[0]["msg"]}, {"attempt": att, "end": 0}]
+        pc.report(True)
+        a = bq.load(a["id"])
+        self.assertEqual((a["status"], a["lemonade_skipped"], a.get("lemonade_misses")), ("waiting", True, None))
+        self.assertIsNone(bq.lemonade_plan([a], {"server": "strata", "model_id": td.STRATA}, bq._policy(), last={}))
+
     def test_the_hub_holds_a_turns_jobs_and_takes_back_what_it_left(self):
         bq = self.bq
         a, b = self.job(1, task="chat", prompt="first"), self.job(2, task="chat", prompt="second", fallback={"iq3s": False})   # Strata can take it

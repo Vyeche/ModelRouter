@@ -422,19 +422,21 @@ def run_given_turn(payload, out, own_process=False, box=None):
     if rec.get("outcome") == TURN_BUSY:
         refuse([j for j in ok if store.jobs[j].get("status") == "waiting"], TURN_BUSY)
         return store
-    given_turn_left(store, f"the Lemonade turn ended ({rec.get('outcome') or 'no outcome'}) before it finished", rec.get("missed"))
+    given_turn_left(store, f"the Lemonade turn ended ({rec.get('outcome') or 'no outcome'}) before it finished", rec.get("missed"), rec.get("tried"))
     return store
 
 
-def given_turn_left(store, why, missed=()):
+def given_turn_left(store, why, missed=(), tried=()):
     """{"left": why} for each of a hub turn's jobs still waiting (not reached, or put back by a failed try).
-    missed: those the turn failed, marked so: the hub counts them (turn_missed)."""
+    missed: those a failed turn never reached: the hub counts that (turn_missed). tried: those it ran without an
+    answer: the hub plans no more turns for them, as a turn of this PC's own does."""
     if store is None:
         return
     with store.lock:
         for jid, a in store.ok.items():
             if store.jobs[jid].get("status") == "waiting":
-                store.out({"attempt": a, "msg": {"left": why[:300], **({"missed": True} if jid in (missed or ()) else {})}})
+                store.out({"attempt": a, "msg": {"left": why[:300], **({"missed": True} if jid in (missed or ()) else {}),
+                                                     **({"tried": True} if jid in (tried or ()) else {})}})
 
 
 def load(job_id):
@@ -6170,13 +6172,15 @@ def lemonade_turn(key, wait=True):
                                   and j["id"] not in spared]
     rec["left"] = [j["id"] for j in left]       # maintenance only paused the rest: they keep their chance of a turn
     failed = not stopped and str(rec.get("outcome") or "").startswith("failed")
-    rec["missed"] = [j["id"] for j in left if failed or j["id"] in tried]      # for a hub turn: see given_turn_left
+    # For a hub turn, see given_turn_left. A job the turn did start was no miss, also when its answer took too long.
+    rec["missed"] = [j["id"] for j in left if failed and j["id"] not in tried]
+    rec["tried"] = [j["id"] for j in left if j["id"] in tried]
     for j in left:      # these now run on Strata (or NVIDIA) instead of waiting for another turn
         # ...but not one nothing else can answer that the turn never reached: it keeps its chance of the next. A turn
         # that failed counts against it.
-        note = turn_missed(j) if j["id"] in rec["missed"] else {}
-        if failed and j["id"] not in tried:
-            note["last_retry"] = f"the Lemonade turn {rec['outcome']}"[:300]
+        note = {}
+        if j["id"] in rec["missed"]:
+            note = dict(turn_missed(j), last_retry=f"the Lemonade turn {rec['outcome']}"[:300])
         if not lemonade_only(j) or j["id"] in tried:
             note["lemonade_skipped"] = True
         if not note:

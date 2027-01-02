@@ -1647,6 +1647,17 @@ class BatchUnits(unittest.TestCase):
         self.assertEqual(j["status"], "waiting")
         self.assertTrue(j["lemonade_skipped"])                             # the other servers take it now
 
+    def test_an_answer_that_took_too_long_is_no_failed_turn(self):
+        """Lemonade did load: a follow-up that may only run there keeps its turns."""
+        bq = self.bq
+        self._turn_rig()
+        job = self._chat_jobs(1)[0]
+        with mock.patch.object(bq, "run_lemonade", side_effect=bq.Retry("no answer in time")):
+            bq.lemonade_turn(next(iter(job["fits"])))
+        turn, j = bq.last_turn(), bq.load(job["id"])
+        self.assertEqual((turn["outcome"], turn["missed"], turn["tried"]), ("done", [], [job["id"]]))
+        self.assertEqual((j["status"], j["lemonade_skipped"], j.get("lemonade_misses")), ("waiting", True, None))
+
     def test_a_lemonade_that_never_loads_gets_three_turns_not_endless_ones(self):
         """A job with no other way was planned into a turn every half hour until it expired; each one stopped Strata."""
         bq = self.bq
