@@ -16,7 +16,8 @@ Fixes from a bug hunt across the queue, the hub, the dashboard and the router.
 - **A rule that asks a job to wait lets it run afterwards.** "Let the job wait N seconds longer" started its wait anew
   every few seconds, so the job waited until it expired. Switching the rule off, or changing it, ends the wait.
 - **A job only Lemonade can answer keeps its chance of a turn.** A turn that ended before it reached the job marked it
-  as done with turns, and nothing else could take it.
+  as done with turns, and nothing else could take it. After three turns in which Lemonade didn't start or didn't load the
+  model, the job gets no more of them, so Strata isn't stopped for nothing.
 - **A job a Lemonade turn has taken or finished is no longer started again** on another server a moment later.
 - **Model switching changes nothing while Spare servers is off.** It used to load a model for jobs that then couldn't go
   there. A model it had already changed goes back as soon as nothing runs there.
